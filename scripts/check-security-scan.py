@@ -401,7 +401,8 @@ def _nudge(repo, pr, token):
     for args in (("-X", "POST", f"repos/{repo}/issues/{pr}/labels", "-f", f"labels[]={NUDGE_LABEL}"),
                  ("-X", "DELETE", f"repos/{repo}/issues/{pr}/labels/{NUDGE_LABEL}")):
         done = subprocess.run(["gh", "api", *args], capture_output=True, text=True, env=env)
-        if done.returncode:
+        # a 404 on the removal means an overlapping push's nudge already removed the label: the toggle happened
+        if done.returncode and not (args[1] == "DELETE" and "HTTP 404" in done.stderr):
             return f"the {args[1]} of label {NUDGE_LABEL} was refused ({done.stderr.strip()})"
     print(f"security refresh: toggled {NUDGE_LABEL} on PR #{pr}; a fresh Review Gate run follows")
     return None

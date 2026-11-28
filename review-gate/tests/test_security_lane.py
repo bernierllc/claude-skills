@@ -797,6 +797,11 @@ class Refresh(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("PR #7: the DELETE of label review:refresh was refused", out)
 
+    def test_a_removal_that_finds_the_label_already_gone_is_a_success(self):
+        # overlapping pushes interleave POST, POST, DELETE, DELETE: the second DELETE is a 404
+        rc, out, _ = self.nudged(refresh_fixture(post_404=[r"-X DELETE"]))
+        self.assertEqual(rc, 0, out)
+
     def test_a_refused_dispatch_skips_the_nudge(self):
         rc, out, labels = self.nudged(refresh_fixture(post_fails=[r"inputs\[pr\]=7 "]))
         self.assertEqual((rc, labels), (1, []), out)

@@ -53,6 +53,8 @@ if "/compare/" in path:  # the security lane's ancestry check of a dispatch run'
 if "-X" in args and ("POST" in args or "DELETE" in args) and ("/dispatches" in path or path.endswith("/rerun") or "/labels" in path):  # the security refresh
     with open(os.path.join(state, "posts.log"), "a") as posts:
         posts.write(" ".join(args) + (" as=" + os.environ.get("GH_TOKEN", "") if "/labels" in path else "") + "\n")
+    if any(__import__("re").search(f, " ".join(args)) for f in fixture.get("post_404", [])):
+        print("gh: Label does not exist (HTTP 404)", file=sys.stderr); sys.exit(1)
     if any(__import__("re").search(f, " ".join(args)) for f in fixture.get("post_fails", [])):
         print("gh: Resource not accessible by integration (HTTP 403)", file=sys.stderr); sys.exit(1)
     sys.exit(0)
