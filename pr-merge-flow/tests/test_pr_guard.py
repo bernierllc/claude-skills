@@ -1242,3 +1242,55 @@ fine = [
 ]
 for c in fine:
     assert g.selector_risk(c) is None, c
+
+# Round 5. A leading redirection no longer hides the merge from segments(): the merge is seen and its -R checked.
+for c, repo in [(">/dev/null gh pr merge 5 -R owner/red", "owner/red"), ("> /dev/null gh pr merge 5 -R owner/red", "owner/red"),
+                ("2>&1 gh pr merge 5 -R owner/red", "owner/red"), ("&>/dev/null gh pr merge 5 -R owner/red", "owner/red"),
+                ("</dev/null gh pr merge 5 -R owner/red", "owner/red"), ("2>/dev/null gh pr merge 5 -R owner/red", "owner/red"),
+                ("FOO=1 >/dev/null gh pr merge 5 -R owner/red", "owner/red"), ("<<< x gh pr merge 5 -R owner/red", "owner/red"),
+                ("gh pr merge 5 -R owner/red >/dev/null 2>&1", "owner/red")]:
+    calls = list(g.merge_calls(c, "/r"))
+    assert len(calls) == 1 and calls[0][3] == repo, (c, calls)
+# ...so the merge guards that read the merge now fire: --admin behind a redirection is blocked.
+for c in [">/dev/null gh pr merge 5 --admin -R o/r", "2>&1 gh pr merge 5 --auto -R o/r", "< /dev/null gh pr merge 5 --admin"]:
+    assert "Blocked" in g.check(c, "/r"), c
+# A quoted word that merely starts with `>` is an argument, not a redirection.
+assert [a for a in g.segments("echo '>x' gh")] == [["echo", ">x", "gh"]]
+
+# Functions, aliases, nested shells and shell-loaded files can add a selector the text never spells.
+more_risky = [
+    "gh() { command gh \"$@\" -R owner/red; }; gh pr merge 5 -R owner/blue",
+    "function gh { command gh \"$@\" -R owner/red; }; gh pr merge 5",
+    "gh () { command gh \"$@\" -R owner/red; }; gh pr merge 5",
+    "alias gh='gh -R owner/red'; gh pr merge 5",
+    "shopt -s expand_aliases; gh pr merge 5",
+    "unalias gh; gh pr merge 5",
+    "bash -c '. /tmp/selector.sh; gh pr merge 5 -R o/r'",
+    "sh -c 'gh pr merge 5 -R o/r'",
+    "/bin/zsh -c 'gh pr merge 5 -R o/r'",
+    "BASH_ENV=/tmp/selector.sh bash -c 'gh pr merge 5 -R o/r'",
+    "SHELLOPTS=allexport gh pr merge 5 -R o/r",
+    "export BASHOPTS=x; gh pr merge 5 -R o/r",
+    "enable -n gh; gh pr merge 5",
+]
+for c in more_risky:
+    assert g.selector_risk(c), c
+    assert "Blocked" in g.check(c, "/r"), c
+
+# A literal commit subject or body is text, not a selector or a builtin; an expansion in it still blocks.
+more_fine = [
+    "gh pr merge 5 --squash -R o/r --subject 'fix GH_REPO handling'",
+    "gh pr merge 5 --squash -R o/r --body export",
+    "gh pr merge 5 --squash -R o/r -t 'unset HOME' -b 'alias gh'",
+    "gh pr merge 5 --squash -R o/r --subject='GH_HOST docs' --body='run bash -c'",
+    "gh pr merge 5 --squash -R o/r --body 'bash'",
+    "gh pr merge 5 --squash -R o/r 2>&1",
+    ">/dev/null gh pr merge 5 -R o/r",
+]
+for c in more_fine:
+    assert g.selector_risk(c) is None, c
+    assert not (g.check(c, "/r") or "").startswith("Blocked: this merge command uses"), c
+for c in ["gh pr merge 5 -R o/r --subject \"$X GH_REPO\"", "gh pr merge 5 -R o/r --body \"$(export GH_REPO=a/b)\"",
+          "gh pr merge 5 -R o/r --subject 'a' ; export GH_REPO=x/y"]:
+    assert g.selector_risk(c), c
+print("ok")

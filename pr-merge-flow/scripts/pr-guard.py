@@ -208,6 +208,44 @@ def based(seg):
     return [seg[0].rsplit("/", 1)[-1] or seg[0]] + seg[1:] if seg and "/" in seg[0] else seg
 
 
+# A redirection word: an optional fd (or `&`), the operator, and the target when it is attached (`>/dev/null`,
+# `2>&1`); group 1 is empty when the target is the next word (`> /dev/null`, `<<< "x"`).
+REDIRECT = re.compile(r"(?:\d*|&)(?:>>?|<<<?|<>|>\||[<>]&|<)(.*)", re.S)
+FD_DUP = re.compile(r"\d+-?|-")
+
+
+def join_fd_dups(tokens):
+    """shlex splits `2>&1` into `2>`, `&`, `1` (`&` is an operator character): join them back into one word so the
+    `&` doesn't end the command and the `1` doesn't start a new one."""
+    out = []
+    i = 0
+    while i < len(tokens):
+        t = tokens[i]
+        if (re.fullmatch(r"\d*[<>]", t) and i + 2 < len(tokens) and tokens[i + 1] == "&"
+                and FD_DUP.fullmatch(tokens[i + 2])):
+            out.append(t + "&" + tokens[i + 2])
+            i += 3
+            continue
+        out.append(t)
+        i += 1
+    return out
+
+
+def drop_leading_prefixes(argv):
+    """argv without the words that come before a command word and don't change it: shell keywords, NAME=value
+    assignments and redirections (`>/dev/null gh pr merge …` runs `gh`; so does `2>&1 gh …`)."""
+    argv = list(argv)
+    while argv:
+        m = REDIRECT.fullmatch(argv[0])
+        if argv[0] in KEYWORDS or ASSIGN.match(argv[0]):
+            argv.pop(0)
+        elif m:
+            del argv[:1 if m.group(1) else 2]
+        else:
+            break
+    return argv
+
+
 def segments(cmd, raw=False):
     """Split a shell command into argv lists, one per simple command.
 
@@ -223,11 +261,11 @@ def segments(cmd, raw=False):
         tokens = [t for part in re.split(r"([;&|()\n])", cmd)
                   for t in ([part] if part in OPERATORS else part.split())]
     argv = []
-    for t in tokens + [";"]:
+    for t in join_fd_dups(tokens) + [";"]:
         if t and set(t) <= OPERATORS:
-            # Keywords and NAME=value prefixes don't change the command; neither does `env [-i] [-u NAME] [NAME=value]`.
-            while argv and (argv[0] in KEYWORDS or ASSIGN.match(argv[0])):
-                argv.pop(0)
+            # Keywords, NAME=value prefixes and redirections don't change the command; neither does
+            # `env [-i] [-u NAME] [NAME=value]`.
+            argv = drop_leading_prefixes(argv)
             argv = based(argv)
             # `command [-p] [--] cmd …` runs cmd; `command -v/-V cmd` only looks it up. Only a plain `command`
             # keeps the dir and root known (an option such as -p is outside the allowlist below).
@@ -1093,14 +1131,39 @@ def join_continuations(cmd):
 
 # Environment variables that change which repo or host a `gh` call reaches. The guard's own lookups run in the
 # guard's environment, so a merge that sets, clears or hides one of these would go somewhere other than where the
-# guard looked. HOME is read as a plain word only when it isn't `$HOME`, `${HOME}` or a path part.
+# guard looked. HOME is read as a plain word only when it isn't `$HOME`, `${HOME}` or a path part. BASH_ENV,
+# SHELLOPTS and BASHOPTS make a shell load a file or turn on `allexport` before it runs the command.
 SELECTOR_MENTION = re.compile(r"GH_REPO|GH_HOST|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|GH_CONFIG_DIR|XDG_CONFIG_HOME"
-                              r"|[-+]o\s*(?:allexport|keyword)|(?<![\w$/{])HOME(?![\w}])")
+                              r"|BASH_ENV|SHELLOPTS|BASHOPTS|[-+]o\s*(?:allexport|keyword)|(?<![\w$/{])HOME(?![\w}])")
 SELECTOR_ENV = ("GH_REPO", "GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_CONFIG_DIR", "XDG_CONFIG_HOME")
-# Builtins that assign or export a variable by a name the text may not spell (`export "$n=x"`, `read "$n"`).
+# Builtins that assign or export a variable by a name the text may not spell (`export "$n=x"`, `read "$n"`), or that
+# redefine what the word `gh` runs (`alias gh='gh -R owner/red'`, `function gh { … }`, `enable -n`).
 ENV_SETTERS = {"export", "declare", "typeset", "readonly", "local", "eval", "source", "read", "mapfile", "readarray",
-               "getopts", "let", "unset"}
+               "getopts", "let", "unset", "alias", "unalias", "function", "shopt", "enable"}
+# A shell started by the command runs its own text, which this guard does not parse (`bash -c '. f; gh pr merge …'`).
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "ash", "fish", "csh", "tcsh"}
+FUNC_DEF = re.compile(r"[\w.:-]+\s*\(\s*\)")  # `gh() { … }`
 SOURCE_SAFE_FIRST = {"git", "gh", "ls", "cd", "cat", "rm", "cp", "mv", "grep", "find", "echo", "diff", "test", "["}
+# `gh pr merge` options whose value is free text the merge sends (the commit subject and body), not a command.
+TEXT_FLAGS = {"--subject", "-t", "--body", "-b"}
+
+
+def drop_text_args(toks):
+    """toks without the literal value of a commit subject/body option, so a `--subject 'fix GH_REPO handling'` or
+    `--body export` is not read as a selector or a builtin. Only a value with no `$` or backtick goes (the shell
+    expands those into something else), and never an operator token."""
+    out, skip = [], False
+    for t in toks:
+        if skip:
+            skip = False
+            if not re.search(r"[$`]", t) and not (t and set(t) <= OPERATORS):
+                continue
+        if t in TEXT_FLAGS:
+            skip = True
+        elif re.match(r"--(?:subject|body)=", t) and not re.search(r"[$`]", t):
+            t = t.split("=", 1)[0] + "="
+        out.append(t)
+    return out
 
 
 def selector_risk(cmd):
@@ -1109,31 +1172,44 @@ def selector_risk(cmd):
     One fail-closed rule instead of reading the shell: it scans the text, so it does not depend on segments()
     finding the merge. When `gh` and `merge` both appear, the command must not (1) spell a selector variable
     (GH_REPO, GH_HOST, … in any quoting), (2) use a builtin that sets a variable by a name it need not spell
-    (ENV_SETTERS, `printf -v`, `set` with the `a`/`k` options, `.`/`source`), or (3) put `env` next to an expansion
-    or next to a selector the guard itself inherited. The way out is `-R owner/repo` (or `-R host/owner/repo`).
+    or changes what `gh` runs (ENV_SETTERS, `printf -v`, `set` with the `a`/`k` options, `.`/`source`, a
+    `name() { … }` definition), (3) start a nested shell (SHELLS), or (4) put `env` next to an expansion or next
+    to a selector the guard itself inherited. A literal commit subject/body is text, not a command. The way out
+    is `-R owner/repo` (or `-R host/owner/repo`).
+
+    Threat model: this guards against an agent's mistake, not a hostile shell; authoritative enforcement is the
+    server-side ruleset and review-gate's merge-guard.
 
     shortcut: a selector exported by the shell before the hook runs is seen only when `env` is in the command;
     a name built from pieces at run time (`GH_$x`) is not seen. Upgrade when one bites.
     """
-    text = re.sub(r"[\\'\"]", "", cmd)
-    if not (re.search(r"\bgh\b", text) and re.search(r"\bmerge\b", text)):
+    raw_text = re.sub(r"[\\'\"]", "", cmd)
+    if not (re.search(r"\bgh\b", raw_text) and re.search(r"\bmerge\b", raw_text)):
         return None
-    m = SELECTOR_MENTION.search(text)
-    if m:
-        return m.group(0)
     toks = shell_tokens(strip_comments_and_heredocs(cmd))
     if toks is None:  # unparseable: split on every operator character, as segments() does
         toks = [t for part in re.split(r"([;&|()\n])", cmd) for t in ([part] if part in OPERATORS else part.split())]
+        text = raw_text
+    else:
+        toks = [t.translate(UNHIDE) for t in toks]
+        toks = drop_text_args(toks) if "<<" not in cmd else toks
+        # a heredoc body is not in the tokens, so a command with one is scanned as written
+        text = raw_text if "<<" in cmd else " ".join(toks)
+    m = SELECTOR_MENTION.search(text) or FUNC_DEF.search(text)
+    if m:
+        return m.group(0)
     stmt = []
     for t in toks + [";"]:
         if not (t and set(t) <= OPERATORS):
-            stmt.append(t.translate(UNHIDE))
+            stmt.append(t)
             continue
         words, stmt = stmt, []
         for i, w in enumerate(words):
             rest = words[i + 1:]
             if w in ENV_SETTERS:
                 return w
+            if os.path.basename(w) in SHELLS:
+                return "a nested shell (" + w + ")"
             if w == "." and words[0] not in SOURCE_SAFE_FIRST:
                 return w
             if w == "printf" and any(a.startswith("-v") for a in rest):
