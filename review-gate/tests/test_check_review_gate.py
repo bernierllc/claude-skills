@@ -891,32 +891,52 @@ for cmd, want in (("GH_REPO=owner/red gh pr merge 5 --squash", "owner/red"),
 for cmd in ("export GH_REPO=owner/red; gh pr merge 5 --squash", "GH_REPO=owner/red\ngh pr merge 5 --squash",
             "GH_HOST=ghe.example; gh pr merge 5", ". .env && gh pr merge 5", "env GH_REPO=$T gh pr merge 5"):
     assert mg.check_command(cmd, cwd="/tmp"), cmd
-# 3.9.1: `NAME+=x` appends to the INHERITED value (GH_REPO=danger- inherited, `GH_REPO+=owner/repo` merges
-# danger-owner/repo). The static parse cannot know that value, so an append onto a selector with no earlier assignment
-# in the command is dynamic and blocked, through the full command path; an append onto an assignment in the same
-# command still resolves exactly.
+# 3.9.3: `NAME+=x` appends to the INHERITED value, which a static parse cannot know and the shells disagree on (Bash 5
+# and zsh append, macOS Bash 3.2 runs a bare prefix with only `x`, `env` sets a literal `NAME+`). 3.9.1 and 3.9.2
+# emulated each form and took three review rounds, so none is emulated: an append onto any selector or token name
+# beside `gh pr merge` is blocked, in every form, through the full command path.
 _saved_sel = {k: os.environ.get(k) for k in ("GH_REPO", "GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")}
 os.environ["GH_REPO"], os.environ["GH_HOST"] = "danger-", "ghe.inherited"
 os.environ["GH_ENTERPRISE_TOKEN"], os.environ["GITHUB_ENTERPRISE_TOKEN"] = "inh1", "inh2"
+APPEND_NAMES = ("GH_REPO", "GH_HOST", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "HOME", "GH_ENTERPRISE_TOKEN",
+                "GITHUB_ENTERPRISE_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
+APPEND_FORMS = ("{n}+=x gh pr merge 5 -R owner/repo", "A=1 {n}+=x gh pr merge 5 -R owner/repo",
+                "{n}+=a {n}+=b gh pr merge 5 -R owner/repo", "{n}=a {n}+=b gh pr merge 5 -R owner/repo",
+                "{n}[0]+=x gh pr merge 5 -R owner/repo", "\"{n}\"+=x gh pr merge 5 -R owner/repo",
+                "export {n}+=x; gh pr merge 5 -R owner/repo", "export '{n}+=x' && gh pr merge 5 -R owner/repo",
+                "declare -x {n}+=x; gh pr merge 5 -R owner/repo", "declare {n}+=x; gh pr merge 5 -R owner/repo",
+                "typeset -x {n}+=x; gh pr merge 5 -R owner/repo", "local {n}+=x; gh pr merge 5 -R owner/repo",
+                "readonly {n}+=x; gh pr merge 5 -R owner/repo", "env {n}+=x gh pr merge 5 -R owner/repo",
+                "env -i {n}+=x gh pr merge 5 -R owner/repo", "env A=1 {n}+=x gh pr merge 5 -R owner/repo",
+                "(export {n}+=x; gh pr merge 5 -R owner/repo)", "gh pr merge 5 -R owner/repo; export {n}+=x")
+# A full-path regression per form and per name: the append check itself fires (not an offline lookup failing).
+_p0, _p1, _p2 = mg.gate.parse_repo_with_host, mg.gate.pr_payload, mg.gate.evaluate
+_lookups = []
+def _no_lookup(*a, **k):
+    _lookups.append(a)
+    raise AssertionError("the gate must block an append before any lookup")
+mg.gate.parse_repo_with_host = mg.gate.pr_payload = mg.gate.evaluate = _no_lookup
 try:
-    for cmd in ("GH_REPO+=owner/repo gh pr merge 5 --squash", "A=1 GH_REPO+=owner/repo gh pr merge 5",
-                "GH_HOST+=.example gh pr merge 5 -R owner/repo",
-                "GH_CONFIG_DIR+=/x gh pr merge 5 -R owner/repo", "XDG_CONFIG_HOME+=/x gh pr merge 5 -R owner/repo",
-                "HOME+=/x gh pr merge 5 -R owner/repo", "GH_REPO+=owner/repo GH_HOST=ghe.example gh pr merge 5"):
-        assert mg.check_command(cmd, cwd="/tmp"), cmd
-        res = mg.resolve_pr_number(cmd, cwd="/tmp")
-        assert res[0] is None and res[2], (cmd, res)
-    for cmd, want in (("GH_REPO=owner/ GH_REPO+=red gh pr merge 5", "owner/red"),
-                      ("GH_HOST=ghe. GH_HOST+=example gh pr merge 5 -R owner/red", "ghe.example/owner/red")):
-        assert mg.resolve_pr_number(cmd, cwd="/tmp")[1] == want, (cmd, want)
-    # env(1) has no append operator: `env NAME+=v` sets a literal variable named `NAME+` and leaves NAME alone, so the
-    # merge runs against NAME's own value (the gate must not fold the fragment in either).
-    for cmd, want in (("env GH_REPO=owner/repo GH_REPO+=-safe gh pr merge 5", "owner/repo"),
-                      ("env GH_HOST=ghe.example GH_HOST+=.evil gh pr merge 5 -R owner/red", "ghe.example/owner/red")):
-        assert mg.resolve_pr_number(cmd, cwd="/tmp")[1] == want, (cmd, want)
-    for sel in ("GH_REPO", "GH_HOST", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "HOME"):
-        cmd = f"env {sel}+=x gh pr merge 5 -R owner/red"
-        assert mg.resolve_pr_number(cmd, cwd="/tmp") == mg.resolve_pr_number("gh pr merge 5 -R owner/red", cwd="/tmp"), cmd
+    for name in APPEND_NAMES:
+        for form in APPEND_FORMS:
+            cmd = form.format(n=name)
+            err = mg.check_command(cmd, cwd="/tmp")
+            assert err and "`+=` append" in err, (cmd, err)
+            assert mg.append_to_selector_or_token(cmd), cmd
+        # the same form nested in a shell string is blocked too (by this check or an earlier wrapper check)
+        assert mg.check_command(f"bash -c '{name}+=x gh pr merge 5 -R owner/repo'", cwd="/tmp"), name
+    assert not _lookups, _lookups
+finally:
+    mg.gate.parse_repo_with_host, mg.gate.pr_payload, mg.gate.evaluate = _p0, _p1, _p2
+# Only an append onto one of those names beside a merge is blocked: a plain `=`, another name, a name that merely
+# contains one, an append with no merge and a non-selector append (merge-word assembly reads those values) are not.
+for cmd in ("GH_REPO=owner/repo gh pr merge 5", "A+=x gh pr merge 5 -R owner/repo", "MY_GH_REPO+=x gh pr merge 5 -R o/r",
+            "GH_REPO_X+=x gh pr merge 5 -R o/r", "GH_REPO+=x; echo hi", "export GH_TOKEN+=x", "gh pr merge 5 -R o/r"):
+    assert not mg.append_to_selector_or_token(cmd), cmd
+assert mg.resolve_pr_number("A+=x gh pr merge 5 -R owner/repo", cwd="/tmp")[1] == "owner/repo"
+# The emulation is gone: no marker, no inherited-reference head, plain concatenation within one command.
+assert not hasattr(mg, "TOKEN_APPEND_MARK") and not hasattr(mg, "_inherited_ref") and not hasattr(mg, "_append_assignment")
+try:
     # An append through a declaration builtin writes the inherited selector for the merge child (`export GH_HOST+=x`
     # reads as name GH_HOST, not `GH_HOST+`), so an earlier-statement mutation is blocked like `export GH_HOST=x`.
     for cmd in ("export GH_HOST+=.example; gh pr merge 5 -R owner/repo", "declare GH_HOST+=.example; gh pr merge 5 -R owner/repo",
@@ -954,47 +974,6 @@ try:
     # Comparisons and quoted text that merely mention a selector are blocked too: over-blocking is the chosen failure.
     for cmd in ("let 'GH_HOST==1'; gh pr merge 5 -R owner/repo", "echo '$((GH_HOST=1))'; gh pr merge 5 -R owner/repo"):
         assert mg.prior_tracked_gh_export(cmd), cmd
-    # Tokens never move the target, but they decide who gh is on a non-github.com host. 3.9.2: a bare `TOKEN+=x` runs
-    # gh with the inherited token plus `x`, so the lookup gets exactly that; through check_command, the env that
-    # parse_repo_with_host receives is what the merge child will have. `env TOKEN+=x` sets a literal `TOKEN+` and
-    # leaves the token alone.
-    _seen_tok, _p0, _p1, _p2 = {}, mg.gate.parse_repo_with_host, mg.gate.pr_payload, mg.gate.evaluate
-    def _tok_parse(repo, cwd=None, env=None):
-        _seen_tok["env"] = env
-        return (None, "owner", "repo")
-    mg.gate.parse_repo_with_host, mg.gate.pr_payload, mg.gate.evaluate = _tok_parse, lambda *a, **k: pr(), lambda *_: []
-    try:
-        for cmd, var, want in (("GH_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GH_ENTERPRISE_TOKEN", "inh1x"),
-                               ("GITHUB_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GITHUB_ENTERPRISE_TOKEN", "inh2x"),
-                               ("A=1 GITHUB_ENTERPRISE_TOKEN+=x GITHUB_ENTERPRISE_TOKEN+=y gh pr merge 5", "GITHUB_ENTERPRISE_TOKEN", "inh2xy"),
-                               ("GH_ENTERPRISE_TOKEN=a GH_ENTERPRISE_TOKEN+=b gh pr merge 5", "GH_ENTERPRISE_TOKEN", "ab"),
-                               ("GH_ENTERPRISE_TOKEN+=$T gh pr merge 5", "GH_ENTERPRISE_TOKEN", "inh1"),
-                               # tilde expands after a colon too, so the suffix is dynamic and the inherited token stays
-                               ("GH_ENTERPRISE_TOKEN+=a:~ gh pr merge 5", "GH_ENTERPRISE_TOKEN", "inh1"),
-                               ("GITHUB_ENTERPRISE_TOKEN+=a:~ gh pr merge 5", "GITHUB_ENTERPRISE_TOKEN", "inh2"),
-                               # each appended word tilde-expands on its own, even when an earlier append joined it
-                               ("GH_ENTERPRISE_TOKEN+=a GH_ENTERPRISE_TOKEN+=~/x gh pr merge 5", "GH_ENTERPRISE_TOKEN", "inh1"),
-                               ("GITHUB_ENTERPRISE_TOKEN+=a GITHUB_ENTERPRISE_TOKEN+=~/x gh pr merge 5", "GITHUB_ENTERPRISE_TOKEN", "inh2"),
-                               ("GITHUB_ENTERPRISE_TOKEN=a GITHUB_ENTERPRISE_TOKEN+=b:~ gh pr merge 5", "GITHUB_ENTERPRISE_TOKEN", "inh2"),
-                               # quoted text that spells the old append head is not an append (no provenance in the value)
-                               ("GH_ENTERPRISE_TOKEN='${GH_ENTERPRISE_TOKEN}x' gh pr merge 5 -R ghe.example/o/r", "GH_ENTERPRISE_TOKEN", "inh1"),
-                               ("GITHUB_ENTERPRISE_TOKEN='${GITHUB_ENTERPRISE_TOKEN}x' gh pr merge 5 -R ghe.example/o/r", "GITHUB_ENTERPRISE_TOKEN", "inh2"),
-                               ("env GH_ENTERPRISE_TOKEN='${GH_ENTERPRISE_TOKEN}x' gh pr merge 5 -R ghe.example/o/r", "GH_ENTERPRISE_TOKEN", "inh1"),
-                               ("env -i GITHUB_ENTERPRISE_TOKEN='${GITHUB_ENTERPRISE_TOKEN}x' gh pr merge 5 -R ghe.example/o/r", "GITHUB_ENTERPRISE_TOKEN", "inh2"),
-                               ("env GH_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GH_ENTERPRISE_TOKEN", "inh1"),
-                               ("env GITHUB_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GITHUB_ENTERPRISE_TOKEN", "inh2")):
-            _seen_tok.clear()
-            assert mg.check_command(cmd, cwd="/tmp") is None, cmd
-            got = (_seen_tok["env"] if _seen_tok["env"] is not None else os.environ).get(var)  # None env = inherited
-            assert got == want, (cmd, got)
-        # the same rule for a selector: a later `+=~/x` is tilde-expanded by bash, so the joined value is dynamic (blocked)
-        for cmd in ("GH_REPO=owner/ GH_REPO+=~/x gh pr merge 5", "GH_HOST=a. GH_HOST+=~ gh pr merge 5 -R o/r"):
-            assert "dynamic" in (mg.check_command(cmd, cwd="/tmp") or ""), cmd
-    finally:
-        mg.gate.parse_repo_with_host, mg.gate.pr_payload, mg.gate.evaluate = _p0, _p1, _p2
-    assert mg._child_gh_env("GH_ENTERPRISE_TOKEN=a GH_ENTERPRISE_TOKEN+=b gh pr merge 5", False, "/tmp")["GH_ENTERPRISE_TOKEN"] == "ab"
-    # ...but `env` appends nothing: the token stays `a`.
-    assert mg._child_gh_env("env GH_ENTERPRISE_TOKEN=a GH_ENTERPRISE_TOKEN+=b gh pr merge 5", False, "/tmp")["GH_ENTERPRISE_TOKEN"] == "a"
     # A name that is not a selector keeps plain concatenation (merge-word assembly detection reads these values).
     assert mg._skip_leading_assignments(["x+=g", "x+=h", "gh"])[1] == {"x": "gh"}
 finally:
