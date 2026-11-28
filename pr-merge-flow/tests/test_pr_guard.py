@@ -8,6 +8,12 @@ spec = importlib.util.spec_from_file_location("g", Path(__file__).parent.parent 
 g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
 
+# Hermetic: selector_risk reads the ambient environment (an inherited GH_HOST, GH_CONFIG_DIR, ... that `env` could
+# drop), and CI runners set some of them. Start from none so results do not depend on the host; the tests that
+# need one set it themselves.
+for _name in g.SELECTOR_ENV:
+    g.os.environ.pop(_name, None)
+
 calls = lambda c: list(g.sync_calls(c, "/r"))
 
 # What agents actually ran on 2026-09-28 (email_demo #516/#518 rebuilt twice for nothing).
