@@ -1205,7 +1205,7 @@ def shell_name_is_data(words):
         sub, rest = (args[i] if i < len(args) else None), args[i + 1:]
         takes_exec = first == "git" and sub in GIT_EXEC_SUBCOMMANDS
         if (any(is_exec_option(a, True) for a in args[:i]) or any(is_exec_option(a, takes_exec) for a in rest)
-                or (sub == "clone" and "-u" in rest[:rest.index("--") if "--" in rest else len(rest)])):  # `-u` is `--upload-pack`; after `--` it is a name
+                or (sub == "clone" and "-u" in rest)):  # `clone -u` is `--upload-pack`
             return False
         allowed = GIT_DATA_SUBCOMMANDS if first == "git" else GH_DATA_SUBCOMMANDS
         return sub in allowed and not any(a in ("foreach", "run", "exec") for a in rest[:2])
