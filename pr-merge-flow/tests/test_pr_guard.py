@@ -1299,6 +1299,8 @@ more_risky = [
     "git clone --upload-p bash x && gh pr merge 5 -R o/r",
     "git rebase --exe bash --root && gh pr merge 5 -R o/r",
     "git clone -u bash x && gh pr merge 5 -R o/r",
+    "git clone --template -- -u bash --no-local . /tmp/c && gh pr merge 5 -R o/r",  # `--` here is the template value
+    "git clone -- -u bash && gh pr merge 5 -R o/r",  # fails closed rather than parse option arity (repo named -u)
     "git --exec-p bash status && gh pr merge 5 -R o/r",
     "git bisect run bash -c 'gh pr merge 5 -R o/r'",
     "git rebase --exec bash main && gh pr merge 5 -R o/r",
