@@ -1174,8 +1174,10 @@ def check(cmd, cwd, notes=None):
 
 
 def payload_cwd(payload, inp):
-    """The dir the command runs in: Gemini run_shell_command passes it as tool_input.dir_path, ahead of the session cwd."""
-    return next((d for d in (inp.get("dir_path"), payload.get("cwd")) if d and isinstance(d, str)), os.getcwd())
+    """The dir the command runs in, ahead of the session cwd: Gemini run_shell_command passes it as
+    tool_input.dir_path, Codex exec_command as tool_input.workdir (1.6.3)."""
+    return next((d for d in (inp.get("dir_path"), inp.get("workdir"), payload.get("cwd")) if d and isinstance(d, str)),
+                os.getcwd())
 
 
 def main():

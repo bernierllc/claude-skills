@@ -3587,6 +3587,7 @@ def payload_cwd(payload: dict, inp: dict) -> str:
     """AEC puts cwd at the top level; some harnesses nest it under tool_input."""
     for candidate in (
         inp.get("dir_path"),  # Gemini run_shell_command: the dir the command runs in
+        inp.get("workdir"),  # Codex exec_command: the same, 3.8.2; before it the session cwd decided the repo
         payload.get("cwd"),
         payload.get("working_directory"),
         inp.get("working_directory"),
