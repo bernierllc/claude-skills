@@ -1196,6 +1196,13 @@ risky = [
     f"export GH_REPO=owner/red; {MERGE}",
     f"GH_HOST=ghe.example.com {MERGE} -R owner/repo",
     f"GH_ENTERPRISE_TOKEN=x {MERGE}",
+    # `NAME+=x` appends to the inherited value (GH_REPO=danger- inherited merges danger-owner/repo): no append
+    # resolution here, the text scan blocks every mention (review-gate merge-guard resolves it; see 3.9.1).
+    f"GH_REPO+=owner/repo {MERGE}",
+    f"GH_HOST+=.example {MERGE} -R owner/repo",
+    f"GH_ENTERPRISE_TOKEN+=x {MERGE}",
+    f"GITHUB_ENTERPRISE_TOKEN+=x {MERGE}",
+    f"env GH_REPO+=owner/repo {MERGE}",
     f"XDG_CONFIG_HOME=/tmp/x {MERGE}",
     f"HOME=/tmp/x {MERGE}",
     f"export HOME=/tmp/x; {MERGE}",

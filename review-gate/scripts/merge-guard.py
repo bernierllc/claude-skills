@@ -643,11 +643,30 @@ def _assignment_is_append(tok: str) -> bool:
     return eq > 0 and tok[eq - 1] == "+"
 
 
+def _append_assignment(env: dict[str, str], key: str, val: str) -> str:
+    """Value of ``NAME+=val`` given the assignments already seen in this command.
+
+    Bash appends to the inherited value, which a static parse cannot know. For a
+    selector name (GH_REPO, GH_HOST, gh config/token vars) with no earlier
+    assignment in the command the result is the literal expansion
+    ``${NAME}val``, so the existing dynamic-value checks fail closed instead of
+    reading ``val`` alone (``GH_REPO=danger-`` inherited + ``GH_REPO+=owner/repo``
+    merges ``danger-owner/repo``, not ``owner/repo``). Other names keep the plain
+    concatenation: merge-word assembly detection reads those values.
+    """
+    if key in env:
+        return env[key] + val
+    if _env_key_base(key) in GH_SELECTOR_ENV_VARS:
+        return "${" + key + "}" + val
+    return val
+
+
 def _skip_leading_assignments(tokens: list[str]) -> tuple[list[str], dict[str, str]]:
     """Strip leading VAR=value tokens; return (rest, assignments).
 
     Honors ``NAME+=value`` by concatenating onto a prior leading value for
-    the same name (Bash append behavior).
+    the same name (Bash append behavior); see ``_append_assignment`` for an
+    append onto an inherited selector.
     """
     env: dict[str, str] = {}
     i = 0
@@ -658,7 +677,7 @@ def _skip_leading_assignments(tokens: list[str]) -> tuple[list[str], dict[str, s
         key = m.group(1)
         val = m.group(2)
         if _assignment_is_append(tokens[i]):
-            env[key] = env.get(key, "") + val
+            env[key] = _append_assignment(env, key, val)
         else:
             env[key] = val
         i += 1
@@ -688,6 +707,8 @@ GH_TRACKED_ENV_VARS = frozenset({"GH_HOST", "GH_REPO"}) | GH_CONFIG_LOCATION_VAR
 # Who gh is on a non-github.com host. Not tracked: a token never moves the merge target, so a dynamic value is fine;
 # the gate's lookup just mirrors a literal one so it authenticates as the merge will.
 GH_ENTERPRISE_TOKEN_VARS = frozenset({"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"})
+# Every name the gate mirrors from the command into its lookup; an append onto one is dynamic (_append_assignment).
+GH_SELECTOR_ENV_VARS = GH_TRACKED_ENV_VARS | GH_ENTERPRISE_TOKEN_VARS
 
 
 def _env_wrapper_state(
@@ -715,7 +736,7 @@ def _env_wrapper_state(
         if m_assign:
             key, val = m_assign.group(1), m_assign.group(2)
             if _assignment_is_append(tok):
-                out[key] = out.get(key, "") + val
+                out[key] = _append_assignment(out, key, val)
             else:
                 out[key] = val
             cleared.discard(key)
