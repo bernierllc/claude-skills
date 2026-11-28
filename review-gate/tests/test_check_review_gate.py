@@ -969,6 +969,14 @@ try:
                                ("A=1 GITHUB_ENTERPRISE_TOKEN+=x GITHUB_ENTERPRISE_TOKEN+=y gh pr merge 5", "GITHUB_ENTERPRISE_TOKEN", "inh2xy"),
                                ("GH_ENTERPRISE_TOKEN=a GH_ENTERPRISE_TOKEN+=b gh pr merge 5", "GH_ENTERPRISE_TOKEN", "ab"),
                                ("GH_ENTERPRISE_TOKEN+=$T gh pr merge 5", "GH_ENTERPRISE_TOKEN", "inh1"),
+                               # tilde expands after a colon too, so the suffix is dynamic and the inherited token stays
+                               ("GH_ENTERPRISE_TOKEN+=a:~ gh pr merge 5", "GH_ENTERPRISE_TOKEN", "inh1"),
+                               ("GITHUB_ENTERPRISE_TOKEN+=a:~ gh pr merge 5", "GITHUB_ENTERPRISE_TOKEN", "inh2"),
+                               # quoted text that spells the old append head is not an append (no provenance in the value)
+                               ("GH_ENTERPRISE_TOKEN='${GH_ENTERPRISE_TOKEN}x' gh pr merge 5 -R ghe.example/o/r", "GH_ENTERPRISE_TOKEN", "inh1"),
+                               ("GITHUB_ENTERPRISE_TOKEN='${GITHUB_ENTERPRISE_TOKEN}x' gh pr merge 5 -R ghe.example/o/r", "GITHUB_ENTERPRISE_TOKEN", "inh2"),
+                               ("env GH_ENTERPRISE_TOKEN='${GH_ENTERPRISE_TOKEN}x' gh pr merge 5 -R ghe.example/o/r", "GH_ENTERPRISE_TOKEN", "inh1"),
+                               ("env -i GITHUB_ENTERPRISE_TOKEN='${GITHUB_ENTERPRISE_TOKEN}x' gh pr merge 5 -R ghe.example/o/r", "GITHUB_ENTERPRISE_TOKEN", "inh2"),
                                ("env GH_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GH_ENTERPRISE_TOKEN", "inh1"),
                                ("env GITHUB_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GITHUB_ENTERPRISE_TOKEN", "inh2")):
             _seen_tok.clear()
