@@ -232,6 +232,7 @@ def gh_selectors(argv, assigns):
     if not argv or argv[0] != "gh":
         return argv
     last = {}  # name -> literal value, or None when the guard can't resolve it
+    cleared = set()  # selector names env removes from the INHERITED environment (the guard's own lookup keeps them)
     skip = False
     for n, a in enumerate(assigns):
         if skip:
@@ -243,24 +244,35 @@ def gh_selectors(argv, assigns):
             if name in GH_SELECTOR_ENV:
                 last[name] = value
         elif a in ("-u", "--unset"):
-            last.pop(assigns[n + 1] if n + 1 < len(assigns) else "", None)
+            name = assigns[n + 1] if n + 1 < len(assigns) else ""
+            last.pop(name, None)
+            cleared.add(name)
             skip = True
         elif a.startswith("--unset="):
             last.pop(a[len("--unset="):], None)
+            cleared.add(a[len("--unset="):])
         elif a in ("-i", "--ignore-environment", "-"):
             last.clear()
+            cleared.update(GH_SELECTOR_ENV)
         elif a in ("-C", "--chdir"):
             skip = True
         elif a.startswith("-u") and not a.startswith("--"):
             last.pop(a[2:], None)
+            cleared.add(a[2:])
         elif re.fullmatch(r"-[^-CS].*", a) and re.search(r"[iu]", a):
             last = dict.fromkeys(last)
+            cleared.update(GH_SELECTOR_ENV)
     inject = []
     for name, value in last.items():
         if name == "GH_REPO" and value is not None and GH_REPO_VALUE.fullmatch(value):
             inject += ["-R", value]
         else:
             inject.append(f"{ENV_SELECTOR}={name}")
+    # The lookup runs in the guard's own environment, so a selector inherited from it that env drops for the merge
+    # (`env -u GH_HOST gh pr merge -R o/r`, `env -i …`) would send the lookup to a host the merge never reaches.
+    # HOME is not counted: every environment has it, and gh falls back to the same config without it.
+    inject += [f"{ENV_SELECTOR}={name}" for name in sorted(cleared)
+               if name in GH_SELECTOR_ENV and name != "HOME" and name not in last and os.environ.get(name)]
     return argv[:1] + inject + argv[1:]
 
 
@@ -286,6 +298,10 @@ def segments(cmd, raw=False):
             while argv and (argv[0] in KEYWORDS or ASSIGN.match(argv[0])):
                 w = argv.pop(0)
                 if ASSIGN.match(w):
+                    # A backtick substitution holds spaces (GH_REPO=`printf owner/red` gh pr merge), which the
+                    # tokenizer splits; keep it whole, or its tail reads as the command and hides the merge.
+                    while w.count("`") % 2 and argv:
+                        w += " " + argv.pop(0)
                     lead.append(w)
             argv = based(argv)
             # `command [-p] [--] cmd …` runs cmd; `command -v/-V cmd` only looks it up. Only a plain `command`
@@ -716,6 +732,8 @@ def merge_args(argv):
 
 
 SELECTOR_NAME = re.compile(r"(?<![\w])(?:%s)(?![\w])" % "|".join(GH_SELECTOR_ENV))
+# A whole word that is a selector's name, `-v`NAME (printf -v), or NAME=… / NAME+=… / NAME[… (let, array writes).
+BARE_SELECTOR = re.compile(r"(?:-v)?(%s)(?:\+?=.*|\[.*)?" % "|".join(GH_SELECTOR_ENV))
 # Words that set or export a variable for the statements after them, or run text the guard can't read.
 ENV_SETTERS = {"export", "declare", "typeset", "readonly", "local", "eval", "source", ".", "set"}
 
@@ -765,6 +783,13 @@ def persistent_selector(cmd):
             # These run text the guard can't read, so they may set a selector without naming it: fail closed.
             if based(words)[0] in ("source", ".") or (based(words)[0] == "eval" and re.search(r"[$`]", " ".join(words[1:]))):
                 return "variables from " + based(words)[0]
+        elif based(words)[0] not in WRAPPERS | {"gh", "echo"}:
+            # Any other command that takes a selector's name as a bare word may write or drop it: `printf -v GH_REPO …`,
+            # `read GH_REPO`, `mapfile GH_HOST`, `unset GH_HOST`, `for GH_REPO in …`, `let GH_REPO=…`. gh and env read it
+            # through gh_selectors(); a quoted mention such as `git commit -m "fix GH_REPO"` is one word that isn't the name.
+            m = next(filter(None, (BARE_SELECTOR.fullmatch(w) for w in words[1:])), None)
+            if m:
+                return m.group(1)
     return None
 
 
@@ -1230,7 +1255,7 @@ def check(cmd, cwd, notes=None):
         # Before the repo checks: a selector the guard can't resolve means `repo` is not where the merge goes.
         sel = sel or next((t.partition("=")[2] for t in toks if t.partition("=")[0] == ENV_SELECTOR), None)
         if sel:
-            return (f"Blocked: this merge runs with {sel} set in the environment, which can send it to a different "
+            return (f"Blocked: this merge runs with {sel} set, changed or cleared in the environment, which can send it to a different "
                     "repo or host than the one the guard checks. Pass the target as `-R owner/repo` (or "
                     "`-R host/owner/repo`) with no GH_HOST/GH_CONFIG_DIR/enterprise-token overlay, or a literal "
                     "`GH_REPO=owner/repo` prefix on the merge itself; `export GH_REPO=…` on an earlier line is not read.")

@@ -1254,6 +1254,37 @@ for _c in (f"gh {_pin}", f"GH_TOKEN=x gh {_pin}", f"echo GH_REPO=owner/red; gh {
            f"gh {_pin} -R owner/target"):
     _msg, _seen = _views(_c)
     assert _msg is None and _seen, (_c, _msg, _seen)
+# Codex round-2 P1s. (1) Writers other than assignment/export that set or drop a selector for the merge's shell.
+for _c in (f"printf -v GH_REPO %s owner/red; gh {_pin}", f"printf -vGH_REPO %s owner/red; gh {_pin}",
+           f"read GH_REPO <<< owner/red; gh {_pin}", f"read -r GH_HOST <<< ghe.example.com; gh {_pin}",
+           f"mapfile GH_REPO < r; gh {_pin}", f"unset GH_HOST; gh {_pin}", f"let GH_REPO=1; gh {_pin}",
+           f"for GH_REPO in owner/red; do gh {_pin}; done", f"while read GH_REPO; do gh {_pin}; done < repos",
+           f"getopts a GH_REPO; gh {_pin}"):
+    _msg, _seen = _views(_c)
+    assert _msg and "Blocked" in _msg and not _seen, (_c, _msg, _seen)
+# A quoted mention, or a selector name read by gh/echo, is not a write.
+for _c in (f'git commit -m "fix GH_REPO handling"; gh {_pin}', f"echo GH_REPO; gh {_pin}"):
+    _msg, _seen = _views(_c)
+    assert _msg is None and _seen, (_c, _msg, _seen)
+# (2) env drops a selector the guard's own lookup still inherits: the lookup would read a host the merge never reaches.
+g.os.environ["GH_HOST"] = "ghe.example.com"
+try:
+    for _c in (f"env -u GH_HOST gh {_pin} -R owner/red", f"env -uGH_HOST gh {_pin} -R owner/red",
+               f"env --unset=GH_HOST gh {_pin} -R owner/red", f"env -i gh {_pin} -R owner/red",
+               f"env --ignore-environment gh {_pin} -R owner/red", f"env -iu FOO gh {_pin} -R owner/red"):
+        _msg, _seen = _views(_c)
+        assert _msg and "Blocked" in _msg and "GH_HOST" in _msg and not _seen, (_c, _msg, _seen)
+    _msg, _seen = _views(f"env -u OTHER gh {_pin} -R owner/red")  # not a selector: unchanged
+    assert _msg is None and _seen, (_msg, _seen)
+finally:
+    del g.os.environ["GH_HOST"]
+_msg, _seen = _views(f"env -u GH_HOST gh {_pin} -R owner/red")  # nothing inherited to drop: lookup and merge agree
+assert _msg is None and _seen, (_msg, _seen)
+# (3) A backtick substitution in an assignment holds spaces; its tail must not read as the command and hide the merge.
+for _c in (f"GH_REPO=`printf owner/red` gh {_pin}", f"env GH_REPO=`printf owner/red` gh {_pin}",
+           f"GH_HOST=`cat host file` gh {_pin} -R owner/red", f"A=1 GH_REPO=`printf %s owner/red` gh {_pin}"):
+    _msg, _seen = _views(_c)
+    assert _msg and "Blocked" in _msg and not _seen, (_c, _msg, _seen)
 
 
 def test_pr_guard():
