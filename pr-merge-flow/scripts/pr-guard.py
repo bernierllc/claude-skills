@@ -1204,11 +1204,15 @@ def selector_risk(cmd):
             stmt.append(t)
             continue
         words, stmt = stmt, []
+        # `grep bash`, `cd /tmp/bash`: a shell name is data when the command only reads or moves around
+        first = (drop_leading_prefixes(words) or [""])[0]
+        shell_is_data = first in SOURCE_SAFE_FIRST and not (first == "find" and any(
+            a in ("-exec", "-execdir", "-ok", "-okdir") for a in words))
         for i, w in enumerate(words):
             rest = words[i + 1:]
             if w in ENV_SETTERS:
                 return w
-            if os.path.basename(w) in SHELLS:
+            if not shell_is_data and os.path.basename(w) in SHELLS:
                 return "a nested shell (" + w + ")"
             if w == "." and words[0] not in SOURCE_SAFE_FIRST:
                 return w

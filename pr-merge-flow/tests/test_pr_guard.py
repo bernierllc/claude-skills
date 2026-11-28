@@ -1272,6 +1272,19 @@ more_risky = [
     "SHELLOPTS=allexport gh pr merge 5 -R o/r",
     "export BASHOPTS=x; gh pr merge 5 -R o/r",
     "enable -n gh; gh pr merge 5",
+    # one command per selector name and per shell name, so dropping any one entry fails a test
+    "BASH_ENV=/tmp/s.sh gh pr merge 5 -R o/r",
+    "BASHOPTS=x gh pr merge 5 -R o/r",
+    "GH_REPO=owner/red env -i gh pr merge 5 -R o/r",
+    "GH_REPO=owner/red env -u GH_REPO gh pr merge 5 -R o/r",
+    "dash -c 'gh pr merge 5 -R o/r'",
+    "ksh -c 'gh pr merge 5 -R o/r'",
+    "ash -c 'gh pr merge 5 -R o/r'",
+    "fish -c 'gh pr merge 5 -R o/r'",
+    "csh -c 'gh pr merge 5 -R o/r'",
+    "tcsh -c 'gh pr merge 5 -R o/r'",
+    "find . -exec bash -c 'gh pr merge 5 -R o/r' ';'",
+    "env bash -c 'gh pr merge 5 -R o/r'",
 ]
 for c in more_risky:
     assert g.selector_risk(c), c
@@ -1286,6 +1299,11 @@ more_fine = [
     "gh pr merge 5 --squash -R o/r --body 'bash'",
     "gh pr merge 5 --squash -R o/r 2>&1",
     ">/dev/null gh pr merge 5 -R o/r",
+    # a shell name that is only an argument of a reading command is data, not a nested shell
+    "gh pr view 5 --json body --jq .body | grep bash && gh pr merge 5 --squash -R o/r",
+    "cd /tmp/bash && gh pr merge 5 --squash -R o/r",
+    "ls bash; gh pr merge 5 --squash -R o/r",
+    "echo sh; gh pr merge 5 --squash -R o/r",
 ]
 for c in more_fine:
     assert g.selector_risk(c) is None, c
