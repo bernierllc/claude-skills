@@ -913,7 +913,10 @@ APPEND_FORMS = ("{n}+=x gh pr merge 5 -R owner/repo", "A=1 {n}+=x gh pr merge 5 
                 "{n}+=x gh p\"r\" m\"erge\" 5 -R owner/repo", "{n}+=x gh 'p'r 'me'rge 5 -R owner/repo",
                 "{n}+=x gh p\\r m\\erge 5 -R owner/repo", "export {n}+=x; gh p\"r\" m\"erge\" 5 -R owner/repo",
                 "export {nq}+=x; gh -R owner/repo pr merge 5", "{nq}+=x gh -R owner/repo pr merge 5",
-                "declare -x {nq}+=x; gh -R owner/repo p\"r\" merge 5", "env {nq}+=x gh -R owner/repo pr merge 5")
+                "declare -x {nq}+=x; gh -R owner/repo p\"r\" merge 5", "env {nq}+=x gh -R owner/repo pr merge 5",
+                # The operator split by quotes (Codex bot P2): `NAME"+"=x`, `NAME+"="x`.
+                "export {n}\"+\"=x; gh pr merge 5 -R owner/repo", "{n}+\"=\"x gh pr merge 5 -R owner/repo",
+                "export {nq}\"+\"=x; gh pr merge 5 -R owner/repo")
 # A full-path regression per form and per name: the append check itself fires (not an offline lookup failing).
 _p0, _p1, _p2 = mg.gate.parse_repo_with_host, mg.gate.pr_payload, mg.gate.evaluate
 _lookups = []
