@@ -653,47 +653,13 @@ def _assignment_target(tok: str) -> str:
     return key[:-1] if key.endswith("+") else key
 
 
-def _append_assignment(env: dict[str, str], key: str, val: str) -> str:
-    """Value of ``NAME+=val`` given the assignments already seen in this command.
-
-    Bash appends to the inherited value, which a static parse cannot know. For a
-    selector name (GH_REPO, GH_HOST, gh config/token vars) with no earlier
-    assignment in the command the result is the literal expansion
-    ``${NAME}val``, so the existing dynamic-value checks fail closed instead of
-    reading ``val`` alone (``GH_REPO=danger-`` inherited + ``GH_REPO+=owner/repo``
-    merges ``danger-owner/repo``, not ``owner/repo``). Other names keep the plain
-    concatenation: merge-word assembly detection reads those values.
-    """
-    if key in env:
-        if _env_key_base(key) in GH_SELECTOR_ENV_VARS and _env_overlay_unresolvable(val):
-            # `A+=a A+=~/x`: each assignment word tilde-expands on its own, but joined the `~` is mid-word and reads
-            # as plain text. Keep the dynamic marker in the joined value so the checks still see it.
-            return env[key] + _inherited_ref(key) + val
-        return env[key] + val
-    if _env_key_base(key) in GH_ENTERPRISE_TOKEN_VARS:
-        return TOKEN_APPEND_MARK + val
-    if _env_key_base(key) in GH_SELECTOR_ENV_VARS:
-        return _inherited_ref(key) + val
-    return val
-
-
-def _inherited_ref(key: str) -> str:
-    """The literal expansion of an inherited variable, the head of an append onto it."""
-    return "${" + key + "}"
-
-
-# Head of a bare enterprise-token append (`TOKEN+=x`). Not `${TOKEN}`: a quoted `TOKEN='${TOKEN}x'` is that literal
-# text in bash, and a marker the command text can spell would read it as an append. A NUL cannot appear in a shell
-# word, so only `_append_assignment` produces it.
-TOKEN_APPEND_MARK = "\x00inherited\x00"
-
-
 def _skip_leading_assignments(tokens: list[str]) -> tuple[list[str], dict[str, str]]:
     """Strip leading VAR=value tokens; return (rest, assignments).
 
     Honors ``NAME+=value`` by concatenating onto a prior leading value for
-    the same name (Bash append behavior); see ``_append_assignment`` for an
-    append onto an inherited selector.
+    the same name. An append onto a selector or token name never reaches here:
+    ``_check_text`` blocks it first (``append_to_selector_or_token``), because the
+    inherited value it appends to cannot be known statically.
     """
     env: dict[str, str] = {}
     i = 0
@@ -704,7 +670,7 @@ def _skip_leading_assignments(tokens: list[str]) -> tuple[list[str], dict[str, s
         key = m.group(1)
         val = m.group(2)
         if _assignment_is_append(tokens[i]):
-            env[key] = _append_assignment(env, key, val)
+            env[key] = env.get(key, "") + val
         else:
             env[key] = val
         i += 1
@@ -734,8 +700,12 @@ GH_TRACKED_ENV_VARS = frozenset({"GH_HOST", "GH_REPO"}) | GH_CONFIG_LOCATION_VAR
 # Who gh is on a non-github.com host. Not tracked: a token never moves the merge target, so a dynamic value is fine;
 # the gate's lookup just mirrors a literal one so it authenticates as the merge will.
 GH_ENTERPRISE_TOKEN_VARS = frozenset({"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"})
-# Every name the gate mirrors from the command into its lookup; an append onto one is dynamic (_append_assignment).
-GH_SELECTOR_ENV_VARS = GH_TRACKED_ENV_VARS | GH_ENTERPRISE_TOKEN_VARS
+# Every name whose inherited value decides the merge target or who gh is. `NAME+=x` appends to a value a static parse
+# cannot know (and Bash 3.2, Bash 5, zsh and env(1) each treat the forms differently), so an append onto one of these
+# next to `gh pr merge` is blocked, never emulated (`append_to_selector_or_token`). GH_TOKEN/GITHUB_TOKEN included.
+GH_APPEND_BLOCKED_VARS = (
+    GH_TRACKED_ENV_VARS | GH_ENTERPRISE_TOKEN_VARS | frozenset({"GH_TOKEN", "GITHUB_TOKEN"})
+)
 
 
 def _env_wrapper_state(
@@ -2530,6 +2500,35 @@ def _part_exports_tracked_gh(part: str) -> bool:
     return False
 
 
+_APPEND_NAME_ALT = "|".join(sorted(GH_APPEND_BLOCKED_VARS))
+# `NAME+=`, `NAME[i]+=` (the subscript may nest brackets, `NAME[a[0]]+=`: lazy up to the last `]` before `+=`), with quotes the shell would drop (`"NAME"+=x`, `'NAME'+=x`) and optional blanks before `+=`
+# for the arithmetic spelling. Whole text, not one parsed word: bare prefix, export/declare/typeset/local/readonly,
+# `env NAME+=x`, a nested `bash -c '…'` string and a repeated append all spell it the same way.
+_APPEND_ASSIGN_RE = re.compile(
+    rf"(?<![A-Za-z0-9_\"'])[\"']*(?:{_APPEND_NAME_ALT})(?:\[[\s\S]*?\])?[\"']*\s*\+="
+)
+
+
+def append_to_selector_or_token(cmd: str) -> bool:
+    """True when a command with ``gh pr merge`` appends (``+=``) to a selector or token variable.
+
+    ``NAME+=x`` appends to the INHERITED value, which a static parse cannot know, and the shells disagree on the
+    form (Bash 5 and zsh append for a bare prefix and for ``export``/``declare``; macOS Bash 3.2 runs a bare prefix
+    with only ``x``; ``env NAME+=x`` sets a variable literally named ``NAME+``). Emulating each of them took three
+    rounds of review, so none is emulated: any append onto GH_REPO, GH_HOST, the gh config location, either
+    enterprise token, GH_TOKEN or GITHUB_TOKEN beside a merge is blocked. Over-blocking (a quoted mention, an
+    unrelated segment) is the chosen failure; a merge has no reason to append to these.
+
+    Both patterns are read on the raw text and on its quote-removed form, because Bash drops quotes inside a word
+    before it looks at it: ``p"r" m"erge"`` is the verb ``pr merge`` and ``GH_"ENTERPRISE_TOKEN"+=x`` is the name
+    ``GH_ENTERPRISE_TOKEN``, and neither matches as written.
+    """
+    for text in (cmd, _dequote_shell_text(cmd)):
+        if MERGE_RE.search(text) and _APPEND_ASSIGN_RE.search(text):
+            return True
+    return False
+
+
 def prior_tracked_gh_export(cmd: str) -> bool:
     """True when an earlier segment mutates GH_HOST/config before a merge.
 
@@ -3592,12 +3591,6 @@ def _child_gh_env(
     for key in GH_ENTERPRISE_TOKEN_VARS:  # the lookup authenticates as the merge will, not as the hook
         if key in cleared and key not in env_assigns:
             env.pop(key, None)
-        elif overlays.get(key, "").startswith(TOKEN_APPEND_MARK):
-            # A bare `TOKEN+=suffix` runs gh with the inherited token plus the suffix (3.9.2), and the lookup's
-            # starting env is the hook's inherited one. A dynamic suffix keeps the inherited token, as `TOKEN=$T` does.
-            suffix = overlays[key][len(TOKEN_APPEND_MARK):]
-            if not _env_overlay_unresolvable(suffix):
-                env[key] = env.get(key, "") + suffix
         else:
             _apply_overlay_env_var(env, overlays, key)
     return env
@@ -4176,6 +4169,15 @@ def _check_text(cmd: str, cwd: str | None) -> str | None:
         return (
             "review-gate: command-scoped PATH override with `gh pr merge` "
             "(can swap the `gh` binary); unset PATH for the merge command"
+        )
+    # `NAME+=x` appends to an inherited value the gate cannot know (3.9.3: blocked in every form, never emulated).
+    if append_to_selector_or_token(cmd):
+        return (
+            "review-gate: `+=` append onto GH_REPO/GH_HOST/GH_CONFIG_DIR/XDG_CONFIG_HOME/HOME/"
+            "GH_ENTERPRISE_TOKEN/GITHUB_ENTERPRISE_TOKEN/GH_TOKEN/GITHUB_TOKEN beside `gh pr merge` "
+            "(appends to an inherited value the gate cannot see, and shells disagree on it); "
+            "assign the whole value with `=` on the merge command itself "
+            "(e.g. `GH_HOST=… gh -R owner/repo pr merge <n>`)"
         )
     # Prior `export`/`declare -x` of GH_HOST=… is invisible to the merge-segment env.
     if prior_tracked_gh_export(cmd):
