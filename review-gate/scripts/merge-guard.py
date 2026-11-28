@@ -2207,7 +2207,7 @@ def _nested_case_or_arm_body(rest: list[str], i: int) -> str | None:
 
 # Arithmetic writes: ``=`` and every compound form (``+=``, ``-=``, ``<<=`` …), post/pre ``++``/``--``, optionally indexed.
 _ARITH_WRITE_RE = re.compile(
-    r"(?<![\w.])([A-Za-z_][\w.]*)(?:\[[^\]]*\])?\s*(?:<<|>>|[-+*/%&^|])?="
+    r"(?<![\w.])([A-Za-z_][\w.]*)(?:\[[^\]]*\])?\s*(?:<<|>>|[-+*/%&^|])?=(?!=)"
     r"|(?<![\w.])([A-Za-z_][\w.]*)(?:\[[^\]]*\])?\s*(?:\+\+|--)"
     r"|(?:\+\+|--)\s*([A-Za-z_][\w.]*)"
 )
@@ -2218,8 +2218,22 @@ def _arith_expr_targets(expr: str) -> list[str]:
     return [g for m in _ARITH_WRITE_RE.finditer(expr) for g in m.groups() if g]
 
 
+# Any ``((…))`` / ``$((…))`` span, wherever it sits in the segment (``: $((GH_HOST=1))``, ``echo $((X+=1))``).
+_ARITH_SPAN_RE = re.compile(r"\(\((.*?)\)\)", re.S)
+
+
 def _arith_assignment_targets(part: str) -> list[str]:
-    """Return name operands assigned by ``((…))`` / ``let`` in ``part``.
+    """Names written by arithmetic in ``part``: a command-head ``((…))`` / ``let``, or any ``$((…))`` span.
+
+    Arithmetic expansion writes its operands wherever it appears, so the spans are scanned across the whole segment
+    rather than only at the command head (a positional scan lost ``: $((GH_HOST=1))``).
+    """
+    spans = [n for m in _ARITH_SPAN_RE.finditer(part) for n in _arith_expr_targets(m.group(1))]
+    return _arith_head_targets(part) + spans
+
+
+def _arith_head_targets(part: str) -> list[str]:
+    """Return name operands assigned by a leading ``((…))`` / ``let`` in ``part``.
 
     Covers sticky ``((PATH=0))``, spaced ``(( PATH = 0 ))``, and ``let PATH=0``.
     """
