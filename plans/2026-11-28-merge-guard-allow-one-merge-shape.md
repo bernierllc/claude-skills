@@ -1,0 +1,43 @@
+# merge-guard: allow one merge shape instead of parsing every shell write
+
+Status: planned. Priority: P2 (defence in depth against an agent's mistake; the server-side ruleset and `Review Gate` check still hold). Origin: PR https://github.com/bernierllc/claude-skills/pull/170 (review-gate 3.9.1), five Codex-high review rounds, 2026-11-28. Owner: the claude-skills traffic cop routes it; the plan author for review-gate picks it up.
+
+## What happened
+
+`review-gate/scripts/merge-guard.py` decides which repo, host and token a `gh pr merge` will act on by reading the Bash command text. #170 fixed one spelling (`NAME+=value` read as `value`, though Bash appends to the inherited value). Each review round then found another way to write the same selector variable, and each fix opened the next:
+
+| Round | Finding |
+|---|---|
+| 1 | `env NAME+=v` is a literal variable `NAME+`; `export`/`declare` appends read wrong |
+| 2 | arithmetic writes (`((GH_HOST+=1))`, `let`, `++`) |
+| 3 | `: $((GH_HOST=1))`, arithmetic not at the command head |
+| 4 | nested parentheses and `\|`/`&` inside `$((…))` cut by the chain splitter; `==` |
+| 5 | `declare -i n; n="GH_HOST=1"` (integer attribute makes a plain assignment arithmetic); `: ${GH_HOST:=x}` |
+
+Both round-5 spellings behave the same on `origin/main` (3.9.0): neither is blocked there. They are not regressions from #170, so #170 ships the append fix and the fail-closed arithmetic scan, and this plan owns the rest.
+
+## Root cause
+
+The guard re-implements shell semantics to predict the environment a merge child will have. Bash has too many ways to write a variable (assignment, `+=`, `declare -i`, `let`, `((…))`, `$((…))`, `${V:=x}`, `${V=x}`, array subscripts, `printf -v`, `read`, `getopts`, namerefs, `eval`, `[[ a -eq b ]]` operands, `for ((…))`), and each is a separate rule that review finds one at a time. Nothing in the guard says what a valid merge looks like; it only enumerates what is wrong.
+
+## What already exists
+
+- `pr-merge-flow/SKILL.md` already documents the one merge shape the cop uses: `gh pr merge <n> --squash --match-head-commit <sha>` (`--merge` where the repo promotes by merge commit), never `--auto`.
+- `check_command`, `prior_tracked_gh_export`, `path_override_for_merge` and `_repo_operand_unresolvable` already fail closed on dynamic operands; they are the deny path this plan keeps.
+- `pr-guard.py` already blocks any mention of a selector name beside `gh pr merge` (`selector_risk`), a text scan rather than a parser. That is the model.
+
+## Correct fix
+
+1. **Allow one shape.** A command containing `gh pr merge` is allowed only when every statement in it is either the merge in the documented shape (optional `-R owner/repo`, optional leading `GH_HOST=`/`GH_REPO=` literal assignments, literal operands) or a statement from a short list of known-inert commands (`cd`, `echo`, `git`, `gh pr view|checks|status`, `sleep`, `date`) with no `$`, backtick, `((`, `let`, `declare`/`typeset`/`local`/`export`/`unset`, `eval`, `source`, `read`, `printf -v`, `mapfile` or `getopts`. Anything else fails closed with one message that names the allowed shape.
+2. **Keep the existing resolver** for the allowed shape only, so `-R`, `GH_REPO` and `GH_HOST` still resolve exactly as today.
+3. **Delete** the per-spelling code once the allowlist lands: `_arith_*`, `arithmetic_may_write`, and the declaration/loop/`printf -v`/`read`/`getopts` branches in `_part_exports_tracked_gh`, `sets_path_override` and `_part_unsets_tracked_gh`. The allowlist covers all of them with no per-form rule.
+4. **Tests:** one table of denied spellings (every form in the rounds above plus `[[ … -eq … ]]`, `for ((…))`, `${V=x}`, `${a[GH_HOST=1]}`, `declare -n`, `eval`, `printf -v`) that must be blocked on the head and on 3.9.0 alike, and a table of allowed merge commands from the pr-merge-flow docs and from cop transcripts that must pass. Add the differential parity test the pr-guard plan (`pr-guard-shell-parsing-design.md`) already specifies, pointed at merge-guard: a block on the previous release may not turn into an allow without a listed, reasoned entry.
+5. **Docs:** review-gate `SKILL.md` states the allowed shape; the cop reference in each consuming repo needs no change because it already uses the documented shape.
+
+## Affected surfaces
+
+`review-gate/scripts/merge-guard.py`, `review-gate/tests/test_check_review_gate.py`, `review-gate/SKILL.md`, `review-gate/hooks.json` (version), vendored copies in every repo that installs review-gate (re-vendor through each repo's cop), and `pr-merge-flow/tests/test_pr_guard_parity.py` if the parity harness is shared.
+
+## Risk and sequencing
+
+The allowlist can block a merge command a cop legitimately runs (for example one that builds the SHA with `$(gh pr view … --jq …)`). Mitigation: ship it with the parity test over real cop commands first, and make the block message print the exact allowed shape. Land after #170 releases; it needs no migration.
