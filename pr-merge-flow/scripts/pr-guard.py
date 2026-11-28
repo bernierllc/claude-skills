@@ -1177,6 +1177,15 @@ GH_DATA_SUBCOMMANDS = {"pr", "issue", "run", "repo", "api", "release", "label", 
 GIT_EXEC_OPTIONS = ("-c", "-x", "--exec", "--upload-pack", "--receive-pack", "--ssh-command", "--exec-path", "--tree-filter")
 
 
+def is_exec_option(arg):
+    """Git accepts any unambiguous prefix of a long option (`--upload-p` is `--upload-pack`), so every `--x...` that is a
+    prefix of an exec option counts, ambiguous or not; short options are exact."""
+    name = arg.split("=", 1)[0]
+    if name.startswith("--"):
+        return len(name) > 2 and any(o.startswith(name) for o in GIT_EXEC_OPTIONS if o.startswith("--"))
+    return name in GIT_EXEC_OPTIONS
+
+
 def shell_name_is_data(words):
     """True when a shell name among a statement's words is an argument to a command that only reads or moves around
     (`grep bash`, `cd /tmp/bash`, `git log --grep bash`), not a command it runs."""
@@ -1186,7 +1195,7 @@ def shell_name_is_data(words):
     if first == "find":
         return not any(a in ("-exec", "-execdir", "-ok", "-okdir") for a in words)
     if first in ("git", "gh"):
-        if any(a == o or a.startswith(o + "=") for a in words for o in GIT_EXEC_OPTIONS):
+        if any(is_exec_option(a) for a in words):
             return False
         args, i = words[1:], 0
         while i < len(args) and args[i].startswith("-"):  # global options; `-C <dir>` takes a value

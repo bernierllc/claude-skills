@@ -1293,6 +1293,11 @@ more_risky = [
     "env bash -c 'gh pr merge 5 -R o/r'",
     # git and gh run an argument as a command in some subcommands, so their arguments are not data there
     "git submodule foreach --recursive bash -c 'gh pr merge 5 --squash'",
+    # git accepts any prefix of a long option, so an abbreviated exec option still runs the shell
+    "git fetch --upload-p bash origin && gh pr merge 5 -R o/r",
+    "git push --exe bash origin && gh pr merge 5 -R o/r",
+    "git clone --upload-p bash x && gh pr merge 5 -R o/r",
+    "git rebase --exe bash --root && gh pr merge 5 -R o/r",
     "git bisect run bash -c 'gh pr merge 5 -R o/r'",
     "git rebase --exec bash main && gh pr merge 5 -R o/r",
     "git fetch --upload-pack bash origin && gh pr merge 5 -R o/r",
