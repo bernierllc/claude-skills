@@ -14,6 +14,8 @@ Status: planned. Priority: P2 (defence in depth against an agent's mistake; the 
 | 4 | nested parentheses and `\|`/`&` inside `$((…))` cut by the chain splitter; `==` |
 | 5 | `declare -i n; n="GH_HOST=1"` (integer attribute makes a plain assignment arithmetic); `: ${GH_HOST:=x}` |
 
+3.9.2 (#171, enterprise-token append) went three more rounds, all P2 and all one cause, quoting lost after `shlex`: a quoted `TOKEN='${TOKEN}x'` vs an append (fixed with an unspellable marker), `a:~` tilde expansion (fixed), and a later appended word's tilde (`TOKEN+=a TOKEN+=~/x`, fixed). Round 3 then found the opposite error from that last fix: `GH_CONFIG_DIR=/tmp/ GH_CONFIG_DIR+='~profile'` (quoted, so literal in Bash) is now read as dynamic and blocked, where 3.9.1 resolved it; the same quoted tilde makes a token lookup keep the inherited token. Both fail safe (a false block, or an unchanged lookup token; never a wrong approval) and match how a quoted leading `~` is already read. Not patched a fourth time: telling quoted from unquoted needs quoting provenance, which the allowlist below replaces by accepting literal values only.
+
 Both round-5 spellings behave the same on `origin/main` (3.9.0): neither is blocked there. They are not regressions from #170, so #170 ships the append fix and the fail-closed arithmetic scan, and this plan owns the rest.
 
 ## Root cause
