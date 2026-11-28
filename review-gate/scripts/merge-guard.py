@@ -665,10 +665,27 @@ def _append_assignment(env: dict[str, str], key: str, val: str) -> str:
     concatenation: merge-word assembly detection reads those values.
     """
     if key in env:
+        if _env_key_base(key) in GH_SELECTOR_ENV_VARS and _env_overlay_unresolvable(val):
+            # `A+=a A+=~/x`: each assignment word tilde-expands on its own, but joined the `~` is mid-word and reads
+            # as plain text. Keep the dynamic marker in the joined value so the checks still see it.
+            return env[key] + _inherited_ref(key) + val
         return env[key] + val
+    if _env_key_base(key) in GH_ENTERPRISE_TOKEN_VARS:
+        return TOKEN_APPEND_MARK + val
     if _env_key_base(key) in GH_SELECTOR_ENV_VARS:
-        return "${" + key + "}" + val
+        return _inherited_ref(key) + val
     return val
+
+
+def _inherited_ref(key: str) -> str:
+    """The literal expansion of an inherited variable, the head of an append onto it."""
+    return "${" + key + "}"
+
+
+# Head of a bare enterprise-token append (`TOKEN+=x`). Not `${TOKEN}`: a quoted `TOKEN='${TOKEN}x'` is that literal
+# text in bash, and a marker the command text can spell would read it as an append. A NUL cannot appear in a shell
+# word, so only `_append_assignment` produces it.
+TOKEN_APPEND_MARK = "\x00inherited\x00"
 
 
 def _skip_leading_assignments(tokens: list[str]) -> tuple[list[str], dict[str, str]]:
@@ -3115,14 +3132,15 @@ def _repo_operand_unresolvable(repo: str | None) -> bool:
 def _env_overlay_unresolvable(val: str | None) -> bool:
     """True when a command-scoped env overlay still needs shell expansion.
 
-    Covers ``$`` / backticks and leading ``~`` (Bash tilde-expands unquoted
-    ``~/…`` / ``~user/…``; after ``shlex`` we cannot tell quoting, so fail closed).
+    Covers ``$`` / backticks and ``~`` at the start or after a ``:`` (Bash
+    tilde-expands unquoted ``~/…`` / ``~user/…`` in an assignment value, also
+    after each colon: ``PATH=a:~``; after ``shlex`` we cannot tell quoting, so fail closed).
     """
     if not val:
         return False
     if _repo_operand_unresolvable(val):
         return True
-    return val.startswith("~")
+    return val.startswith("~") or ":~" in val
 
 
 def _normalize_repo_operand(val: str) -> str:
@@ -3574,6 +3592,12 @@ def _child_gh_env(
     for key in GH_ENTERPRISE_TOKEN_VARS:  # the lookup authenticates as the merge will, not as the hook
         if key in cleared and key not in env_assigns:
             env.pop(key, None)
+        elif overlays.get(key, "").startswith(TOKEN_APPEND_MARK):
+            # A bare `TOKEN+=suffix` runs gh with the inherited token plus the suffix (3.9.2), and the lookup's
+            # starting env is the hook's inherited one. A dynamic suffix keeps the inherited token, as `TOKEN=$T` does.
+            suffix = overlays[key][len(TOKEN_APPEND_MARK):]
+            if not _env_overlay_unresolvable(suffix):
+                env[key] = env.get(key, "") + suffix
         else:
             _apply_overlay_env_var(env, overlays, key)
     return env
