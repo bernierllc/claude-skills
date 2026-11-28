@@ -1298,6 +1298,8 @@ more_risky = [
     "git push --exe bash origin && gh pr merge 5 -R o/r",
     "git clone --upload-p bash x && gh pr merge 5 -R o/r",
     "git rebase --exe bash --root && gh pr merge 5 -R o/r",
+    "git clone -u bash x && gh pr merge 5 -R o/r",
+    "git --exec-p bash status && gh pr merge 5 -R o/r",
     "git bisect run bash -c 'gh pr merge 5 -R o/r'",
     "git rebase --exec bash main && gh pr merge 5 -R o/r",
     "git fetch --upload-pack bash origin && gh pr merge 5 -R o/r",
@@ -1323,6 +1325,7 @@ more_fine = [
     "ls bash; gh pr merge 5 --squash -R o/r",
     "echo sh; gh pr merge 5 --squash -R o/r",
     "git log --grep bash && gh pr merge 5 --squash -R o/r",
+    "git status --u -- bash && gh pr merge 5 --squash -R o/r",  # --u is --untracked-files here, not --upload-pack
     "git checkout bash && gh pr merge 5 --squash -R o/r",
     "git -C /tmp/sh status && gh pr merge 5 --squash -R o/r",
     "git push origin feature/bash && gh pr merge 5 --squash -R o/r",

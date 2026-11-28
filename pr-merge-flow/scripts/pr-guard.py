@@ -1177,12 +1177,16 @@ GH_DATA_SUBCOMMANDS = {"pr", "issue", "run", "repo", "api", "release", "label", 
 GIT_EXEC_OPTIONS = ("-c", "-x", "--exec", "--upload-pack", "--receive-pack", "--ssh-command", "--exec-path", "--tree-filter")
 
 
-def is_exec_option(arg):
-    """Git accepts any unambiguous prefix of a long option (`--upload-p` is `--upload-pack`), so every `--x...` that is a
-    prefix of an exec option counts, ambiguous or not; short options are exact."""
+GIT_EXEC_SUBCOMMANDS = {"push", "fetch", "pull", "clone", "ls-remote", "rebase"}  # the ones that take an exec option
+
+
+def is_exec_option(arg, abbreviated):
+    """Git accepts any unambiguous prefix of a long option (`--upload-p` is `--upload-pack`). Where the command takes an
+    exec option at all (`abbreviated`), every `--x...` that prefixes one counts, ambiguous or not; elsewhere `--u` is
+    `status --untracked-files`, so only the full name counts. Short options are exact."""
     name = arg.split("=", 1)[0]
-    if name.startswith("--"):
-        return len(name) > 2 and any(o.startswith(name) for o in GIT_EXEC_OPTIONS if o.startswith("--"))
+    if abbreviated and name.startswith("--") and len(name) > 2:
+        return any(o.startswith(name) for o in GIT_EXEC_OPTIONS if o.startswith("--"))
     return name in GIT_EXEC_OPTIONS
 
 
@@ -1195,13 +1199,16 @@ def shell_name_is_data(words):
     if first == "find":
         return not any(a in ("-exec", "-execdir", "-ok", "-okdir") for a in words)
     if first in ("git", "gh"):
-        if any(is_exec_option(a) for a in words):
-            return False
         args, i = words[1:], 0
         while i < len(args) and args[i].startswith("-"):  # global options; `-C <dir>` takes a value
             i += 2 if args[i] == "-C" else 1
+        sub, rest = (args[i] if i < len(args) else None), args[i + 1:]
+        takes_exec = first == "git" and sub in GIT_EXEC_SUBCOMMANDS
+        if (any(is_exec_option(a, True) for a in args[:i]) or any(is_exec_option(a, takes_exec) for a in rest)
+                or (sub == "clone" and "-u" in rest)):  # `clone -u` is `--upload-pack`
+            return False
         allowed = GIT_DATA_SUBCOMMANDS if first == "git" else GH_DATA_SUBCOMMANDS
-        return i < len(args) and args[i] in allowed and not any(a in ("foreach", "run", "exec") for a in args[i + 1:i + 3])
+        return sub in allowed and not any(a in ("foreach", "run", "exec") for a in rest[:2])
     return True
 
 
