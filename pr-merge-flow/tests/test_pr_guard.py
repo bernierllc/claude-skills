@@ -1285,6 +1285,13 @@ more_risky = [
     "tcsh -c 'gh pr merge 5 -R o/r'",
     "find . -exec bash -c 'gh pr merge 5 -R o/r' ';'",
     "env bash -c 'gh pr merge 5 -R o/r'",
+    # git and gh run an argument as a command in some subcommands, so their arguments are not data there
+    "git submodule foreach --recursive bash -c 'gh pr merge 5 --squash'",
+    "git bisect run bash -c 'gh pr merge 5 -R o/r'",
+    "git rebase --exec bash main && gh pr merge 5 -R o/r",
+    "git fetch --upload-pack bash origin && gh pr merge 5 -R o/r",
+    "gh extension exec bash -c 'gh pr merge 5 -R o/r'",
+    "gh alias set --shell m 'bash -c \"gh pr merge 5 -R o/r\"'",
 ]
 for c in more_risky:
     assert g.selector_risk(c), c
@@ -1304,6 +1311,9 @@ more_fine = [
     "cd /tmp/bash && gh pr merge 5 --squash -R o/r",
     "ls bash; gh pr merge 5 --squash -R o/r",
     "echo sh; gh pr merge 5 --squash -R o/r",
+    "git log --grep bash && gh pr merge 5 --squash -R o/r",
+    "git checkout bash && gh pr merge 5 --squash -R o/r",
+    "git -C /tmp/sh status && gh pr merge 5 --squash -R o/r",
 ]
 for c in more_fine:
     assert g.selector_risk(c) is None, c

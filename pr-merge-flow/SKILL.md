@@ -116,7 +116,7 @@ hooks dormant). It blocks:
   `set -a`/`-k`/`-o allexport`/`-o keyword`, a builtin that sets a variable by a name it need not spell or changes what `gh`
   runs (`export`, `declare`, `typeset`, `readonly`, `local`, `eval`, `source`/`.`, `read`, `mapfile`, `getopts`, `let`, `unset`,
   `alias`, `unalias`, `function`, `shopt`, `enable`, `printf -v`), a function definition (`gh() { … }`), a nested shell
-  (`bash`/`sh`/`zsh`/… as a command or wrapper argument; an argument of `grep`, `cd`, `ls`, `echo` and the like is data), or `env` next to an expansion or next to a selector the hook inherited. A literal value of
+  (`bash`/`sh`/`zsh`/… as a command or wrapper argument; an argument of `grep`, `cd`, `ls`, `echo` and the like is data, as is one after a `git`/`gh` subcommand that never runs it; `git submodule foreach`, `rebase --exec` and `gh extension exec` do), or `env` next to an expansion or next to a selector the hook inherited. A literal value of
   `--subject`/`-t`/`--body`/`-b` is text and is not scanned. Pass the target as `-R owner/repo` (or `-R host/owner/repo`) and
   drop the rest. Leading redirections (`>/dev/null gh pr merge …`, `2>&1 gh …`) are skipped when finding the command word.
   Threat model: the guard stops an agent's mistake, not a hostile shell. A text rule cannot close every way a shell can

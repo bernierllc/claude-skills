@@ -1166,6 +1166,35 @@ def drop_text_args(toks):
     return out
 
 
+# git and gh run an argument as a command in some subcommands (`git submodule foreach`, `rebase --exec`, `bisect run`,
+# `-c alias.x=!…`, `fetch --upload-pack`, `gh extension exec`, `gh alias set --shell`), so for them a shell name is
+# data only after a subcommand that never does. Everything else in SOURCE_SAFE_FIRST only reads or moves files.
+GIT_DATA_SUBCOMMANDS = {"status", "log", "diff", "show", "branch", "checkout", "switch", "add", "commit", "restore",
+                        "rev-parse", "rev-list", "remote", "tag", "stash", "reset", "ls-files", "ls-remote",
+                        "merge-base", "worktree", "config"}
+GH_DATA_SUBCOMMANDS = {"pr", "issue", "run", "repo", "api", "release", "label", "search", "status", "workflow"}
+GIT_EXEC_OPTIONS = ("-c", "-x", "--exec", "--upload-pack", "--receive-pack", "--ssh-command", "--exec-path", "--tree-filter")
+
+
+def shell_name_is_data(words):
+    """True when a shell name among a statement's words is an argument to a command that only reads or moves around
+    (`grep bash`, `cd /tmp/bash`, `git log --grep bash`), not a command it runs."""
+    first = words[0]
+    if first not in SOURCE_SAFE_FIRST:
+        return False
+    if first == "find":
+        return not any(a in ("-exec", "-execdir", "-ok", "-okdir") for a in words)
+    if first in ("git", "gh"):
+        if any(a == o or a.startswith(o + "=") for a in words for o in GIT_EXEC_OPTIONS):
+            return False
+        args, i = words[1:], 0
+        while i < len(args) and args[i].startswith("-"):  # global options; `-C <dir>` takes a value
+            i += 2 if args[i] == "-C" else 1
+        allowed = GIT_DATA_SUBCOMMANDS if first == "git" else GH_DATA_SUBCOMMANDS
+        return i < len(args) and args[i] in allowed and not any(a in ("foreach", "run", "exec") for a in args[i + 1:i + 3])
+    return True
+
+
 def selector_risk(cmd):
     """Why a command that merges a PR may reach a different repo or host than the guard checks, or None.
 
@@ -1205,9 +1234,7 @@ def selector_risk(cmd):
             continue
         words, stmt = stmt, []
         # `grep bash`, `cd /tmp/bash`: a shell name is data when the command only reads or moves around
-        first = (drop_leading_prefixes(words) or [""])[0]
-        shell_is_data = first in SOURCE_SAFE_FIRST and not (first == "find" and any(
-            a in ("-exec", "-execdir", "-ok", "-okdir") for a in words))
+        shell_is_data = shell_name_is_data(drop_leading_prefixes(words) or [""])
         for i, w in enumerate(words):
             rest = words[i + 1:]
             if w in ENV_SETTERS:
