@@ -933,17 +933,27 @@ try:
                 "let 'GH_HOST[0]-=1'; gh pr merge 5 -R owner/repo"):
         assert mg.prior_tracked_gh_export(cmd), cmd
         assert mg.check_command(cmd, cwd="/tmp"), cmd
-    # ...wherever the arithmetic sits in the statement, not only as the command head.
+    # ...wherever the arithmetic sits, however it is nested or split (the scan is on the whole command, not parsed).
     for cmd in (": $((GH_HOST=1)); gh pr merge 5 -R owner/repo", "echo $((GH_REPO+=1)) >/dev/null; gh pr merge 5",
-                "true $(( GH_HOST++ )); gh pr merge 5 -R owner/repo", "X=$((GH_HOST=1)); gh pr merge 5 -R owner/repo"):
+                "true $(( GH_HOST++ )); gh pr merge 5 -R owner/repo", "X=$((GH_HOST=1)); gh pr merge 5 -R owner/repo",
+                ": $(( ((1)) + (GH_HOST=1) )); gh pr merge 5 -R owner/repo",
+                ": $((1 | (GH_HOST=1))); gh pr merge 5 -R owner/repo",
+                ": $((1 & (GH_HOST=1))); gh pr merge 5 -R owner/repo",
+                "v=GH_HOST; (( $v = 1 )); gh pr merge 5 -R owner/repo"):
         assert mg.prior_tracked_gh_export(cmd), cmd
         assert mg.check_command(cmd, cwd="/tmp"), cmd
     assert mg.check_command("X=$((GH_REPO=1)) gh pr merge 5", cwd="/tmp")
-    # Reads and comparisons are not writes (`==` is not `=`), nor are unrelated names.
-    for cmd in ("((N+=1)); gh pr merge 5 -R owner/repo", "let 'GH_HOST == 1'; gh pr merge 5 -R owner/repo",
-                "(( GH_HOST == 1 )); gh pr merge 5 -R owner/repo", "(( N = GH_HOST )); gh pr merge 5 -R owner/repo",
-                "(( GH_HOST != 1 )); gh pr merge 5 -R owner/repo", "let N=1; gh pr merge 5 -R owner/repo"):
+    # Same for PATH, which picks the `gh` that runs.
+    for cmd in (": $(( ((1)) + (PATH=/tmp) )); gh pr merge 5 -R owner/repo", ": $((1 | (PATH=/tmp))); gh pr merge 5"):
+        assert mg.path_override_for_merge(cmd), cmd
+    # Arithmetic that names no selector (and expands nothing) is left alone, as is a merge with no arithmetic.
+    for cmd in ("((N+=1)); gh pr merge 5 -R owner/repo", "let N=1; gh pr merge 5 -R owner/repo",
+                "echo $((1+1)); gh pr merge 5 -R owner/repo", "gh pr merge 5 -R owner/repo"):
         assert not mg.prior_tracked_gh_export(cmd), cmd
+        assert not mg.path_override_for_merge(cmd), cmd
+    # Comparisons and quoted text that merely mention a selector are blocked too: over-blocking is the chosen failure.
+    for cmd in ("let 'GH_HOST==1'; gh pr merge 5 -R owner/repo", "echo '$((GH_HOST=1))'; gh pr merge 5 -R owner/repo"):
+        assert mg.prior_tracked_gh_export(cmd), cmd
     # Tokens never move the target, but the appended fragment alone is not the token the merge runs with:
     # never propagated as if it were, so the lookup keeps the inherited token (it cannot be rebuilt statically).
     for cmd, var in (("GH_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GH_ENTERPRISE_TOKEN"),

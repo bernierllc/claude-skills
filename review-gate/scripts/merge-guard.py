@@ -2218,21 +2218,26 @@ def _arith_expr_targets(expr: str) -> list[str]:
     return [g for m in _ARITH_WRITE_RE.finditer(expr) for g in m.groups() if g]
 
 
-# Any ``((…))`` / ``$((…))`` span, wherever it sits in the segment (``: $((GH_HOST=1))``, ``echo $((X+=1))``).
-_ARITH_SPAN_RE = re.compile(r"\(\((.*?)\)\)", re.S)
+# Arithmetic can write any variable from anywhere in a statement (``: $((GH_HOST=1))``, nested ``$(( ((1)) + (X=1) ))``,
+# ``$((1 | (X=1)))``), and the chain splitter cuts at the ``|``/``&`` inside it. Parsing every spelling kept losing rounds,
+# so a command that uses arithmetic at all and names a variable (or expands one: ``(( $v = 1 ))``) is read as a write.
+_ARITH_OPEN_RE = re.compile(r"\(\(|\blet\b")
+_DYNAMIC_OUTSIDE_ARITH_RE = re.compile(r"\$(?!\(\()|`")
+_NAME_WORD_RE = re.compile(r"[A-Za-z_]\w*")
+
+
+def arithmetic_may_write(cmd: str, is_name) -> bool:
+    """Fail closed: ``cmd`` has arithmetic and mentions (or may expand into) a name ``is_name`` accepts.
+
+    Over-blocks a comparison or a read (``let 'GH_HOST==1'``, ``echo '$((GH_HOST=1))'``) on purpose: a merge command has
+    no reason to do arithmetic on a selector, and a static parser of shell arithmetic is the gap this replaces.
+    """
+    if not _ARITH_OPEN_RE.search(cmd):
+        return False
+    return bool(_DYNAMIC_OUTSIDE_ARITH_RE.search(cmd)) or any(is_name(w) for w in _NAME_WORD_RE.findall(cmd))
 
 
 def _arith_assignment_targets(part: str) -> list[str]:
-    """Names written by arithmetic in ``part``: a command-head ``((…))`` / ``let``, or any ``$((…))`` span.
-
-    Arithmetic expansion writes its operands wherever it appears, so the spans are scanned across the whole segment
-    rather than only at the command head (a positional scan lost ``: $((GH_HOST=1))``).
-    """
-    spans = [n for m in _ARITH_SPAN_RE.finditer(part) for n in _arith_expr_targets(m.group(1))]
-    return _arith_head_targets(part) + spans
-
-
-def _arith_head_targets(part: str) -> list[str]:
     """Return name operands assigned by a leading ``((…))`` / ``let`` in ``part``.
 
     Covers sticky ``((PATH=0))``, spaced ``(( PATH = 0 ))``, and ``let PATH=0``.
@@ -2403,7 +2408,7 @@ def path_override_for_merge(cmd: str) -> bool:
     parts = [p for p, _ in split_shell_chains(cmd)] or [cmd]
     if not any(is_gh_pr_merge(p) for p in parts):
         return False
-    return any(sets_path_override(p) for p in parts)
+    return arithmetic_may_write(cmd, _is_path_name) or any(sets_path_override(p) for p in parts)
 
 
 def _is_tracked_gh_name(name: str) -> bool:
@@ -2516,6 +2521,8 @@ def prior_tracked_gh_export(cmd: str) -> bool:
     rather than validating the wrong host.
     """
     parts = [p for p, _ in split_shell_chains(cmd)] or [cmd]
+    if any(is_gh_pr_merge(p) for p in parts) and arithmetic_may_write(cmd, _is_tracked_gh_name):
+        return True
     seen_export = False
     for part in parts:
         if is_gh_pr_merge(part):
