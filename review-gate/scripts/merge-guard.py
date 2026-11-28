@@ -2518,8 +2518,15 @@ def append_to_selector_or_token(cmd: str) -> bool:
     rounds of review, so none is emulated: any append onto GH_REPO, GH_HOST, the gh config location, either
     enterprise token, GH_TOKEN or GITHUB_TOKEN beside a merge is blocked. Over-blocking (a quoted mention, an
     unrelated segment) is the chosen failure; a merge has no reason to append to these.
+
+    Both patterns are read on the raw text and on its quote-removed form, because Bash drops quotes inside a word
+    before it looks at it: ``p"r" m"erge"`` is the verb ``pr merge`` and ``GH_"ENTERPRISE_TOKEN"+=x`` is the name
+    ``GH_ENTERPRISE_TOKEN``, and neither matches as written.
     """
-    return bool(MERGE_RE.search(cmd)) and bool(_APPEND_ASSIGN_RE.search(cmd))
+    for text in (cmd, _dequote_shell_text(cmd)):
+        if MERGE_RE.search(text) and _APPEND_ASSIGN_RE.search(text):
+            return True
+    return False
 
 
 def prior_tracked_gh_export(cmd: str) -> bool:

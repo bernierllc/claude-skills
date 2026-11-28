@@ -908,7 +908,12 @@ APPEND_FORMS = ("{n}+=x gh pr merge 5 -R owner/repo", "A=1 {n}+=x gh pr merge 5 
                 "typeset -x {n}+=x; gh pr merge 5 -R owner/repo", "local {n}+=x; gh pr merge 5 -R owner/repo",
                 "readonly {n}+=x; gh pr merge 5 -R owner/repo", "env {n}+=x gh pr merge 5 -R owner/repo",
                 "env -i {n}+=x gh pr merge 5 -R owner/repo", "env A=1 {n}+=x gh pr merge 5 -R owner/repo",
-                "(export {n}+=x; gh pr merge 5 -R owner/repo)", "gh pr merge 5 -R owner/repo; export {n}+=x")
+                "(export {n}+=x; gh pr merge 5 -R owner/repo)", "gh pr merge 5 -R owner/repo; export {n}+=x",
+                # Quote removal inside a word: a split verb and a split name (Codex high, 3.9.3 round 1).
+                "{n}+=x gh p\"r\" m\"erge\" 5 -R owner/repo", "{n}+=x gh 'p'r 'me'rge 5 -R owner/repo",
+                "{n}+=x gh p\\r m\\erge 5 -R owner/repo", "export {n}+=x; gh p\"r\" m\"erge\" 5 -R owner/repo",
+                "export {nq}+=x; gh -R owner/repo pr merge 5", "{nq}+=x gh -R owner/repo pr merge 5",
+                "declare -x {nq}+=x; gh -R owner/repo p\"r\" merge 5", "env {nq}+=x gh -R owner/repo pr merge 5")
 # A full-path regression per form and per name: the append check itself fires (not an offline lookup failing).
 _p0, _p1, _p2 = mg.gate.parse_repo_with_host, mg.gate.pr_payload, mg.gate.evaluate
 _lookups = []
@@ -919,7 +924,7 @@ mg.gate.parse_repo_with_host = mg.gate.pr_payload = mg.gate.evaluate = _no_looku
 try:
     for name in APPEND_NAMES:
         for form in APPEND_FORMS:
-            cmd = form.format(n=name)
+            cmd = form.format(n=name, nq=name[:2] + '"' + name[2:] + '"')
             err = mg.check_command(cmd, cwd="/tmp")
             assert err and "`+=` append" in err, (cmd, err)
             assert mg.append_to_selector_or_token(cmd), cmd
@@ -931,7 +936,8 @@ finally:
 # Only an append onto one of those names beside a merge is blocked: a plain `=`, another name, a name that merely
 # contains one, an append with no merge and a non-selector append (merge-word assembly reads those values) are not.
 for cmd in ("GH_REPO=owner/repo gh pr merge 5", "A+=x gh pr merge 5 -R owner/repo", "MY_GH_REPO+=x gh pr merge 5 -R o/r",
-            "GH_REPO_X+=x gh pr merge 5 -R o/r", "GH_REPO+=x; echo hi", "export GH_TOKEN+=x", "gh pr merge 5 -R o/r"):
+            "GH_REPO_X+=x gh pr merge 5 -R o/r", "GH_REPO+=x; echo hi", "export GH_TOKEN+=x", "gh pr merge 5 -R o/r",
+            "MY_GH_\"REPO\"+=x gh p\"r\" m\"erge\" 5 -R o/r", "GH_\"REPO\"=x gh p\"r\" m\"erge\" 5 -R o/r"):
     assert not mg.append_to_selector_or_token(cmd), cmd
 assert mg.resolve_pr_number("A+=x gh pr merge 5 -R owner/repo", cwd="/tmp")[1] == "owner/repo"
 # The emulation is gone: no marker, no inherited-reference head, plain concatenation within one command.
