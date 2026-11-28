@@ -891,6 +891,84 @@ for cmd, want in (("GH_REPO=owner/red gh pr merge 5 --squash", "owner/red"),
 for cmd in ("export GH_REPO=owner/red; gh pr merge 5 --squash", "GH_REPO=owner/red\ngh pr merge 5 --squash",
             "GH_HOST=ghe.example; gh pr merge 5", ". .env && gh pr merge 5", "env GH_REPO=$T gh pr merge 5"):
     assert mg.check_command(cmd, cwd="/tmp"), cmd
+# 3.9.1: `NAME+=x` appends to the INHERITED value (GH_REPO=danger- inherited, `GH_REPO+=owner/repo` merges
+# danger-owner/repo). The static parse cannot know that value, so an append onto a selector with no earlier assignment
+# in the command is dynamic and blocked, through the full command path; an append onto an assignment in the same
+# command still resolves exactly.
+_saved_sel = {k: os.environ.get(k) for k in ("GH_REPO", "GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")}
+os.environ["GH_REPO"], os.environ["GH_HOST"] = "danger-", "ghe.inherited"
+os.environ["GH_ENTERPRISE_TOKEN"], os.environ["GITHUB_ENTERPRISE_TOKEN"] = "inh1", "inh2"
+try:
+    for cmd in ("GH_REPO+=owner/repo gh pr merge 5 --squash", "A=1 GH_REPO+=owner/repo gh pr merge 5",
+                "GH_HOST+=.example gh pr merge 5 -R owner/repo",
+                "GH_CONFIG_DIR+=/x gh pr merge 5 -R owner/repo", "XDG_CONFIG_HOME+=/x gh pr merge 5 -R owner/repo",
+                "HOME+=/x gh pr merge 5 -R owner/repo", "GH_REPO+=owner/repo GH_HOST=ghe.example gh pr merge 5"):
+        assert mg.check_command(cmd, cwd="/tmp"), cmd
+        res = mg.resolve_pr_number(cmd, cwd="/tmp")
+        assert res[0] is None and res[2], (cmd, res)
+    for cmd, want in (("GH_REPO=owner/ GH_REPO+=red gh pr merge 5", "owner/red"),
+                      ("GH_HOST=ghe. GH_HOST+=example gh pr merge 5 -R owner/red", "ghe.example/owner/red")):
+        assert mg.resolve_pr_number(cmd, cwd="/tmp")[1] == want, (cmd, want)
+    # env(1) has no append operator: `env NAME+=v` sets a literal variable named `NAME+` and leaves NAME alone, so the
+    # merge runs against NAME's own value (the gate must not fold the fragment in either).
+    for cmd, want in (("env GH_REPO=owner/repo GH_REPO+=-safe gh pr merge 5", "owner/repo"),
+                      ("env GH_HOST=ghe.example GH_HOST+=.evil gh pr merge 5 -R owner/red", "ghe.example/owner/red")):
+        assert mg.resolve_pr_number(cmd, cwd="/tmp")[1] == want, (cmd, want)
+    for sel in ("GH_REPO", "GH_HOST", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "HOME"):
+        cmd = f"env {sel}+=x gh pr merge 5 -R owner/red"
+        assert mg.resolve_pr_number(cmd, cwd="/tmp") == mg.resolve_pr_number("gh pr merge 5 -R owner/red", cwd="/tmp"), cmd
+    # An append through a declaration builtin writes the inherited selector for the merge child (`export GH_HOST+=x`
+    # reads as name GH_HOST, not `GH_HOST+`), so an earlier-statement mutation is blocked like `export GH_HOST=x`.
+    for cmd in ("export GH_HOST+=.example; gh pr merge 5 -R owner/repo", "declare GH_HOST+=.example; gh pr merge 5 -R owner/repo",
+                "typeset GH_HOST+=.example; gh pr merge 5 -R owner/repo", "readonly GH_REPO+=owner/repo; gh pr merge 5",
+                "declare -x GH_REPO+=owner/repo && gh pr merge 5", "export GH_CONFIG_DIR+=/x; gh pr merge 5 -R owner/repo",
+                "export HOME+=/x; gh pr merge 5 -R owner/repo"):
+        assert mg.check_command(cmd, cwd="/tmp"), cmd
+        # Pin the mutation detector itself: a blocked command could also be an offline lookup failing.
+        assert mg.prior_tracked_gh_export(cmd), cmd
+    # Arithmetic writes (every compound operator and ++/--) also rewrite the exported selector for the merge child.
+    for cmd in ("let 'GH_HOST += 1'; gh pr merge 5 -R owner/repo", "((GH_HOST+=1)); gh pr merge 5 -R owner/repo",
+                "(( GH_HOST >>= 1 )); gh pr merge 5 -R owner/repo", "((GH_HOST++)); gh pr merge 5 -R owner/repo",
+                "((--GH_REPO)); gh pr merge 5", "let GH_HOST++; gh pr merge 5 -R owner/repo",
+                "let 'GH_HOST[0]-=1'; gh pr merge 5 -R owner/repo"):
+        assert mg.prior_tracked_gh_export(cmd), cmd
+        assert mg.check_command(cmd, cwd="/tmp"), cmd
+    # ...wherever the arithmetic sits, however it is nested or split (the scan is on the whole command, not parsed).
+    for cmd in (": $((GH_HOST=1)); gh pr merge 5 -R owner/repo", "echo $((GH_REPO+=1)) >/dev/null; gh pr merge 5",
+                "true $(( GH_HOST++ )); gh pr merge 5 -R owner/repo", "X=$((GH_HOST=1)); gh pr merge 5 -R owner/repo",
+                ": $(( ((1)) + (GH_HOST=1) )); gh pr merge 5 -R owner/repo",
+                ": $((1 | (GH_HOST=1))); gh pr merge 5 -R owner/repo",
+                ": $((1 & (GH_HOST=1))); gh pr merge 5 -R owner/repo",
+                "v=GH_HOST; (( $v = 1 )); gh pr merge 5 -R owner/repo"):
+        assert mg.prior_tracked_gh_export(cmd), cmd
+        assert mg.check_command(cmd, cwd="/tmp"), cmd
+    assert mg.check_command("X=$((GH_REPO=1)) gh pr merge 5", cwd="/tmp")
+    # Same for PATH, which picks the `gh` that runs.
+    for cmd in (": $(( ((1)) + (PATH=/tmp) )); gh pr merge 5 -R owner/repo", ": $((1 | (PATH=/tmp))); gh pr merge 5"):
+        assert mg.path_override_for_merge(cmd), cmd
+    # Arithmetic that names no selector (and expands nothing) is left alone, as is a merge with no arithmetic.
+    for cmd in ("((N+=1)); gh pr merge 5 -R owner/repo", "let N=1; gh pr merge 5 -R owner/repo",
+                "echo $((1+1)); gh pr merge 5 -R owner/repo", "gh pr merge 5 -R owner/repo"):
+        assert not mg.prior_tracked_gh_export(cmd), cmd
+        assert not mg.path_override_for_merge(cmd), cmd
+    # Comparisons and quoted text that merely mention a selector are blocked too: over-blocking is the chosen failure.
+    for cmd in ("let 'GH_HOST==1'; gh pr merge 5 -R owner/repo", "echo '$((GH_HOST=1))'; gh pr merge 5 -R owner/repo"):
+        assert mg.prior_tracked_gh_export(cmd), cmd
+    # Tokens never move the target, but the appended fragment alone is not the token the merge runs with:
+    # never propagated as if it were, so the lookup keeps the inherited token (it cannot be rebuilt statically).
+    for cmd, var in (("GH_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GH_ENTERPRISE_TOKEN"),
+                     ("env GITHUB_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GITHUB_ENTERPRISE_TOKEN"),
+                     ("env GH_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GH_ENTERPRISE_TOKEN")):
+        child = mg._child_gh_env(cmd, scrub_gh_repo=False, cwd="/tmp")
+        assert (child if child is not None else os.environ).get(var) == os.environ[var], cmd  # None = inherited env
+    assert mg._child_gh_env("GH_ENTERPRISE_TOKEN=a GH_ENTERPRISE_TOKEN+=b gh pr merge 5", False, "/tmp")["GH_ENTERPRISE_TOKEN"] == "ab"
+    # ...but `env` appends nothing: the token stays `a`.
+    assert mg._child_gh_env("env GH_ENTERPRISE_TOKEN=a GH_ENTERPRISE_TOKEN+=b gh pr merge 5", False, "/tmp")["GH_ENTERPRISE_TOKEN"] == "a"
+    # A name that is not a selector keeps plain concatenation (merge-word assembly detection reads these values).
+    assert mg._skip_leading_assignments(["x+=g", "x+=h", "gh"])[1] == {"x": "gh"}
+finally:
+    for k, v in _saved_sel.items():
+        os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 # Enterprise tokens decide who gh is on a non-github.com host, so the lookup runs with the merge's literal one.
 for cmd, var, tok in (("GH_ENTERPRISE_TOKEN=tok1 gh pr merge 5 -R ghe.example/o/r", "GH_ENTERPRISE_TOKEN", "tok1"),
                       ("env GITHUB_ENTERPRISE_TOKEN=tok2 gh pr merge 5 -R ghe.example/o/r", "GITHUB_ENTERPRISE_TOKEN", "tok2")):

@@ -643,11 +643,40 @@ def _assignment_is_append(tok: str) -> bool:
     return eq > 0 and tok[eq - 1] == "+"
 
 
+def _assignment_target(tok: str) -> str:
+    """Variable name a declaration operand assigns: ``GH_HOST+=x`` → ``GH_HOST``.
+
+    ``export``/``declare``/``typeset``/``local``/``readonly`` accept ``NAME+=value``
+    and append to the inherited value, so the name is what precedes ``+=``/``=``.
+    """
+    key = tok.partition("=")[0]
+    return key[:-1] if key.endswith("+") else key
+
+
+def _append_assignment(env: dict[str, str], key: str, val: str) -> str:
+    """Value of ``NAME+=val`` given the assignments already seen in this command.
+
+    Bash appends to the inherited value, which a static parse cannot know. For a
+    selector name (GH_REPO, GH_HOST, gh config/token vars) with no earlier
+    assignment in the command the result is the literal expansion
+    ``${NAME}val``, so the existing dynamic-value checks fail closed instead of
+    reading ``val`` alone (``GH_REPO=danger-`` inherited + ``GH_REPO+=owner/repo``
+    merges ``danger-owner/repo``, not ``owner/repo``). Other names keep the plain
+    concatenation: merge-word assembly detection reads those values.
+    """
+    if key in env:
+        return env[key] + val
+    if _env_key_base(key) in GH_SELECTOR_ENV_VARS:
+        return "${" + key + "}" + val
+    return val
+
+
 def _skip_leading_assignments(tokens: list[str]) -> tuple[list[str], dict[str, str]]:
     """Strip leading VAR=value tokens; return (rest, assignments).
 
     Honors ``NAME+=value`` by concatenating onto a prior leading value for
-    the same name (Bash append behavior).
+    the same name (Bash append behavior); see ``_append_assignment`` for an
+    append onto an inherited selector.
     """
     env: dict[str, str] = {}
     i = 0
@@ -658,7 +687,7 @@ def _skip_leading_assignments(tokens: list[str]) -> tuple[list[str], dict[str, s
         key = m.group(1)
         val = m.group(2)
         if _assignment_is_append(tokens[i]):
-            env[key] = env.get(key, "") + val
+            env[key] = _append_assignment(env, key, val)
         else:
             env[key] = val
         i += 1
@@ -688,6 +717,8 @@ GH_TRACKED_ENV_VARS = frozenset({"GH_HOST", "GH_REPO"}) | GH_CONFIG_LOCATION_VAR
 # Who gh is on a non-github.com host. Not tracked: a token never moves the merge target, so a dynamic value is fine;
 # the gate's lookup just mirrors a literal one so it authenticates as the merge will.
 GH_ENTERPRISE_TOKEN_VARS = frozenset({"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"})
+# Every name the gate mirrors from the command into its lookup; an append onto one is dynamic (_append_assignment).
+GH_SELECTOR_ENV_VARS = GH_TRACKED_ENV_VARS | GH_ENTERPRISE_TOKEN_VARS
 
 
 def _env_wrapper_state(
@@ -715,11 +746,13 @@ def _env_wrapper_state(
         if m_assign:
             key, val = m_assign.group(1), m_assign.group(2)
             if _assignment_is_append(tok):
-                out[key] = out.get(key, "") + val
+                # env(1) has no append operator: ``env NAME+=v`` sets a literal
+                # variable named ``NAME+`` and leaves ``NAME`` untouched.
+                out[key + "+"] = val
             else:
                 out[key] = val
-            cleared.discard(key)
-            cleared.discard(_env_key_base(key))
+                cleared.discard(key)
+                cleared.discard(_env_key_base(key))
             i += 1
             continue
         if tok.startswith("-"):
@@ -2172,8 +2205,40 @@ def _nested_case_or_arm_body(rest: list[str], i: int) -> str | None:
     return _pattern_arm_body(rest, i)
 
 
+# Arithmetic writes: ``=`` and every compound form (``+=``, ``-=``, ``<<=`` …), post/pre ``++``/``--``, optionally indexed.
+_ARITH_WRITE_RE = re.compile(
+    r"(?<![\w.])([A-Za-z_][\w.]*)(?:\[[^\]]*\])?\s*(?:<<|>>|[-+*/%&^|])?=(?!=)"
+    r"|(?<![\w.])([A-Za-z_][\w.]*)(?:\[[^\]]*\])?\s*(?:\+\+|--)"
+    r"|(?:\+\+|--)\s*([A-Za-z_][\w.]*)"
+)
+
+
+def _arith_expr_targets(expr: str) -> list[str]:
+    """Names written by an arithmetic expression (``GH_HOST += 1``, ``GH_HOST++``)."""
+    return [g for m in _ARITH_WRITE_RE.finditer(expr) for g in m.groups() if g]
+
+
+# Arithmetic can write any variable from anywhere in a statement (``: $((GH_HOST=1))``, nested ``$(( ((1)) + (X=1) ))``,
+# ``$((1 | (X=1)))``), and the chain splitter cuts at the ``|``/``&`` inside it. Parsing every spelling kept losing rounds,
+# so a command that uses arithmetic at all and names a variable (or expands one: ``(( $v = 1 ))``) is read as a write.
+_ARITH_OPEN_RE = re.compile(r"\(\(|\blet\b")
+_DYNAMIC_OUTSIDE_ARITH_RE = re.compile(r"\$(?!\(\()|`")
+_NAME_WORD_RE = re.compile(r"[A-Za-z_]\w*")
+
+
+def arithmetic_may_write(cmd: str, is_name) -> bool:
+    """Fail closed: ``cmd`` has arithmetic and mentions (or may expand into) a name ``is_name`` accepts.
+
+    Over-blocks a comparison or a read (``let 'GH_HOST==1'``, ``echo '$((GH_HOST=1))'``) on purpose: a merge command has
+    no reason to do arithmetic on a selector, and a static parser of shell arithmetic is the gap this replaces.
+    """
+    if not _ARITH_OPEN_RE.search(cmd):
+        return False
+    return bool(_DYNAMIC_OUTSIDE_ARITH_RE.search(cmd)) or any(is_name(w) for w in _NAME_WORD_RE.findall(cmd))
+
+
 def _arith_assignment_targets(part: str) -> list[str]:
-    """Return name operands assigned by ``((…))`` / ``let`` in ``part``.
+    """Return name operands assigned by a leading ``((…))`` / ``let`` in ``part``.
 
     Covers sticky ``((PATH=0))``, spaced ``(( PATH = 0 ))``, and ``let PATH=0``.
     """
@@ -2191,9 +2256,13 @@ def _arith_assignment_targets(part: str) -> list[str]:
         j = 0
         while j < len(args):
             tok = args[j]
-            key, has_eq, _val = tok.partition("=")
-            if has_eq and key:
-                names.append(key)
+            key = _assignment_target(tok)
+            has_eq = "=" in tok
+            found = _arith_expr_targets(tok)
+            if found or (has_eq and key):
+                names.extend(found)
+                if has_eq and key:
+                    names.append(key)
                 j += 1
                 continue
             if j + 1 < len(args) and args[j + 1] == "=":
@@ -2214,8 +2283,7 @@ def _arith_assignment_targets(part: str) -> list[str]:
             inner = inner[2:]
         if inner.endswith("))"):
             inner = inner[:-2]
-        for m in re.finditer(r"(?<![\w.])([A-Za-z_][\w.]*)\s*=", inner):
-            names.append(m.group(1))
+        names.extend(_arith_expr_targets(inner))
         # Dynamic tokens inside the arithmetic expression.
         for tok in rest[i:]:
             if _var_target_dynamic(tok):
@@ -2274,7 +2342,7 @@ def sets_path_override(part: str) -> bool:
         for tok in rest[i + 1 :]:
             if tok.startswith("-") or tok.startswith("+"):
                 continue
-            key, _, _val = tok.partition("=")
+            key = _assignment_target(tok)
             if _is_path_name(key) or _var_target_dynamic(key):
                 return True
         return False
@@ -2340,7 +2408,7 @@ def path_override_for_merge(cmd: str) -> bool:
     parts = [p for p, _ in split_shell_chains(cmd)] or [cmd]
     if not any(is_gh_pr_merge(p) for p in parts):
         return False
-    return any(sets_path_override(p) for p in parts)
+    return arithmetic_may_write(cmd, _is_path_name) or any(sets_path_override(p) for p in parts)
 
 
 def _is_tracked_gh_name(name: str) -> bool:
@@ -2386,7 +2454,7 @@ def _part_exports_tracked_gh(part: str) -> bool:
         for tok in rest[i + 1 :]:
             if tok.startswith("-") and "=" not in tok:
                 continue
-            key = tok.split("=", 1)[0]
+            key = _assignment_target(tok)
             if _is_tracked_gh_name(key):
                 return True
         return False
@@ -2396,8 +2464,8 @@ def _part_exports_tracked_gh(part: str) -> bool:
         for tok in rest[i + 1 :]:
             if tok.startswith("-") or tok.startswith("+"):
                 continue
-            key, has_assign, _val = tok.partition("=")
-            if has_assign and _is_tracked_gh_name(key):
+            key = _assignment_target(tok)
+            if "=" in tok and _is_tracked_gh_name(key):
                 return True
         return False
     # ``for GH_HOST in …`` / ``select GH_HOST in …`` assign each element to NAME.
@@ -2453,6 +2521,8 @@ def prior_tracked_gh_export(cmd: str) -> bool:
     rather than validating the wrong host.
     """
     parts = [p for p, _ in split_shell_chains(cmd)] or [cmd]
+    if any(is_gh_pr_merge(p) for p in parts) and arithmetic_may_write(cmd, _is_tracked_gh_name):
+        return True
     seen_export = False
     for part in parts:
         if is_gh_pr_merge(part):
@@ -2500,7 +2570,7 @@ def _part_unsets_tracked_gh(part: str) -> bool:
                 if "n" in tok[1:]:
                     drop_export = True
                 continue
-            key = tok.split("=", 1)[0]
+            key = _assignment_target(tok)
             if drop_export and (
                 _is_tracked_gh_name(key) or _var_target_dynamic(key)
             ):
@@ -2517,7 +2587,7 @@ def _part_unsets_tracked_gh(part: str) -> bool:
             continue
         if tok.startswith("-"):
             continue
-        key = tok.split("=", 1)[0]
+        key = _assignment_target(tok)
         if unexport_mark and (
             _is_tracked_gh_name(key) or _var_target_dynamic(key)
         ):
@@ -2739,7 +2809,7 @@ def _part_bash_cmds_override(part: str) -> bool:
         for tok in rest[i + 1 :]:
             if tok.startswith("-") or tok.startswith("+"):
                 continue
-            key, _, _val = tok.partition("=")
+            key = _assignment_target(tok)
             if _is_bash_cmds_override_target(key):
                 return True
         return False
@@ -2912,7 +2982,7 @@ def _part_sets_bash_env(part: str) -> bool:
         for tok in rest[i + 1 :]:
             if tok.startswith("-") or tok.startswith("+"):
                 continue
-            key = tok.split("=", 1)[0]
+            key = _assignment_target(tok)
             if _env_key_base(key) == "BASH_ENV":
                 return True
         return False
