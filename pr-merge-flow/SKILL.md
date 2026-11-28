@@ -110,13 +110,13 @@ hooks dormant). It blocks:
   fails closed, workaround: drop the `env`. Out of scope: `bash -c 'cd …'`. A value consumed by `--body`/`-b` or another value flag is never read as a flag, an
   attached value (`-b<text>`) is scanned like a separate one, and short-flag clusters parse as gh's pflag does (`-iF body=@f`, `-iXPOST`). The mention is
   the at-sign plus `codex` as its own word, so an email address such as `bob@codex.io` does not count.
-  Repo selectors in the environment (1.6.4): `GH_REPO=owner/repo gh pr merge …`, bare or after `env`/a wrapper, is
-  read as `-R owner/repo` for the status lookup (an explicit `-R`/`--repo` still wins, as in gh). Any other
-  command-scoped selector on a `gh` call (`GH_HOST`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`,
-  `GH_CONFIG_DIR`, `XDG_CONFIG_HOME`, `HOME`) or a `GH_REPO` that isn't a literal `owner/repo` blocks, since the lookup runs
-  in the hook's own environment and could read a different repo or host than the merge; with `GH_HOST` pass `-R host/owner/repo`.
-  A selector set on an earlier statement (`export GH_REPO=x; gh pr merge …`, a bare `GH_HOST=x` line, `declare -x`,
-  `eval`, `source`/`.`) blocks a merge in the same command; pass `-R` instead.
+  Repo selectors (1.6.4): the status lookup runs in the hook's own environment, so a command with `gh` and `merge` in it
+  blocks when it spells a selector variable (`GH_REPO`, `GH_HOST`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`,
+  `GH_CONFIG_DIR`, `XDG_CONFIG_HOME`, or `HOME` as a plain word, in any quoting or position), `set -a`/`-k`/`-o allexport`/`-o keyword`,
+  a builtin that sets a variable by a name it need not spell (`export`, `declare`, `typeset`, `readonly`, `local`, `eval`,
+  `source`/`.`, `read`, `mapfile`, `getopts`, `let`, `unset`, `printf -v`), or `env` next to an expansion or next to a selector
+  the hook inherited. It is a text rule, so it holds whatever syntax surrounds the merge. Pass the target as
+  `-R owner/repo` (or `-R host/owner/repo`) and drop the rest. Known limit: a name built from pieces at run time (`GH_$x`).
   Known limits, not checked: a body built by command substitution (`--body "$(cat f)"`) or a variable;
   a file written by an earlier command; stdin piped from another command; `gh` not run as a bare word
   (an absolute path, `bash -c`); `gh pr create`/`edit` and `gh issue create`
