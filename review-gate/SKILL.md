@@ -1,7 +1,7 @@
 ---
 name: review-gate
 description: Enforce adversarial review before merge via a trusted pull_request_target gate and PreToolUse merge guard. Use when installing review gates on nevar* repos, when merge must wait for unresolved threads or unanswered P2s, or when doctoring whether a repo's ruleset and review-gate.yml are configured. Companion to adversarial-review and pr-merge-flow.
-version: 3.8.3
+version: 3.9.0
 author: Bernier LLC
 ---
 
@@ -66,6 +66,8 @@ aec run-script skill:review-gate reply-close.py -- -R my-org/my-app --pr 12 --th
 Name exactly one disposition: `--fixed` (writes `fixed in <head>`), `--tracked <Notion URL>` (only when the fix is a separate planned unit that already has a plan file; otherwise fix the P2 now) or `--not-a-finding <reason>`. Nothing is inferred, and fixed is never the default. `--head` must equal the PR's live head, or the helper refuses, so a reply cannot vouch for a head nobody reviewed. It refuses a thread from another PR and a `--thread` that is not a `PRRT_` id, and warns when your repo permission is below write, since the gate then counts the reply only if GitHub lists you as an owner, member or collaborator. `--dry-run` runs every check and prints the reply without posting it. Exit 0 = posted (or the dry run passed), 1 = a check failed and nothing was posted, 2 = usage or API error. It never resolves the thread and never changes labels, the body or checks: it prints the command that re-fires the gate, for you to run.
 
 3.4.0 adds `scripts/reply-close.py` (above) and `tests/test_reply_close.py`. Authors run it through `aec run-script`; it is not vendored into repos, and the workflow, checker and detector bytes are unchanged, so there is nothing to re-vendor.
+
+Upgrading to 3.9.0 (Security Refresh nudge): the Security Refresh template mints a short-lived installation token of the `bernierllc-gate-refresh` GitHub App (`actions/create-github-app-token`, pinned by sha, `pull-requests: write`, this repository only) on a push to the default branch and toggles the `review:refresh` label on each open non-draft PR with it, so every PR gets a fresh Review Gate run on the new `review-gate.yml` (check h) without a person pushing or reopening it. Events from the App's token start workflows; `GITHUB_TOKEN`'s do not, which is why the job's own token cannot do this. The step needs two Actions secrets, `BERNIERLLC_GATE_REFRESH_APP_ID` and `BERNIERLLC_GATE_REFRESH_APP_PRIVATE_KEY` (Actions rejects names that start with `GITHUB_`; they are org-level copies of the Doppler values, granted per repo by Platform Ops). Without them the step is skipped and `check-security-scan.py --refresh` prints a warning on a push: behavior is exactly 3.8.3's. No secret reaches a PR's code: the token goes to the script by environment on push events only (default-branch code, nothing from a PR is checked out). Re-vendor with `install-workflow.py --force` and commit `scripts/` and the whole `.claude/skills/review-gate` directory; a repo with Security Refresh installed also re-copies the template. UNPROVEN until a live run on a repo that holds the secrets (claude-skills canary): that the App's label events start the gate and that the label add and removal are allowed with `pull-requests: write` alone; a refusal fails the refresh run and names the PR.
 
 Upgrading to 3.8.2: the merge guard (`merge-guard.py`) takes the directory a command runs in from `tool_input.workdir` (Codex `exec_command`) as well as `tool_input.dir_path` (Gemini), ahead of the session `cwd`. Before, a `gh pr merge` with no `-R` that Codex ran in another checkout was gate-checked against the session's repo. Re-vendor the skill (`aec install skill review-gate`) to pick it up; no workflow change.
 
@@ -213,8 +215,8 @@ Loads `scripts/check-review-gate.py` from the repository **default branch** only
    local lane differs from the default branch's `scripts/check-security-scan.py`, its block says to re-vendor review-gate.
    Residuals: GitHub can delay or drop the daily run (36 h leaves 12 h of margin); after a default-branch change to
    `review-gate.yml`, every open PR's gate fails (h) until a person pushes, closes and reopens it, or toggles a label, because
-   Security Refresh can only re-run it (events from `GITHUB_TOKEN` start no workflow, and a dispatched gate's check lands on
-   the default-branch commit, not the PR head); a PR retargeted to another base waits for the daily refresh; a merge through the web UI skips the hook; a pass claim worded outside `## Review` and the labelled lines is not detected
+   Security Refresh's `GITHUB_TOKEN` can only re-run it (its events start no workflow, and a dispatched gate's check lands on
+   the default-branch commit, not the PR head); since 3.9.0 a repo holding the App secrets gets a label-toggle nudge on a push, and only a repo without them waits for a person; a PR retargeted to another base waits for the daily refresh; a merge through the web UI skips the hook; a pass claim worded outside `## Review` and the labelled lines is not detected
    (and is still not evidence); a default branch that moves after the scan changes the digest, which fails with
    "re-run Security Scan"; every job of `review-gate-security-scan.yml` counts as a scanner job, so the template keeps a single job;
    finding runs by `head_sha` assumes the `pull_request_target` run records the PR head, as provenance already does, and
