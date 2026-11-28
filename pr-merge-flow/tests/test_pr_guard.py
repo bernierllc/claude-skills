@@ -8,6 +8,12 @@ spec = importlib.util.spec_from_file_location("g", Path(__file__).parent.parent 
 g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
 
+# Hermetic: selector_risk reads the ambient environment (an inherited GH_HOST, GH_CONFIG_DIR, ... that `env` could
+# drop), and CI runners set some of them. Start from none so results do not depend on the host; the tests that
+# need one set it themselves.
+for _name in g.SELECTOR_ENV:
+    g.os.environ.pop(_name, None)
+
 calls = lambda c: list(g.sync_calls(c, "/r"))
 
 # What agents actually ran on 2026-09-28 (email_demo #516/#518 rebuilt twice for nothing).
@@ -1174,3 +1180,164 @@ for _bad in ({"tool_name": "Bash", "tool_input": {"command": ["gh", "pr", "merge
 
 def test_pr_guard():
     """pytest entry point: the asserts above run at import, so a failure is a collection error."""
+
+# Repo selectors (GH_REPO, GH_HOST, …): the guard looks the PR up in its own environment, so a merge command that
+# sets, clears or hides one is blocked as text, whatever the shell syntax around it. Every bypass found in review
+# (codex rounds 1-3 on claude-skills #167) is a case here.
+SHA = "a" * 40
+MERGE = f"gh pr merge 5 --squash --match-head-commit {SHA}"
+risky = [
+    f"GH_REPO=owner/red {MERGE}",
+    f"GH_REPO=`printf owner/red; :` {MERGE}",            # backtick holding an operator
+    f"GH_REPO=owner/red >/dev/null {MERGE}",             # redirection before the executable
+    f"set -a; GH_REPO=owner/red >/dev/null; {MERGE}",    # assignment-only statement, exported by allexport
+    f"set -k\n{MERGE} GH_REPO=owner/red",                # keyword mode turns a trailing word into the environment
+    f"set -o allexport; GH_HOST=x; {MERGE}",
+    f"export GH_REPO=owner/red; {MERGE}",
+    f"GH_HOST=ghe.example.com {MERGE} -R owner/repo",
+    f"GH_ENTERPRISE_TOKEN=x {MERGE}",
+    f"XDG_CONFIG_HOME=/tmp/x {MERGE}",
+    f"HOME=/tmp/x {MERGE}",
+    f"export HOME=/tmp/x; {MERGE}",
+    f"G\\H_REPO=owner/red {MERGE}",                      # quoting inside the name
+    f"'GH_REPO'=owner/red {MERGE}",
+    f"printf -v GH_REPO owner/red; {MERGE}",
+    f"read GH_REPO <<< owner/red; {MERGE}",
+    f"n=GH_REPO; export \"$n=owner/red\"; {MERGE}",      # name built at run time
+    f"declare -x \"$n=owner/red\"; {MERGE}",
+    f"eval \"$setup\"; {MERGE}",
+    f"source ./env.sh; {MERGE}",
+    f". ./env.sh; {MERGE}",
+    f"> /dev/null . ./env.sh; {MERGE}",
+    f"unset GH_HOST; {MERGE}",
+    f"env $VARS {MERGE}",
+    f"env `cat vars` {MERGE}",
+    f"{MERGE}; export GH_REPO=owner/red",                # a loop reaches the merge again
+    f"for GH_REPO in a/b; do {MERGE}; done",
+    f"(GH_REPO=a/b; {MERGE})",
+    f"bash -c 'GH_REPO=a/b {MERGE}'",
+    f"GH_REPO=a/b {MERGE} 'unterminated",                # unparseable
+]
+for c in risky:
+    assert g.selector_risk(c), c
+    assert "Blocked" in g.check(c, "/r"), c
+
+# An inherited selector the merge's `env` could drop blocks too; without `env` it does not.
+g.os.environ["GH_HOST"] = "ghe.example.com"
+try:
+    assert g.selector_risk(f"env -i {MERGE} -R o/r")
+    assert g.selector_risk(f"env -u GH_HOST {MERGE} -R o/r")
+    assert g.selector_risk(f"{MERGE} -R o/r") is None
+finally:
+    del g.os.environ["GH_HOST"]
+
+# Not risks: a plain pinned merge, selector words that are not about a merge, reads of HOME, git add ., plain env.
+fine = [
+    f"{MERGE} -R owner/repo",
+    f"cd /x && {MERGE}",
+    f"set -e; {MERGE}",
+    f"set -euo pipefail; {MERGE}",
+    f"cd \"$HOME/projects/x\" && {MERGE}",
+    f"cd ${{HOME}}/x && {MERGE}",
+    f"git add . && git status; {MERGE} -R o/r",
+    f"env GH_TOKEN=x {MERGE}" if False else f"env FOO=bar {MERGE} -R o/r",
+    "GH_REPO=owner/repo gh pr view 5",                   # no merge in the command
+    "export GH_REPO=owner/repo; gh pr list",
+    "git merge origin/staging",                          # no gh
+    "git commit -m 'fix GH_REPO handling'",
+]
+for c in fine:
+    assert g.selector_risk(c) is None, c
+
+# Round 5. A leading redirection no longer hides the merge from segments(): the merge is seen and its -R checked.
+for c, repo in [(">/dev/null gh pr merge 5 -R owner/red", "owner/red"), ("> /dev/null gh pr merge 5 -R owner/red", "owner/red"),
+                ("2>&1 gh pr merge 5 -R owner/red", "owner/red"), ("&>/dev/null gh pr merge 5 -R owner/red", "owner/red"),
+                ("</dev/null gh pr merge 5 -R owner/red", "owner/red"), ("2>/dev/null gh pr merge 5 -R owner/red", "owner/red"),
+                ("FOO=1 >/dev/null gh pr merge 5 -R owner/red", "owner/red"), ("<<< x gh pr merge 5 -R owner/red", "owner/red"),
+                ("gh pr merge 5 -R owner/red >/dev/null 2>&1", "owner/red")]:
+    calls = list(g.merge_calls(c, "/r"))
+    assert len(calls) == 1 and calls[0][3] == repo, (c, calls)
+# ...so the merge guards that read the merge now fire: --admin behind a redirection is blocked.
+for c in [">/dev/null gh pr merge 5 --admin -R o/r", "2>&1 gh pr merge 5 --auto -R o/r", "< /dev/null gh pr merge 5 --admin"]:
+    assert "Blocked" in g.check(c, "/r"), c
+# A quoted word that merely starts with `>` is an argument, not a redirection.
+assert [a for a in g.segments("echo '>x' gh")] == [["echo", ">x", "gh"]]
+
+# Functions, aliases, nested shells and shell-loaded files can add a selector the text never spells.
+more_risky = [
+    "gh() { command gh \"$@\" -R owner/red; }; gh pr merge 5 -R owner/blue",
+    "function gh { command gh \"$@\" -R owner/red; }; gh pr merge 5",
+    "gh () { command gh \"$@\" -R owner/red; }; gh pr merge 5",
+    "alias gh='gh -R owner/red'; gh pr merge 5",
+    "shopt -s expand_aliases; gh pr merge 5",
+    "unalias gh; gh pr merge 5",
+    "bash -c '. /tmp/selector.sh; gh pr merge 5 -R o/r'",
+    "sh -c 'gh pr merge 5 -R o/r'",
+    "/bin/zsh -c 'gh pr merge 5 -R o/r'",
+    "BASH_ENV=/tmp/selector.sh bash -c 'gh pr merge 5 -R o/r'",
+    "SHELLOPTS=allexport gh pr merge 5 -R o/r",
+    "export BASHOPTS=x; gh pr merge 5 -R o/r",
+    "enable -n gh; gh pr merge 5",
+    # one command per selector name and per shell name, so dropping any one entry fails a test
+    "BASH_ENV=/tmp/s.sh gh pr merge 5 -R o/r",
+    "BASHOPTS=x gh pr merge 5 -R o/r",
+    "GH_REPO=owner/red env -i gh pr merge 5 -R o/r",
+    "GH_REPO=owner/red env -u GH_REPO gh pr merge 5 -R o/r",
+    "dash -c 'gh pr merge 5 -R o/r'",
+    "ksh -c 'gh pr merge 5 -R o/r'",
+    "ash -c 'gh pr merge 5 -R o/r'",
+    "fish -c 'gh pr merge 5 -R o/r'",
+    "csh -c 'gh pr merge 5 -R o/r'",
+    "tcsh -c 'gh pr merge 5 -R o/r'",
+    "find . -exec bash -c 'gh pr merge 5 -R o/r' ';'",
+    "env bash -c 'gh pr merge 5 -R o/r'",
+    # git and gh run an argument as a command in some subcommands, so their arguments are not data there
+    "git submodule foreach --recursive bash -c 'gh pr merge 5 --squash'",
+    # git accepts any prefix of a long option, so an abbreviated exec option still runs the shell
+    "git fetch --upload-p bash origin && gh pr merge 5 -R o/r",
+    "git push --exe bash origin && gh pr merge 5 -R o/r",
+    "git clone --upload-p bash x && gh pr merge 5 -R o/r",
+    "git rebase --exe bash --root && gh pr merge 5 -R o/r",
+    "git clone -u bash x && gh pr merge 5 -R o/r",
+    "git clone --template -- -u bash --no-local . /tmp/c && gh pr merge 5 -R o/r",  # `--` here is the template value
+    "git clone -- -u bash && gh pr merge 5 -R o/r",  # fails closed rather than parse option arity (repo named -u)
+    "git --exec-p bash status && gh pr merge 5 -R o/r",
+    "git bisect run bash -c 'gh pr merge 5 -R o/r'",
+    "git rebase --exec bash main && gh pr merge 5 -R o/r",
+    "git fetch --upload-pack bash origin && gh pr merge 5 -R o/r",
+    "gh extension exec bash -c 'gh pr merge 5 -R o/r'",
+    "gh alias set --shell m 'bash -c \"gh pr merge 5 -R o/r\"'",
+]
+for c in more_risky:
+    assert g.selector_risk(c), c
+    assert "Blocked" in g.check(c, "/r"), c
+
+# A literal commit subject or body is text, not a selector or a builtin; an expansion in it still blocks.
+more_fine = [
+    "gh pr merge 5 --squash -R o/r --subject 'fix GH_REPO handling'",
+    "gh pr merge 5 --squash -R o/r --body export",
+    "gh pr merge 5 --squash -R o/r -t 'unset HOME' -b 'alias gh'",
+    "gh pr merge 5 --squash -R o/r --subject='GH_HOST docs' --body='run bash -c'",
+    "gh pr merge 5 --squash -R o/r --body 'bash'",
+    "gh pr merge 5 --squash -R o/r 2>&1",
+    ">/dev/null gh pr merge 5 -R o/r",
+    # a shell name that is only an argument of a reading command is data, not a nested shell
+    "gh pr view 5 --json body --jq .body | grep bash && gh pr merge 5 --squash -R o/r",
+    "cd /tmp/bash && gh pr merge 5 --squash -R o/r",
+    "ls bash; gh pr merge 5 --squash -R o/r",
+    "echo sh; gh pr merge 5 --squash -R o/r",
+    "git log --grep bash && gh pr merge 5 --squash -R o/r",
+    "git status --u -- bash && gh pr merge 5 --squash -R o/r",  # --u is --untracked-files here, not --upload-pack
+    "git checkout bash && gh pr merge 5 --squash -R o/r",
+    "git -C /tmp/sh status && gh pr merge 5 --squash -R o/r",
+    "git push origin feature/bash && gh pr merge 5 --squash -R o/r",
+    "git fetch origin feature/bash && gh pr merge 5 --squash -R o/r",
+    "git pull origin sh && gh pr merge 5 --squash -R o/r",
+]
+for c in more_fine:
+    assert g.selector_risk(c) is None, c
+    assert not (g.check(c, "/r") or "").startswith("Blocked: this merge command uses"), c
+for c in ["gh pr merge 5 -R o/r --subject \"$X GH_REPO\"", "gh pr merge 5 -R o/r --body \"$(export GH_REPO=a/b)\"",
+          "gh pr merge 5 -R o/r --subject 'a' ; export GH_REPO=x/y"]:
+    assert g.selector_risk(c), c
+print("ok")
