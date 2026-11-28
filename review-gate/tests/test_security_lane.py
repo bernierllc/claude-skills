@@ -758,6 +758,49 @@ class Refresh(unittest.TestCase):
     def test_missing_env_exits_2(self):
         self.assertEqual(lane(refresh_fixture(), args=("--refresh",))[0], 2)  # no EVENT
 
+    def nudged(self, fix, event="push", token="app-token"):
+        rc, out = lane(fix, args=("--refresh",), EVENT=event, TITLE="", **({"NUDGE_TOKEN": token} if token else {}))
+        return rc, out, [p for p in lane.posts if "/labels" in p]
+
+    def test_push_with_an_app_token_toggles_the_label_as_the_app(self):
+        rc, out, labels = self.nudged(refresh_fixture())
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(labels, ["api -X POST repos/o/r/issues/7/labels -f labels[]=review:refresh as=app-token",
+                                  "api -X DELETE repos/o/r/issues/7/labels/review:refresh as=app-token"])  # not GH_TOKEN
+        self.assertNotIn("app-token", out)  # never echoed
+
+    def test_push_without_an_app_token_warns_and_toggles_nothing(self):
+        rc, out, labels = self.nudged(refresh_fixture(), token="")
+        self.assertEqual((rc, labels), (0, []), out)
+        self.assertIn("no App token", out)
+
+    def test_only_a_push_nudges(self):
+        for event in ("schedule", "workflow_run"):
+            with self.subTest(event=event):
+                title = lane_module.RUN_TITLE.format(pr=7, head=HEAD_SHA) if event == "workflow_run" else ""
+                rc, out = lane(refresh_fixture(), args=("--refresh",), EVENT=event, TITLE=title, NUDGE_TOKEN="app-token")
+                self.assertEqual((rc, [p for p in lane.posts if "/labels" in p]), (0, []), out)
+                self.assertNotIn("no App token", out)
+
+    def test_a_draft_is_not_nudged(self):
+        rc, out, labels = self.nudged(refresh_fixture(open_pulls=[{"number": 7, "head": {"sha": HEAD_SHA}, "draft": True}]))
+        self.assertEqual((rc, labels), (0, []), out)
+
+    def test_a_refused_label_toggle_fails_and_names_the_pr(self):
+        rc, out, _ = self.nudged(refresh_fixture(post_fails=[r"labels\[\]="]))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("PR #7: the POST of label review:refresh was refused", out)
+        self.assertIn("close and reopen that PR", out)
+
+    def test_a_refused_label_removal_fails_so_a_stuck_label_is_seen(self):
+        rc, out, labels = self.nudged(refresh_fixture(post_fails=[r"-X DELETE"]))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("PR #7: the DELETE of label review:refresh was refused", out)
+
+    def test_a_refused_dispatch_skips_the_nudge(self):
+        rc, out, labels = self.nudged(refresh_fixture(post_fails=[r"inputs\[pr\]=7 "]))
+        self.assertEqual((rc, labels), (1, []), out)
+
 
 class RefreshWorkflow(unittest.TestCase):
     """The real review-gate-security-refresh.yml: its triggers and its run block against the fake gh."""
@@ -775,10 +818,24 @@ class RefreshWorkflow(unittest.TestCase):
         job = doc["jobs"]["refresh"]
         self.assertEqual(job["permissions"], {"actions": "write", "contents": "read", "pull-requests": "read"})
         self.assertNotIn("concurrency", doc)
-        self.assertNotIn("${{", job["steps"][0]["run"])
+        for step in job["steps"]:
+            self.assertNotIn("${{", step.get("run", ""))
+
+    def test_the_app_token_is_minted_on_a_push_only_from_a_pinned_action_with_pull_request_write_only(self):
+        job = yaml.safe_load(REFRESH.read_text())["jobs"]["refresh"]
+        mint = next(st for st in job["steps"] if st.get("id") == "app")
+        self.assertRegex(mint["uses"], r"^actions/create-github-app-token@[0-9a-f]{40}$")  # a full sha, never a tag
+        self.assertEqual(mint["with"], {"app-id": "${{ secrets.BERNIERLLC_GATE_REFRESH_APP_ID }}",
+                                        "private-key": "${{ secrets.BERNIERLLC_GATE_REFRESH_APP_PRIVATE_KEY }}",
+                                        "permission-pull-requests": "write"})  # no owner/repositories: this repo only
+        self.assertEqual(mint["if"], "github.event_name == 'push' && env.HAS_GATE_REFRESH_APP == 'true'")
+        self.assertEqual(job["permissions"]["pull-requests"], "read")  # the job's own token stays read-only
+        run = next(st for st in job["steps"] if "run" in st)
+        self.assertEqual(run["env"]["NUDGE_TOKEN"], "${{ steps.app.outputs.token }}")
+        self.assertEqual(run["env"]["GH_TOKEN"], "${{ github.token }}")  # dispatch and re-run keep the job token
 
     def run_block(self, fix, event="push", title="", missing=()):
-        run = yaml.safe_load(REFRESH.read_text())["jobs"]["refresh"]["steps"][0]["run"]
+        run = next(st for st in yaml.safe_load(REFRESH.read_text())["jobs"]["refresh"]["steps"] if "run" in st)["run"]
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             bindir = tmp / "bin"; bindir.mkdir()

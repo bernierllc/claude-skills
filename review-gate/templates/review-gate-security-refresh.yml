@@ -21,6 +21,13 @@
 # out or executed. No `${{` in run: the completed run's title (any workflow can be named Security Scan)
 # reaches the script only as env, which a regex parses and never echoes.
 # A dispatch or re-run that GitHub refuses fails this run and names the PR: close and reopen that PR.
+# The nudge (3.9.0): on a push to the default branch, a short-lived installation token of the bernierllc-gate-refresh
+# GitHub App (pull-requests: write, this repository only, minted per run from the two Actions secrets below, never a
+# PAT) toggles the `review:refresh` label on each open non-draft PR. Events from the App's token do start workflows,
+# so every PR gets a fresh Review Gate run on the new review-gate.yml (check h) with no person involved. Without the
+# secrets the step is skipped, the script warns, and a person pushes, closes and reopens, or toggles a label as before.
+# The secrets are org-level copies of the Doppler values (Actions rejects names starting with GITHUB_), granted only
+# to repos that install this file.
 # No concurrency group: a cancelled refresh would leave PRs un-fired.
 name: Security Refresh
 
@@ -51,14 +58,26 @@ jobs:
     if: github.event_name != 'push' || github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      # a secret cannot be tested in a step `if`; "true" only when both are set in this repo
+      HAS_GATE_REFRESH_APP: ${{ secrets.BERNIERLLC_GATE_REFRESH_APP_ID != '' && secrets.BERNIERLLC_GATE_REFRESH_APP_PRIVATE_KEY != '' }}
     permissions:
       actions: write # dispatch Security Scan and re-run Review Gate
       contents: read # load the lane scripts from the default branch
       pull-requests: read # list open PRs and read their heads
     steps:
+      - name: Mint a short-lived App token for the gate nudge
+        id: app
+        if: github.event_name == 'push' && env.HAS_GATE_REFRESH_APP == 'true'
+        uses: actions/create-github-app-token@67018539274d69449ef7c02e8e71183d1719ab42 # v2.1.4
+        with:
+          app-id: ${{ secrets.BERNIERLLC_GATE_REFRESH_APP_ID }}
+          private-key: ${{ secrets.BERNIERLLC_GATE_REFRESH_APP_PRIVATE_KEY }}
+          permission-pull-requests: write
       - name: Re-fire Security Scan and Review Gate
         env:
           GH_TOKEN: ${{ github.token }}
+          NUDGE_TOKEN: ${{ steps.app.outputs.token }}
           REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
           TITLE: ${{ github.event.workflow_run.display_title }}

@@ -65,7 +65,9 @@ Exit 0: lane passed or not enabled. 1: failed (reason on stderr). 2: could not e
 
 `--policy-revision <checkout>` prints the POLICY_FILES revision of a local git checkout's HEAD (the scan
 workflow records it in its notice). `--refresh` is the Security Refresh workflow's body: env REPO,
-DEFAULT_BRANCH, EVENT (github.event_name) and, for workflow_run, TITLE (the completed run's display_title).
+DEFAULT_BRANCH, EVENT (github.event_name) and, for workflow_run, TITLE (the completed run's display_title);
+for push, an optional NUDGE_TOKEN (a short-lived GitHub App installation token) with which each open non-draft PR gets
+a `review:refresh` label toggle, so its Review Gate run starts fresh on the current review-gate.yml (check h).
 """
 import hashlib
 import importlib.util
@@ -97,6 +99,7 @@ POLICY_FILES = (".github/workflows/review-gate.yml", "scripts/check-security-sca
                 "scripts/check-forged-review-gate.py", "scripts/check-forged-gate-names.py",
                 ".claude/skills/review-gate/scripts/merge-guard.py")
 GATE_FILE = "review-gate.yml"
+NUDGE_LABEL = "review:refresh"  # the documented toggle: its labeled + unlabeled pair starts a fresh Review Gate run
 POLL_S, POLL_TRIES = 10, 12  # --refresh waits up to 2 min for a running gate run before re-running it
 PASSING = {"passed", "not-applicable"}
 SCANNER = re.compile(r"\b(gitleaks|osv-scanner|zizmor|semgrep|security scan)\b", re.I)
@@ -392,6 +395,18 @@ def _rerun(w, repo, pr, head, wait):
     return None
 
 
+def _nudge(repo, pr, token):
+    """Toggle NUDGE_LABEL on PR #pr as the App (events from GITHUB_TOKEN start no workflow); None, or why not."""
+    env = {**os.environ, "GH_TOKEN": token}  # the token goes by environment, never argv
+    for args in (("-X", "POST", f"repos/{repo}/issues/{pr}/labels", "-f", f"labels[]={NUDGE_LABEL}"),
+                 ("-X", "DELETE", f"repos/{repo}/issues/{pr}/labels/{NUDGE_LABEL}")):
+        done = subprocess.run(["gh", "api", *args], capture_output=True, text=True, env=env)
+        if done.returncode:
+            return f"the {args[1]} of label {NUDGE_LABEL} was refused ({done.stderr.strip()})"
+    print(f"security refresh: toggled {NUDGE_LABEL} on PR #{pr}; a fresh Review Gate run follows")
+    return None
+
+
 def refresh(w):
     """The Security Refresh workflow: re-scan open PRs (push, schedule) or re-run a scanned PR's gate (workflow_run).
 
@@ -403,6 +418,10 @@ def refresh(w):
         print("::error::security refresh: REPO, DEFAULT_BRANCH and EVENT are required", file=sys.stderr)
         return 2
     failed = []
+    nudge_token = os.environ.get("NUDGE_TOKEN", "") if event == "push" else ""
+    if event == "push" and not nudge_token:
+        print("::warning::security refresh: no App token, so open PRs whose Review Gate run executes the old "
+              "review-gate.yml stay red (check h) until a person pushes, closes and reopens, or toggles a label")
     if event == "workflow_run":
         match = re.fullmatch(r"Security Scan - PR #([1-9][0-9]*) @ ([0-9a-f]{40})", os.environ.get("TITLE", ""))
         if not match:  # never echoed: a same-named workflow elsewhere can title its run with anything
@@ -429,6 +448,8 @@ def refresh(w):
                 failed.append(f"PR #{pr}: Security Scan could not be dispatched ({exc})")
                 continue
             why = _rerun(w, repo, pr, head, wait=False)  # red now: the old scan is stale or the new one is queued
+            failed += [f"PR #{pr}: {why}"] if why else []
+            why = _nudge(repo, pr, nudge_token) if nudge_token else None
             failed += [f"PR #{pr}: {why}"] if why else []
     for line in failed:
         print(f"::error::security refresh: {line}; close and reopen that PR to re-scan it", file=sys.stderr)
