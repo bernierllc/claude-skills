@@ -2501,11 +2501,11 @@ def _part_exports_tracked_gh(part: str) -> bool:
 
 
 _APPEND_NAME_ALT = "|".join(sorted(GH_APPEND_BLOCKED_VARS))
-# `NAME+=`, `NAME[i]+=`, with quotes the shell would drop (`"NAME"+=x`, `'NAME'+=x`) and optional blanks before `+=`
+# `NAME+=`, `NAME[i]+=` (the subscript may nest brackets, `NAME[a[0]]+=`: lazy up to the last `]` before `+=`), with quotes the shell would drop (`"NAME"+=x`, `'NAME'+=x`) and optional blanks before `+=`
 # for the arithmetic spelling. Whole text, not one parsed word: bare prefix, export/declare/typeset/local/readonly,
 # `env NAME+=x`, a nested `bash -c '…'` string and a repeated append all spell it the same way.
 _APPEND_ASSIGN_RE = re.compile(
-    rf"(?<![A-Za-z0-9_])[\"']*(?:{_APPEND_NAME_ALT})(?:\[[^\]]*\])?[\"']*\s*\+="
+    rf"(?<![A-Za-z0-9_])[\"']*(?:{_APPEND_NAME_ALT})(?:\[[\s\S]*?\])?[\"']*\s*\+="
 )
 
 

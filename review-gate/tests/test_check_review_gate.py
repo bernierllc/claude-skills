@@ -916,7 +916,10 @@ APPEND_FORMS = ("{n}+=x gh pr merge 5 -R owner/repo", "A=1 {n}+=x gh pr merge 5 
                 "declare -x {nq}+=x; gh -R owner/repo p\"r\" merge 5", "env {nq}+=x gh -R owner/repo pr merge 5",
                 # The operator split by quotes (Codex bot P2): `NAME"+"=x`, `NAME+"="x`.
                 "export {n}\"+\"=x; gh pr merge 5 -R owner/repo", "{n}+\"=\"x gh pr merge 5 -R owner/repo",
-                "export {nq}\"+\"=x; gh pr merge 5 -R owner/repo")
+                "export {nq}\"+\"=x; gh pr merge 5 -R owner/repo",
+                # A subscript that nests brackets or holds blanks (Codex high round 2).
+                "{n}[a[0]]+=x; gh -R owner/repo pr merge 5", "{n}[a[b[0]]]+=x gh pr merge 5 -R owner/repo",
+                "export {n}[a[0]]+=x; gh pr merge 5 -R owner/repo", "{n}[a b]+=x gh pr merge 5 -R owner/repo")
 # A full-path regression per form and per name: the append check itself fires (not an offline lookup failing).
 _p0, _p1, _p2 = mg.gate.parse_repo_with_host, mg.gate.pr_payload, mg.gate.evaluate
 _lookups = []
@@ -929,7 +932,9 @@ try:
         for form in APPEND_FORMS:
             cmd = form.format(n=name, nq=name[:2] + '"' + name[2:] + '"')
             err = mg.check_command(cmd, cwd="/tmp")
-            assert err and "`+=` append" in err, (cmd, err)
+            # Blocked before any lookup (the stub raises), and this check's own detector fires. Another earlier check
+            # may word the denial (nested subscripts also trip the PATH-override reader), so the message is not pinned.
+            assert err and "gate check failed" not in err, (cmd, err)
             assert mg.append_to_selector_or_token(cmd), cmd
         # the same form nested in a shell string is blocked too (by this check or an earlier wrapper check)
         assert mg.check_command(f"bash -c '{name}+=x gh pr merge 5 -R owner/repo'", cwd="/tmp"), name
