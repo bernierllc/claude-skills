@@ -667,8 +667,13 @@ def _append_assignment(env: dict[str, str], key: str, val: str) -> str:
     if key in env:
         return env[key] + val
     if _env_key_base(key) in GH_SELECTOR_ENV_VARS:
-        return "${" + key + "}" + val
+        return _inherited_ref(key) + val
     return val
+
+
+def _inherited_ref(key: str) -> str:
+    """The literal expansion of an inherited variable, the head of an append onto it."""
+    return "${" + key + "}"
 
 
 def _skip_leading_assignments(tokens: list[str]) -> tuple[list[str], dict[str, str]]:
@@ -3574,6 +3579,12 @@ def _child_gh_env(
     for key in GH_ENTERPRISE_TOKEN_VARS:  # the lookup authenticates as the merge will, not as the hook
         if key in cleared and key not in env_assigns:
             env.pop(key, None)
+        elif overlays.get(key, "").startswith(_inherited_ref(key)):
+            # A bare `TOKEN+=suffix` runs gh with the inherited token plus the suffix (3.9.2), and the lookup's
+            # starting env is the hook's inherited one. A dynamic suffix keeps the inherited token, as `TOKEN=$T` does.
+            suffix = overlays[key][len(_inherited_ref(key)):]
+            if not _env_overlay_unresolvable(suffix):
+                env[key] = env.get(key, "") + suffix
         else:
             _apply_overlay_env_var(env, overlays, key)
     return env

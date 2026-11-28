@@ -954,13 +954,29 @@ try:
     # Comparisons and quoted text that merely mention a selector are blocked too: over-blocking is the chosen failure.
     for cmd in ("let 'GH_HOST==1'; gh pr merge 5 -R owner/repo", "echo '$((GH_HOST=1))'; gh pr merge 5 -R owner/repo"):
         assert mg.prior_tracked_gh_export(cmd), cmd
-    # Tokens never move the target, but the appended fragment alone is not the token the merge runs with:
-    # never propagated as if it were, so the lookup keeps the inherited token (it cannot be rebuilt statically).
-    for cmd, var in (("GH_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GH_ENTERPRISE_TOKEN"),
-                     ("env GITHUB_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GITHUB_ENTERPRISE_TOKEN"),
-                     ("env GH_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GH_ENTERPRISE_TOKEN")):
-        child = mg._child_gh_env(cmd, scrub_gh_repo=False, cwd="/tmp")
-        assert (child if child is not None else os.environ).get(var) == os.environ[var], cmd  # None = inherited env
+    # Tokens never move the target, but they decide who gh is on a non-github.com host. 3.9.2: a bare `TOKEN+=x` runs
+    # gh with the inherited token plus `x`, so the lookup gets exactly that; through check_command, the env that
+    # parse_repo_with_host receives is what the merge child will have. `env TOKEN+=x` sets a literal `TOKEN+` and
+    # leaves the token alone.
+    _seen_tok, _p0, _p1, _p2 = {}, mg.gate.parse_repo_with_host, mg.gate.pr_payload, mg.gate.evaluate
+    def _tok_parse(repo, cwd=None, env=None):
+        _seen_tok["env"] = env
+        return (None, "owner", "repo")
+    mg.gate.parse_repo_with_host, mg.gate.pr_payload, mg.gate.evaluate = _tok_parse, lambda *a, **k: pr(), lambda *_: []
+    try:
+        for cmd, var, want in (("GH_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GH_ENTERPRISE_TOKEN", "inh1x"),
+                               ("GITHUB_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GITHUB_ENTERPRISE_TOKEN", "inh2x"),
+                               ("A=1 GITHUB_ENTERPRISE_TOKEN+=x GITHUB_ENTERPRISE_TOKEN+=y gh pr merge 5", "GITHUB_ENTERPRISE_TOKEN", "inh2xy"),
+                               ("GH_ENTERPRISE_TOKEN=a GH_ENTERPRISE_TOKEN+=b gh pr merge 5", "GH_ENTERPRISE_TOKEN", "ab"),
+                               ("GH_ENTERPRISE_TOKEN+=$T gh pr merge 5", "GH_ENTERPRISE_TOKEN", "inh1"),
+                               ("env GH_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GH_ENTERPRISE_TOKEN", "inh1"),
+                               ("env GITHUB_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GITHUB_ENTERPRISE_TOKEN", "inh2")):
+            _seen_tok.clear()
+            assert mg.check_command(cmd, cwd="/tmp") is None, cmd
+            got = (_seen_tok["env"] if _seen_tok["env"] is not None else os.environ).get(var)  # None env = inherited
+            assert got == want, (cmd, got)
+    finally:
+        mg.gate.parse_repo_with_host, mg.gate.pr_payload, mg.gate.evaluate = _p0, _p1, _p2
     assert mg._child_gh_env("GH_ENTERPRISE_TOKEN=a GH_ENTERPRISE_TOKEN+=b gh pr merge 5", False, "/tmp")["GH_ENTERPRISE_TOKEN"] == "ab"
     # ...but `env` appends nothing: the token stays `a`.
     assert mg._child_gh_env("env GH_ENTERPRISE_TOKEN=a GH_ENTERPRISE_TOKEN+=b gh pr merge 5", False, "/tmp")["GH_ENTERPRISE_TOKEN"] == "a"
