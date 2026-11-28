@@ -899,25 +899,41 @@ _saved_sel = {k: os.environ.get(k) for k in ("GH_REPO", "GH_HOST", "GH_ENTERPRIS
 os.environ["GH_REPO"], os.environ["GH_HOST"] = "danger-", "ghe.inherited"
 os.environ["GH_ENTERPRISE_TOKEN"], os.environ["GITHUB_ENTERPRISE_TOKEN"] = "inh1", "inh2"
 try:
-    for cmd in ("GH_REPO+=owner/repo gh pr merge 5 --squash", "env GH_REPO+=owner/repo gh pr merge 5 --squash",
-                "A=1 GH_REPO+=owner/repo gh pr merge 5",
-                "GH_HOST+=.example gh pr merge 5 -R owner/repo", "env GH_HOST+=.example gh pr merge 5 -R owner/repo",
+    for cmd in ("GH_REPO+=owner/repo gh pr merge 5 --squash", "A=1 GH_REPO+=owner/repo gh pr merge 5",
+                "GH_HOST+=.example gh pr merge 5 -R owner/repo",
                 "GH_CONFIG_DIR+=/x gh pr merge 5 -R owner/repo", "XDG_CONFIG_HOME+=/x gh pr merge 5 -R owner/repo",
                 "HOME+=/x gh pr merge 5 -R owner/repo", "GH_REPO+=owner/repo GH_HOST=ghe.example gh pr merge 5"):
         assert mg.check_command(cmd, cwd="/tmp"), cmd
         res = mg.resolve_pr_number(cmd, cwd="/tmp")
         assert res[0] is None and res[2], (cmd, res)
     for cmd, want in (("GH_REPO=owner/ GH_REPO+=red gh pr merge 5", "owner/red"),
-                      ("env GH_REPO=owner/ GH_REPO+=red gh pr merge 5", "owner/red"),
                       ("GH_HOST=ghe. GH_HOST+=example gh pr merge 5 -R owner/red", "ghe.example/owner/red")):
         assert mg.resolve_pr_number(cmd, cwd="/tmp")[1] == want, (cmd, want)
+    # env(1) has no append operator: `env NAME+=v` sets a literal variable named `NAME+` and leaves NAME alone, so the
+    # merge runs against NAME's own value (the gate must not fold the fragment in either).
+    for cmd, want in (("env GH_REPO=owner/repo GH_REPO+=-safe gh pr merge 5", "owner/repo"),
+                      ("env GH_HOST=ghe.example GH_HOST+=.evil gh pr merge 5 -R owner/red", "ghe.example/owner/red")):
+        assert mg.resolve_pr_number(cmd, cwd="/tmp")[1] == want, (cmd, want)
+    for sel in ("GH_REPO", "GH_HOST", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "HOME"):
+        cmd = f"env {sel}+=x gh pr merge 5 -R owner/red"
+        assert mg.resolve_pr_number(cmd, cwd="/tmp") == mg.resolve_pr_number("gh pr merge 5 -R owner/red", cwd="/tmp"), cmd
+    # An append through a declaration builtin writes the inherited selector for the merge child (`export GH_HOST+=x`
+    # reads as name GH_HOST, not `GH_HOST+`), so an earlier-statement mutation is blocked like `export GH_HOST=x`.
+    for cmd in ("export GH_HOST+=.example; gh pr merge 5 -R owner/repo", "declare GH_HOST+=.example; gh pr merge 5 -R owner/repo",
+                "typeset GH_HOST+=.example; gh pr merge 5 -R owner/repo", "readonly GH_REPO+=owner/repo; gh pr merge 5",
+                "declare -x GH_REPO+=owner/repo && gh pr merge 5", "export GH_CONFIG_DIR+=/x; gh pr merge 5 -R owner/repo",
+                "export HOME+=/x; gh pr merge 5 -R owner/repo"):
+        assert mg.check_command(cmd, cwd="/tmp"), cmd
     # Tokens never move the target, but the appended fragment alone is not the token the merge runs with:
     # never propagated as if it were, so the lookup keeps the inherited token (it cannot be rebuilt statically).
     for cmd, var in (("GH_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GH_ENTERPRISE_TOKEN"),
-                     ("env GITHUB_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GITHUB_ENTERPRISE_TOKEN")):
+                     ("env GITHUB_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GITHUB_ENTERPRISE_TOKEN"),
+                     ("env GH_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GH_ENTERPRISE_TOKEN")):
         child = mg._child_gh_env(cmd, scrub_gh_repo=False, cwd="/tmp")
-        assert child is not None and child.get(var) == os.environ[var], cmd
+        assert (child if child is not None else os.environ).get(var) == os.environ[var], cmd  # None = inherited env
     assert mg._child_gh_env("GH_ENTERPRISE_TOKEN=a GH_ENTERPRISE_TOKEN+=b gh pr merge 5", False, "/tmp")["GH_ENTERPRISE_TOKEN"] == "ab"
+    # ...but `env` appends nothing: the token stays `a`.
+    assert mg._child_gh_env("env GH_ENTERPRISE_TOKEN=a GH_ENTERPRISE_TOKEN+=b gh pr merge 5", False, "/tmp")["GH_ENTERPRISE_TOKEN"] == "a"
     # A name that is not a selector keeps plain concatenation (merge-word assembly detection reads these values).
     assert mg._skip_leading_assignments(["x+=g", "x+=h", "gh"])[1] == {"x": "gh"}
 finally:

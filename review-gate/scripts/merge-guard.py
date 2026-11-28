@@ -643,6 +643,16 @@ def _assignment_is_append(tok: str) -> bool:
     return eq > 0 and tok[eq - 1] == "+"
 
 
+def _assignment_target(tok: str) -> str:
+    """Variable name a declaration operand assigns: ``GH_HOST+=x`` → ``GH_HOST``.
+
+    ``export``/``declare``/``typeset``/``local``/``readonly`` accept ``NAME+=value``
+    and append to the inherited value, so the name is what precedes ``+=``/``=``.
+    """
+    key = tok.partition("=")[0]
+    return key[:-1] if key.endswith("+") else key
+
+
 def _append_assignment(env: dict[str, str], key: str, val: str) -> str:
     """Value of ``NAME+=val`` given the assignments already seen in this command.
 
@@ -736,11 +746,13 @@ def _env_wrapper_state(
         if m_assign:
             key, val = m_assign.group(1), m_assign.group(2)
             if _assignment_is_append(tok):
-                out[key] = _append_assignment(out, key, val)
+                # env(1) has no append operator: ``env NAME+=v`` sets a literal
+                # variable named ``NAME+`` and leaves ``NAME`` untouched.
+                out[key + "+"] = val
             else:
                 out[key] = val
-            cleared.discard(key)
-            cleared.discard(_env_key_base(key))
+                cleared.discard(key)
+                cleared.discard(_env_key_base(key))
             i += 1
             continue
         if tok.startswith("-"):
@@ -2212,7 +2224,8 @@ def _arith_assignment_targets(part: str) -> list[str]:
         j = 0
         while j < len(args):
             tok = args[j]
-            key, has_eq, _val = tok.partition("=")
+            key = _assignment_target(tok)
+            has_eq = "=" in tok
             if has_eq and key:
                 names.append(key)
                 j += 1
@@ -2295,7 +2308,7 @@ def sets_path_override(part: str) -> bool:
         for tok in rest[i + 1 :]:
             if tok.startswith("-") or tok.startswith("+"):
                 continue
-            key, _, _val = tok.partition("=")
+            key = _assignment_target(tok)
             if _is_path_name(key) or _var_target_dynamic(key):
                 return True
         return False
@@ -2407,7 +2420,7 @@ def _part_exports_tracked_gh(part: str) -> bool:
         for tok in rest[i + 1 :]:
             if tok.startswith("-") and "=" not in tok:
                 continue
-            key = tok.split("=", 1)[0]
+            key = _assignment_target(tok)
             if _is_tracked_gh_name(key):
                 return True
         return False
@@ -2417,8 +2430,8 @@ def _part_exports_tracked_gh(part: str) -> bool:
         for tok in rest[i + 1 :]:
             if tok.startswith("-") or tok.startswith("+"):
                 continue
-            key, has_assign, _val = tok.partition("=")
-            if has_assign and _is_tracked_gh_name(key):
+            key = _assignment_target(tok)
+            if "=" in tok and _is_tracked_gh_name(key):
                 return True
         return False
     # ``for GH_HOST in …`` / ``select GH_HOST in …`` assign each element to NAME.
@@ -2521,7 +2534,7 @@ def _part_unsets_tracked_gh(part: str) -> bool:
                 if "n" in tok[1:]:
                     drop_export = True
                 continue
-            key = tok.split("=", 1)[0]
+            key = _assignment_target(tok)
             if drop_export and (
                 _is_tracked_gh_name(key) or _var_target_dynamic(key)
             ):
@@ -2538,7 +2551,7 @@ def _part_unsets_tracked_gh(part: str) -> bool:
             continue
         if tok.startswith("-"):
             continue
-        key = tok.split("=", 1)[0]
+        key = _assignment_target(tok)
         if unexport_mark and (
             _is_tracked_gh_name(key) or _var_target_dynamic(key)
         ):
@@ -2760,7 +2773,7 @@ def _part_bash_cmds_override(part: str) -> bool:
         for tok in rest[i + 1 :]:
             if tok.startswith("-") or tok.startswith("+"):
                 continue
-            key, _, _val = tok.partition("=")
+            key = _assignment_target(tok)
             if _is_bash_cmds_override_target(key):
                 return True
         return False
@@ -2933,7 +2946,7 @@ def _part_sets_bash_env(part: str) -> bool:
         for tok in rest[i + 1 :]:
             if tok.startswith("-") or tok.startswith("+"):
                 continue
-            key = tok.split("=", 1)[0]
+            key = _assignment_target(tok)
             if _env_key_base(key) == "BASH_ENV":
                 return True
         return False
