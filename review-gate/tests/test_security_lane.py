@@ -802,6 +802,13 @@ class Refresh(unittest.TestCase):
         rc, out, _ = self.nudged(refresh_fixture(post_404=[r"-X DELETE"]))
         self.assertEqual(rc, 0, out)
 
+    def test_a_removal_404_that_is_not_the_label_is_still_a_failure(self):
+        rc, out, _ = self.nudged(refresh_fixture(post_fails=[r"-X DELETE"]))  # fake answers 403 here
+        self.assertEqual(rc, 1, out)
+        rc, out, _ = self.nudged(refresh_fixture(post_not_found=[r"-X DELETE"]))  # a PR or repo the token lost
+        self.assertEqual(rc, 1, out)
+        self.assertIn("PR #7: the DELETE of label review:refresh was refused", out)
+
     def test_a_refused_dispatch_skips_the_nudge(self):
         rc, out, labels = self.nudged(refresh_fixture(post_fails=[r"inputs\[pr\]=7 "]))
         self.assertEqual((rc, labels), (1, []), out)
