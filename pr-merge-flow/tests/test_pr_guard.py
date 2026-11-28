@@ -1172,5 +1172,52 @@ for _bad in ({"tool_name": "Bash", "tool_input": {"command": ["gh", "pr", "merge
               env={"PATH": "/usr/bin:/bin", "HOME": str(_home), "CLAUDE_PROJECT_DIR": str(_home), "AGENT_FEEDBACK_BIN": ""})
     assert _r.returncode == 2, (_bad, _r.returncode, _r.stderr)
 
+# 19. 1.6.4: a repo selector set in the command's environment moves the merge target, so the status lookup must
+# follow it. nevar-aec-catalog #17 P1: `GH_REPO=owner/red gh pr merge 5 ...` exited 0 while the lookup read the cwd repo.
+def _views(cmd, rollup=ok):
+    """(block message or None, the `gh pr view` argv the guard ran) for cmd."""
+    seen, inner = [], _gh(rollup=rollup)
+    def run(args, *a, **k):
+        if args[:3] == ["gh", "pr", "view"]:
+            seen.append(args)
+        return inner(args, *a, **k)
+    g.subprocess.run = run
+    try:
+        return g.check(cmd, "/r"), seen
+    finally:
+        g.subprocess.run = _run
+_pin = "pr merge 5 --squash --match-head-commit " + HEAD_SHA
+for _c in (f"GH_REPO=owner/red gh {_pin}", f"env GH_REPO=owner/red gh {_pin}", f"env -i GH_REPO=owner/red gh {_pin}",
+           f"A=1 GH_REPO=owner/red gh {_pin}", f"GH_REPO=owner/red sudo gh {_pin}",
+           f"env A=1 env GH_REPO=owner/red gh {_pin}", f"GH_REPO=owner/red env gh {_pin}"):
+    _msg, _seen = _views(_c)
+    assert _msg is None and _seen and all(a[a.index("-R") + 1] == "owner/red" for a in _seen), (_c, _msg, _seen)
+# The last assignment wins (as the shell does), and an explicit -R wins over GH_REPO (as gh does).
+_msg, _seen = _views(f"GH_REPO=owner/a GH_REPO=owner/b gh {_pin}")
+assert _msg is None and _seen[0][_seen[0].index("-R") + 1] == "owner/b", _seen
+_msg, _seen = _views(f"GH_REPO=owner/red gh {_pin} -R owner/target")
+assert _msg is None and _seen[0][_seen[0].index("-R") + 1] == "owner/target", _seen
+# Anything the guard can't resolve into -R fails closed, in every spelling: no gh pr view result is trusted.
+for _c in (f"GH_HOST=ghe.example.com gh {_pin}", f"env GH_HOST=ghe.example.com gh {_pin}",
+           f"GH_HOST=ghe.example.com gh {_pin} -R owner/red", f"GH_ENTERPRISE_TOKEN=x gh {_pin}",
+           f"GH_CONFIG_DIR=/tmp/c gh {_pin}", f"env XDG_CONFIG_HOME=/tmp/c gh {_pin}", f"HOME=/tmp/h gh {_pin}",
+           f"GH_REPO=$TARGET gh {_pin}", f'GH_REPO="$(cat r)" gh {_pin}', f"env GH_REPO=red gh {_pin}",
+           f"env -S 'GH_REPO=owner/red gh {_pin}'"):
+    _msg, _seen = _views(_c)
+    assert _msg and "Blocked" in _msg and not _seen, (_c, _msg, _seen)
+# A selector set on an earlier statement (or by export/declare/eval/source) can't be tied to this merge: block.
+for _c in (f"export GH_REPO=owner/red; gh {_pin}", f"export GH_REPO=owner/red && gh {_pin}",
+           f"GH_REPO=owner/red\ngh {_pin}", f"GH_HOST=ghe.example.com; gh {_pin}", f"declare -x GH_REPO=owner/red; gh {_pin}",
+           f"eval 'export GH_REPO=owner/red'; gh {_pin}", f"set -a; source .env; gh {_pin}", f". .env && gh {_pin}",
+           f'eval "$(direnv export bash)"; gh {_pin}'):
+    _msg, _seen = _views(_c)
+    assert _msg and "Blocked" in _msg, (_c, _msg, _seen)
+# No selector: unchanged. A selector on a different command, or in an argument's text, is not this merge's.
+for _c in (f"gh {_pin}", f"GH_TOKEN=x gh {_pin}", f"echo GH_REPO=owner/red; gh {_pin}", f"gh {_pin} --body GH_REPO=owner/red",
+           f"gh {_pin} -R owner/target"):
+    _msg, _seen = _views(_c)
+    assert _msg is None and _seen, (_c, _msg, _seen)
+
+
 def test_pr_guard():
     """pytest entry point: the asserts above run at import, so a failure is a collection error."""

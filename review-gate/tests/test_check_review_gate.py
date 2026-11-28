@@ -879,6 +879,24 @@ assert e is None and n == 7 and r == "ghe.example/owner/repo" and scrub is False
 # Command-scoped GH_HOST overlays process env for fallback gh resolution
 child = mg._child_gh_env("GH_HOST=ghe.example gh pr merge 42", scrub_gh_repo=False)
 assert child is not None and child.get("GH_HOST") == "ghe.example"
+# 3.8.3 (nevar-aec-catalog #17): every repo selector the merge carries reaches the gate's lookup, bare and via env.
+for cmd, want in (("GH_REPO=owner/red gh pr merge 5 --squash", "owner/red"),
+                  ("env GH_REPO=owner/red gh pr merge 5 --squash", "owner/red"),
+                  ("A=1 env GH_REPO=owner/red gh pr merge 5 --squash", "owner/red"),
+                  ("GH_REPO=owner/a gh pr merge 5 -R owner/b", "owner/b"),
+                  ("GH_HOST=ghe.example gh pr merge 5 -R owner/red", "ghe.example/owner/red"),
+                  ("GH_HOST=ghe.example GH_REPO=owner/red gh pr merge 5", "ghe.example/owner/red")):
+    assert mg.resolve_pr_number(cmd, cwd="/tmp")[1] == want, (cmd, want)
+# A selector set on an earlier statement can't be tied to this merge: blocked, never read as the cwd repo.
+for cmd in ("export GH_REPO=owner/red; gh pr merge 5 --squash", "GH_REPO=owner/red\ngh pr merge 5 --squash",
+            "GH_HOST=ghe.example; gh pr merge 5", ". .env && gh pr merge 5", "env GH_REPO=$T gh pr merge 5"):
+    assert mg.check_command(cmd, cwd="/tmp"), cmd
+# Enterprise tokens decide who gh is on a non-github.com host, so the lookup runs with the merge's literal one.
+for cmd, var, tok in (("GH_ENTERPRISE_TOKEN=tok1 gh pr merge 5 -R ghe.example/o/r", "GH_ENTERPRISE_TOKEN", "tok1"),
+                      ("env GITHUB_ENTERPRISE_TOKEN=tok2 gh pr merge 5 -R ghe.example/o/r", "GITHUB_ENTERPRISE_TOKEN", "tok2")):
+    child = mg._child_gh_env(cmd, scrub_gh_repo=False, cwd="/tmp")
+    assert child is not None and child.get(var) == tok, cmd
+assert mg._child_gh_env("GH_ENTERPRISE_TOKEN=$T gh pr merge 5", scrub_gh_repo=False, cwd="/tmp") is not None
 # Only direct `gh` (optional leading `env`) is allowed — reject ssh/xargs/…
 assert mg.gh_is_direct_command("gh -R owner/target pr merge 42")
 assert mg.gh_is_direct_command("env GH_HOST=ghe.example gh -R owner/t pr merge 42")

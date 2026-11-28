@@ -208,6 +208,38 @@ def based(seg):
     return [seg[0].rsplit("/", 1)[-1] or seg[0]] + seg[1:] if seg and "/" in seg[0] else seg
 
 
+# Environment variables that change which repo a `gh` call reaches. GH_REPO is resolved into `-R` below. The rest
+# change the host or the config (default host, hosts.yml, enterprise auth) that `-R owner/repo` resolves against, even
+# with -R given, and the guard's own lookup runs without them, so a call that sets one fails closed.
+GH_SELECTOR_ENV = ("GH_REPO", "GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
+                   "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "HOME")
+ENV_SELECTOR = "--gh-env-selector"  # the flag segments() adds to a gh call whose selector the guard can't resolve
+GH_REPO_VALUE = re.compile(r"[\w.-]+(?:/[\w.-]+){1,2}")  # [HOST/]OWNER/REPO, plain characters only
+
+
+def gh_selectors(argv, assigns):
+    """argv with the repo selectors its NAME=value prefixes set (bare, or after `env`) made visible to the readers.
+
+    A literal `GH_REPO=owner/repo` becomes `-R owner/repo` right after `gh`; an explicit -R later in the call
+    still wins, as in gh. Any other selector in GH_SELECTOR_ENV, or a GH_REPO that is empty or not literal
+    (`$X`, a backtick), becomes `--gh-env-selector=NAME`, which check() blocks. The last assignment of a name wins.
+    """
+    if not argv or argv[0] != "gh":
+        return argv
+    last = {}
+    for a in assigns:
+        name, _, value = a.partition("=")
+        if name in GH_SELECTOR_ENV:
+            last[name] = value
+    inject = []
+    for name, value in last.items():
+        if name == "GH_REPO" and GH_REPO_VALUE.fullmatch(value):
+            inject += ["-R", value]
+        else:
+            inject.append(f"{ENV_SELECTOR}={name}")
+    return argv[:1] + inject + argv[1:]
+
+
 def segments(cmd, raw=False):
     """Split a shell command into argv lists, one per simple command.
 
@@ -226,8 +258,11 @@ def segments(cmd, raw=False):
     for t in tokens + [";"]:
         if t and set(t) <= OPERATORS:
             # Keywords and NAME=value prefixes don't change the command; neither does `env [-i] [-u NAME] [NAME=value]`.
+            lead = []  # the NAME=value words dropped here still reach the command: see gh_selectors()
             while argv and (argv[0] in KEYWORDS or ASSIGN.match(argv[0])):
-                argv.pop(0)
+                w = argv.pop(0)
+                if ASSIGN.match(w):
+                    lead.append(w)
             argv = based(argv)
             # `command [-p] [--] cmd …` runs cmd; `command -v/-V cmd` only looks it up. Only a plain `command`
             # keeps the dir and root known (an option such as -p is outside the allowlist below).
@@ -255,13 +290,14 @@ def segments(cmd, raw=False):
                         k = 2 if pre[:1] in (["-C"], ["--chdir"]) and len(pre) > 1 else 1 if m else 0
                         if all(ASSIGN.match(a) for a in pre[k:]):
                             d = None if not k else pre[1] if k == 2 else m.group(1) or m.group(2)
-                    yield from ([OPEN, ["cd", d] if d != WRAPPED else CD_WRAPPED, based(argv[i:]), CLOSE] if d
-                                else [based(argv[i:])])
+                    # Any NAME=value word before argv[i] may be this command's environment (env's, sudo's, a nested env's).
+                    cand = gh_selectors(based(argv[i:]), lead + [a for a in argv[1:i] if ASSIGN.match(a)])
+                    yield from ([OPEN, ["cd", d] if d != WRAPPED else CD_WRAPPED, cand, CLOSE] if d else [cand])
                     sp = wrapped_words(argv[i])
                     for j in range(len(sp) if sp != argv[i:i + 1] else 0):
                         yield from [OPEN, CD_WRAPPED, based(sp[j:] + argv[i + 1:]), CLOSE]
             elif argv:
-                yield argv
+                yield gh_selectors(argv, lead)
             argv = []
             # Subshell bounds go through as their own segments so callers can scope `cd`.
             yield from (OPEN if c == "(" else CLOSE for c in t if c in "()")
@@ -650,6 +686,50 @@ def merge_args(argv):
     if value_of in ("-R", "--repo"):
         repo = None
     return ref, toks, repo
+
+
+SELECTOR_NAME = re.compile(r"(?<![\w])(?:%s)(?![\w])" % "|".join(GH_SELECTOR_ENV))
+# Words that set or export a variable for the statements after them, or run text the guard can't read.
+ENV_SETTERS = {"export", "declare", "typeset", "readonly", "local", "eval", "source", ".", "set"}
+
+
+def persistent_selector(cmd):
+    """The first GH_SELECTOR_ENV name a statement sets for LATER statements (`export GH_REPO=x; gh pr merge`,
+    a bare `GH_HOST=x` line, `declare -x`, `eval "export GH_REPO=x"`), else None. Those reach a later merge, but
+    segments() reads only the prefix of the call itself. A prefix on the merge call is gh_selectors()' job, not this.
+
+    `source`/`.` and `eval` of a substitution block too: they can set a selector without naming it.
+
+    shortcut: a shell that already exports a selector before the hook runs (the hook's own gh inherits that
+    too) is not seen; upgrade when one bites.
+    """
+    toks = shell_tokens(strip_comments_and_heredocs(cmd))
+    if toks is None:  # unparseable: any mention counts (fail closed)
+        m = SELECTOR_NAME.search(cmd)
+        return m.group(0) if m else None
+    stmt = []
+    for t in toks + [";"]:
+        if not (t and set(t) <= OPERATORS):
+            stmt.append(t.translate(UNHIDE))
+            continue
+        words = stmt
+        stmt = []
+        set_here = []
+        while words and (words[0] in KEYWORDS or ASSIGN.match(words[0])):
+            set_here += [words[0]] if ASSIGN.match(words[0]) else []
+            words = words[1:]
+        if not words:  # assignments with no command after them stay in the shell
+            m = next(filter(None, map(SELECTOR_NAME.match, set_here)), None)
+            if m:
+                return m.group(0)
+        elif based(words)[0] in ENV_SETTERS:
+            m = SELECTOR_NAME.search(" ".join(words[1:]))
+            if m:
+                return m.group(0)
+            # These run text the guard can't read, so they may set a selector without naming it: fail closed.
+            if based(words)[0] in ("source", ".") or (based(words)[0] == "eval" and re.search(r"[$`]", " ".join(words[1:]))):
+                return "variables from " + based(words)[0]
+    return None
 
 
 def merge_calls(cmd, cwd):
@@ -1108,7 +1188,16 @@ def check(cmd, cwd, notes=None):
     block = body_file_block(cmd, cwd)
     if block and not has_override(cmd, "codex-review-ok"):
         return block
-    for d, ref, toks, repo in merge_calls(cmd, cwd):
+    calls = list(merge_calls(cmd, cwd))
+    sel = calls and persistent_selector(cmd)
+    for d, ref, toks, repo in calls:
+        # Before the repo checks: a selector the guard can't resolve means `repo` is not where the merge goes.
+        sel = sel or next((t.partition("=")[2] for t in toks if t.partition("=")[0] == ENV_SELECTOR), None)
+        if sel:
+            return (f"Blocked: this merge runs with {sel} set in the environment, which can send it to a different "
+                    "repo or host than the one the guard checks. Pass the target as `-R owner/repo` (or "
+                    "`-R host/owner/repo`) with no GH_HOST/GH_CONFIG_DIR/enterprise-token overlay, or a literal "
+                    "`GH_REPO=owner/repo` prefix on the merge itself; `export GH_REPO=…` on an earlier line is not read.")
         if repo is None:
             return ("Blocked: can't parse this merge (a short-flag cluster such as `-dR x` or `-st 5`). "
                     "Spell each flag separately and pass the repo as a standalone `-R owner/repo`.")

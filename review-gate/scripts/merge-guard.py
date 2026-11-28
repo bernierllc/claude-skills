@@ -685,6 +685,9 @@ ENV_VALUE_FLAGS = frozenset(
 GH_CONFIG_LOCATION_VARS = frozenset({"GH_CONFIG_DIR", "XDG_CONFIG_HOME", "HOME"})
 # Vars whose cleared (-u / -i) state the gate must mirror for host/config fidelity.
 GH_TRACKED_ENV_VARS = frozenset({"GH_HOST", "GH_REPO"}) | GH_CONFIG_LOCATION_VARS
+# Who gh is on a non-github.com host. Not tracked: a token never moves the merge target, so a dynamic value is fine;
+# the gate's lookup just mirrors a literal one so it authenticates as the merge will.
+GH_ENTERPRISE_TOKEN_VARS = frozenset({"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"})
 
 
 def _env_wrapper_state(
@@ -3470,7 +3473,7 @@ def _child_gh_env(
     touches = (
         "GH_HOST" in overlays
         or "GH_REPO" in overlays
-        or any(k in overlays for k in GH_CONFIG_LOCATION_VARS)
+        or any(k in overlays for k in GH_CONFIG_LOCATION_VARS | GH_ENTERPRISE_TOKEN_VARS)
         or bool(cleared & GH_TRACKED_ENV_VARS)
         or scrub_gh_repo
     )
@@ -3498,6 +3501,11 @@ def _child_gh_env(
             _apply_overlay_env_var(env, overlays, key)
             if key in env and env[key]:
                 env[key] = _absolutize_config_path(env[key], cwd)
+    for key in GH_ENTERPRISE_TOKEN_VARS:  # the lookup authenticates as the merge will, not as the hook
+        if key in cleared and key not in env_assigns:
+            env.pop(key, None)
+        else:
+            _apply_overlay_env_var(env, overlays, key)
     return env
 
 

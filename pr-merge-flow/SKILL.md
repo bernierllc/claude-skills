@@ -1,7 +1,7 @@
 ---
 name: pr-merge-flow
 description: Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's traffic cop (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.
-version: 1.6.3
+version: 1.6.4
 author: Bernier LLC
 ---
 
@@ -110,6 +110,13 @@ hooks dormant). It blocks:
   fails closed, workaround: drop the `env`. Out of scope: `bash -c 'cd …'`. A value consumed by `--body`/`-b` or another value flag is never read as a flag, an
   attached value (`-b<text>`) is scanned like a separate one, and short-flag clusters parse as gh's pflag does (`-iF body=@f`, `-iXPOST`). The mention is
   the at-sign plus `codex` as its own word, so an email address such as `bob@codex.io` does not count.
+  Repo selectors in the environment (1.6.4): `GH_REPO=owner/repo gh pr merge …`, bare or after `env`/a wrapper, is
+  read as `-R owner/repo` for the status lookup (an explicit `-R`/`--repo` still wins, as in gh). Any other
+  command-scoped selector on a `gh` call (`GH_HOST`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`,
+  `GH_CONFIG_DIR`, `XDG_CONFIG_HOME`, `HOME`) or a `GH_REPO` that isn't a literal `owner/repo` blocks, since the lookup runs
+  in the hook's own environment and could read a different repo or host than the merge; with `GH_HOST` pass `-R host/owner/repo`.
+  A selector set on an earlier statement (`export GH_REPO=x; gh pr merge …`, a bare `GH_HOST=x` line, `declare -x`,
+  `eval`, `source`/`.`) blocks a merge in the same command; pass `-R` instead.
   Known limits, not checked: a body built by command substitution (`--body "$(cat f)"`) or a variable;
   a file written by an earlier command; stdin piped from another command; `gh` not run as a bare word
   (an absolute path, `bash -c`); `gh pr create`/`edit` and `gh issue create`
