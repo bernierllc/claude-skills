@@ -945,7 +945,10 @@ finally:
 # contains one, an append with no merge and a non-selector append (merge-word assembly reads those values) are not.
 for cmd in ("GH_REPO=owner/repo gh pr merge 5", "A+=x gh pr merge 5 -R owner/repo", "MY_GH_REPO+=x gh pr merge 5 -R o/r",
             "GH_REPO_X+=x gh pr merge 5 -R o/r", "GH_REPO+=x; echo hi", "export GH_TOKEN+=x", "gh pr merge 5 -R o/r",
-            "MY_GH_\"REPO\"+=x gh p\"r\" m\"erge\" 5 -R o/r", "GH_\"REPO\"=x gh p\"r\" m\"erge\" 5 -R o/r"):
+            "MY_GH_\"REPO\"+=x gh p\"r\" m\"erge\" 5 -R o/r", "GH_\"REPO\"=x gh p\"r\" m\"erge\" 5 -R o/r",
+            # a quote after a name character continues that word: the variable is MY_GH_REPO, not GH_REPO
+            "export MY_'GH_REPO'+=x; gh -R owner/repo pr merge 5 --squash --match-head-commit abc1234",
+            "MY_\"GH_TOKEN\"+=x gh pr merge 5 -R o/r"):
     assert not mg.append_to_selector_or_token(cmd), cmd
 assert mg.resolve_pr_number("A+=x gh pr merge 5 -R owner/repo", cwd="/tmp")[1] == "owner/repo"
 # The emulation is gone: no marker, no inherited-reference head, plain concatenation within one command.

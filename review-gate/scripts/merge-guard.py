@@ -2505,7 +2505,7 @@ _APPEND_NAME_ALT = "|".join(sorted(GH_APPEND_BLOCKED_VARS))
 # for the arithmetic spelling. Whole text, not one parsed word: bare prefix, export/declare/typeset/local/readonly,
 # `env NAME+=x`, a nested `bash -c '…'` string and a repeated append all spell it the same way.
 _APPEND_ASSIGN_RE = re.compile(
-    rf"(?<![A-Za-z0-9_])[\"']*(?:{_APPEND_NAME_ALT})(?:\[[\s\S]*?\])?[\"']*\s*\+="
+    rf"(?<![A-Za-z0-9_\"'])[\"']*(?:{_APPEND_NAME_ALT})(?:\[[\s\S]*?\])?[\"']*\s*\+="
 )
 
 
