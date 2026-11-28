@@ -1325,6 +1325,7 @@ more_fine = [
     "ls bash; gh pr merge 5 --squash -R o/r",
     "echo sh; gh pr merge 5 --squash -R o/r",
     "git log --grep bash && gh pr merge 5 --squash -R o/r",
+    "git clone -- -u bash && gh pr merge 5 --squash -R o/r",  # after `--`, -u is a repository name
     "git status --u -- bash && gh pr merge 5 --squash -R o/r",  # --u is --untracked-files here, not --upload-pack
     "git checkout bash && gh pr merge 5 --squash -R o/r",
     "git -C /tmp/sh status && gh pr merge 5 --squash -R o/r",
