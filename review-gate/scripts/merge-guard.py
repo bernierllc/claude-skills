@@ -726,7 +726,7 @@ def _env_wrapper_state(
             # Bare ``-`` implies ``-i`` (GNU env).
             if tok in ("-", "-i", "--ignore-environment"):
                 out.clear()
-                cleared |= set(GH_TRACKED_ENV_VARS)
+                cleared |= set(GH_TRACKED_ENV_VARS) | GH_ENTERPRISE_TOKEN_VARS
                 i += 1
                 continue
             if tok.startswith("--") and "=" in tok:
@@ -3474,7 +3474,7 @@ def _child_gh_env(
         "GH_HOST" in overlays
         or "GH_REPO" in overlays
         or any(k in overlays for k in GH_CONFIG_LOCATION_VARS | GH_ENTERPRISE_TOKEN_VARS)
-        or bool(cleared & GH_TRACKED_ENV_VARS)
+        or bool(cleared & (GH_TRACKED_ENV_VARS | GH_ENTERPRISE_TOKEN_VARS))
         or scrub_gh_repo
     )
     if not touches:

@@ -1212,6 +1212,43 @@ for _c in (f"export GH_REPO=owner/red; gh {_pin}", f"export GH_REPO=owner/red &&
            f'eval "$(direnv export bash)"; gh {_pin}'):
     _msg, _seen = _views(_c)
     assert _msg and "Blocked" in _msg, (_c, _msg, _seen)
+# env's clearing options drop what was set before them (Codex P1): the lookup must not keep reading the stale repo.
+for _c in (f"GH_REPO=owner/red env -u GH_REPO gh {_pin}", f"GH_REPO=owner/red env -uGH_REPO gh {_pin}",
+           f"GH_REPO=owner/red env --unset=GH_REPO gh {_pin}", f"GH_REPO=owner/red env --unset GH_REPO gh {_pin}",
+           f"GH_REPO=owner/red env -i gh {_pin}", f"GH_REPO=owner/red env --ignore-environment gh {_pin}",
+           f"env GH_REPO=owner/red env -u GH_REPO gh {_pin}", f"GH_HOST=ghe.example.com env -u GH_HOST gh {_pin}"):
+    # No stale repo reaches the lookup. With the selector gone the repo is the (unknown, behind env options)
+    # directory's, so the guard blocks rather than guess.
+    _msg, _seen = _views(_c)
+    assert _msg and "Blocked" in _msg and all("owner/red" not in a for a in _seen), (_c, _msg, _seen)
+for _c, _want in ((f"GH_REPO=owner/red env -u OTHER gh {_pin}", "owner/red"),
+                  (f"env -u GH_REPO GH_REPO=owner/b gh {_pin}", "owner/b"),
+                  (f"GH_REPO=owner/a env -i GH_REPO=owner/b gh {_pin}", "owner/b")):
+    _msg, _seen = _views(_c)
+    assert _msg is None and _seen and all(a[a.index("-R") + 1] == _want for a in _seen), (_c, _msg, _seen)
+# An option bundle that may clear (-iu) is not modelled: what was set before it fails closed.
+_msg, _seen = _views(f"GH_REPO=owner/red env -iu FOO gh {_pin}")
+assert _msg and "Blocked" in _msg and not _seen, (_msg, _seen)
+# ANSI-C words are decoded only approximately by this parser, so a selector set through one can't be trusted
+# (`$'owner/r\x65d'` is owner/red to the shell): Codex P1.
+for _c in (f"GH_REPO=$'owner/r\\x65d' gh {_pin}", f"env GH_REPO=$'owner/r\\x65d' gh {_pin}",
+           f"GH_REPO=$'owner/red' gh {_pin}", f"GH_HOST=$'ghe.example.com' gh {_pin}"):
+    _msg, _seen = _views(_c)
+    assert _msg and "Blocked" in _msg and not _seen, (_c, _msg, _seen)
+# `NAME+=value` is an append to an unknown ambient value, and `command`/`builtin`/`time` still run the builtin here.
+for _c in (f"GH_REPO+=owner/red gh {_pin}", f"env GH_REPO+=owner/red gh {_pin}", f"GH_HOST+=x gh {_pin}",
+           f"GH_REPO=owner/red GH_REPO+=x gh {_pin}", f"GH_REPO+=owner/red; gh {_pin}",
+           f"command export GH_REPO=owner/red; gh {_pin}", f"builtin export GH_REPO=owner/red; gh {_pin}",
+           f"command -p declare -x GH_REPO=owner/red; gh {_pin}", f"time export GH_REPO=owner/red; gh {_pin}"):
+    _msg, _seen = _views(_c)
+    assert _msg and "Blocked" in _msg, (_c, _msg, _seen)
+_msg, _seen = _views(f"OTHER+=1 gh {_pin}")  # an append to an unrelated variable is not a selector
+assert _msg is None and _seen, (_msg, _seen)
+# The persistent-selector scan is order- and scope-blind on purpose: a loop reaches the merge on its second pass.
+for _c in (f"gh {_pin}; export GH_REPO=owner/red", f"(export GH_REPO=owner/red); gh {_pin}",
+           f"while true; do gh {_pin}; export GH_REPO=owner/red; done"):
+    _msg, _seen = _views(_c)
+    assert _msg and "Blocked" in _msg, (_c, _msg, _seen)
 # No selector: unchanged. A selector on a different command, or in an argument's text, is not this merge's.
 for _c in (f"gh {_pin}", f"GH_TOKEN=x gh {_pin}", f"echo GH_REPO=owner/red; gh {_pin}", f"gh {_pin} --body GH_REPO=owner/red",
            f"gh {_pin} -R owner/target"):

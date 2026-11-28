@@ -897,6 +897,19 @@ for cmd, var, tok in (("GH_ENTERPRISE_TOKEN=tok1 gh pr merge 5 -R ghe.example/o/
     child = mg._child_gh_env(cmd, scrub_gh_repo=False, cwd="/tmp")
     assert child is not None and child.get(var) == tok, cmd
 assert mg._child_gh_env("GH_ENTERPRISE_TOKEN=$T gh pr merge 5", scrub_gh_repo=False, cwd="/tmp") is not None
+# env's clearing options also drop an inherited token (the merge child runs without it, so the lookup must too).
+_saved_tokens = {k: os.environ.get(k) for k in ("GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")}
+os.environ["GH_ENTERPRISE_TOKEN"], os.environ["GITHUB_ENTERPRISE_TOKEN"] = "amb1", "amb2"
+try:
+    for cmd, gone, kept in (("env -i gh pr merge 5", {"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}, set()),
+                            ("env -u GH_ENTERPRISE_TOKEN gh pr merge 5", {"GH_ENTERPRISE_TOKEN"}, {"GITHUB_ENTERPRISE_TOKEN"}),
+                            ("env --unset=GITHUB_ENTERPRISE_TOKEN gh pr merge 5", {"GITHUB_ENTERPRISE_TOKEN"}, {"GH_ENTERPRISE_TOKEN"})):
+        child = mg._child_gh_env(cmd, scrub_gh_repo=False, cwd="/tmp")
+        assert child is not None and not (gone & child.keys()) and kept <= child.keys(), cmd
+    assert mg._child_gh_env("gh pr merge 5", scrub_gh_repo=False, cwd="/tmp") is None
+finally:
+    for k, v in _saved_tokens.items():
+        os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 # Only direct `gh` (optional leading `env`) is allowed — reject ssh/xargs/…
 assert mg.gh_is_direct_command("gh -R owner/target pr merge 42")
 assert mg.gh_is_direct_command("env GH_HOST=ghe.example gh -R owner/t pr merge 42")

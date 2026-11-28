@@ -49,7 +49,7 @@ FLAGS_WITH_VALUE = {"-m", "-F", "-X", "-s", "--message", "--file", "--strategy",
 
 KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "}"}
 OPERATORS = set(";&|\n()")
-ASSIGN = re.compile(r"[A-Za-z_]\w*=")  # NAME=value prefix
+ASSIGN = re.compile(r"[A-Za-z_]\w*\+?=")  # NAME=value or NAME+=value prefix
 # Words that run a later word as a command. Their options aren't parsed (an env option parser regressed four
 # review rounds running): every later word is tried as the command, and it runs in an unknown directory and root.
 WRAPPERS = {"env", "sudo", "nice", "timeout", "xargs", "nohup", "time", "exec"}
@@ -63,7 +63,8 @@ HIDE = {ord(c): 0xE000 + k for k, c in enumerate(";&|()\n")}
 # Raw words (segments(raw=True)) also carry these markers, which UNHIDE drops: a word the hook can't be
 # sure it reads as bash does never passes literal().
 ANSI = "\uE0FF"  # a $'...' word, which this parser decodes only approximately
-UNHIDE = {**{v: k for k, v in HIDE.items()}, ord(ANSI): None}
+UNHIDE_KEEP_ANSI = {v: k for k, v in HIDE.items()}
+UNHIDE = {**UNHIDE_KEEP_ANSI, ord(ANSI): None}
 # The only body-file paths and cd targets the hook resolves: plain characters, no quoting needed, nothing
 # the shell rewrites (no ~, $, glob, brace, backslash, newline, zsh `=cmd` / `=(...)`, `<(...)`).
 PLAIN = re.compile(r"[A-Za-z0-9_./+,:@%-][A-Za-z0-9_./+,:@%=-]*")
@@ -218,22 +219,45 @@ GH_REPO_VALUE = re.compile(r"[\w.-]+(?:/[\w.-]+){1,2}")  # [HOST/]OWNER/REPO, pl
 
 
 def gh_selectors(argv, assigns):
-    """argv with the repo selectors its NAME=value prefixes set (bare, or after `env`) made visible to the readers.
+    """argv with the repo selectors its environment words (bare NAME=value prefixes, or those and the options
+    between `env` and the command, in order) set made visible to the readers.
 
     A literal `GH_REPO=owner/repo` becomes `-R owner/repo` right after `gh`; an explicit -R later in the call
-    still wins, as in gh. Any other selector in GH_SELECTOR_ENV, or a GH_REPO that is empty or not literal
-    (`$X`, a backtick), becomes `--gh-env-selector=NAME`, which check() blocks. The last assignment of a name wins.
+    still wins, as in gh. Any other selector in GH_SELECTOR_ENV, or a GH_REPO that is empty, not literal
+    (`$X`, a backtick, an ANSI-C `$'..'` word, which segments() marks with ANSI) or appended to (`GH_REPO+=x`),
+    becomes `--gh-env-selector=NAME`, which check() blocks. The last assignment of a name wins. env's clearing
+    options drop what came before them: `-i`/`--ignore-environment`/`-` everything, `-u NAME`/`-uNAME`/`--unset NAME`
+    that name; any other short option bundle with an `i` or `u` in it (`-iu`) may clear, so it fails what is set closed.
     """
     if not argv or argv[0] != "gh":
         return argv
-    last = {}
-    for a in assigns:
-        name, _, value = a.partition("=")
-        if name in GH_SELECTOR_ENV:
-            last[name] = value
+    last = {}  # name -> literal value, or None when the guard can't resolve it
+    skip = False
+    for n, a in enumerate(assigns):
+        if skip:
+            skip = False
+        elif ASSIGN.match(a):
+            name, _, value = a.partition("=")
+            if name.endswith("+"):
+                name, value = name[:-1], None
+            if name in GH_SELECTOR_ENV:
+                last[name] = value
+        elif a in ("-u", "--unset"):
+            last.pop(assigns[n + 1] if n + 1 < len(assigns) else "", None)
+            skip = True
+        elif a.startswith("--unset="):
+            last.pop(a[len("--unset="):], None)
+        elif a in ("-i", "--ignore-environment", "-"):
+            last.clear()
+        elif a in ("-C", "--chdir"):
+            skip = True
+        elif a.startswith("-u") and not a.startswith("--"):
+            last.pop(a[2:], None)
+        elif re.fullmatch(r"-[^-CS].*", a) and re.search(r"[iu]", a):
+            last = dict.fromkeys(last)
     inject = []
     for name, value in last.items():
-        if name == "GH_REPO" and GH_REPO_VALUE.fullmatch(value):
+        if name == "GH_REPO" and value is not None and GH_REPO_VALUE.fullmatch(value):
             inject += ["-R", value]
         else:
             inject.append(f"{ENV_SELECTOR}={name}")
@@ -291,7 +315,7 @@ def segments(cmd, raw=False):
                         if all(ASSIGN.match(a) for a in pre[k:]):
                             d = None if not k else pre[1] if k == 2 else m.group(1) or m.group(2)
                     # Any NAME=value word before argv[i] may be this command's environment (env's, sudo's, a nested env's).
-                    cand = gh_selectors(based(argv[i:]), lead + [a for a in argv[1:i] if ASSIGN.match(a)])
+                    cand = gh_selectors(based(argv[i:]), lead + argv[1:i])
                     yield from ([OPEN, ["cd", d] if d != WRAPPED else CD_WRAPPED, cand, CLOSE] if d else [cand])
                     sp = wrapped_words(argv[i])
                     for j in range(len(sp) if sp != argv[i:i + 1] else 0):
@@ -302,7 +326,10 @@ def segments(cmd, raw=False):
             # Subshell bounds go through as their own segments so callers can scope `cd`.
             yield from (OPEN if c == "(" else CLOSE for c in t if c in "()")
         else:
-            argv.append(t if raw else t.translate(UNHIDE))
+            w = t if raw else t.translate(UNHIDE)
+            if not raw and ANSI in t and ASSIGN.match(w):
+                w = t.translate(UNHIDE_KEEP_ANSI)  # keep the marker: gh_selectors() can't trust the decoded value
+            argv.append(w)
 
 
 # Any word that may change directory, anywhere in the raw command (over-matching is fine: it only fails closed).
@@ -700,6 +727,10 @@ def persistent_selector(cmd):
 
     `source`/`.` and `eval` of a substitution block too: they can set a selector without naming it.
 
+    The scan is deliberately order- and scope-blind: a setter after the merge (`gh pr merge …; export GH_REPO=x`) or
+    inside a closed subshell still blocks. Reading order would under-block a loop (`while …; do gh pr merge 5;
+    export GH_REPO=x; done` reaches the merge on its second pass), and a false block here costs one re-run.
+
     shortcut: a shell that already exports a selector before the hook runs (the hook's own gh inherits that
     too) is not seen; upgrade when one bites.
     """
@@ -718,6 +749,11 @@ def persistent_selector(cmd):
         while words and (words[0] in KEYWORDS or ASSIGN.match(words[0])):
             set_here += [words[0]] if ASSIGN.match(words[0]) else []
             words = words[1:]
+        # `command export X=y`, `builtin export X=y`, `time export …` still run the builtin in this shell.
+        while words and based(words)[0] in ("command", "builtin", "time"):
+            words = words[1:]
+            while words and words[0].startswith("-"):
+                words = words[1:]
         if not words:  # assignments with no command after them stay in the shell
             m = next(filter(None, map(SELECTOR_NAME.match, set_here)), None)
             if m:
