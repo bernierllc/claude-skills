@@ -665,6 +665,10 @@ def _append_assignment(env: dict[str, str], key: str, val: str) -> str:
     concatenation: merge-word assembly detection reads those values.
     """
     if key in env:
+        if _env_key_base(key) in GH_SELECTOR_ENV_VARS and _env_overlay_unresolvable(val):
+            # `A+=a A+=~/x`: each assignment word tilde-expands on its own, but joined the `~` is mid-word and reads
+            # as plain text. Keep the dynamic marker in the joined value so the checks still see it.
+            return env[key] + _inherited_ref(key) + val
         return env[key] + val
     if _env_key_base(key) in GH_ENTERPRISE_TOKEN_VARS:
         return TOKEN_APPEND_MARK + val

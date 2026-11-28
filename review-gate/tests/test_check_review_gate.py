@@ -972,6 +972,10 @@ try:
                                # tilde expands after a colon too, so the suffix is dynamic and the inherited token stays
                                ("GH_ENTERPRISE_TOKEN+=a:~ gh pr merge 5", "GH_ENTERPRISE_TOKEN", "inh1"),
                                ("GITHUB_ENTERPRISE_TOKEN+=a:~ gh pr merge 5", "GITHUB_ENTERPRISE_TOKEN", "inh2"),
+                               # each appended word tilde-expands on its own, even when an earlier append joined it
+                               ("GH_ENTERPRISE_TOKEN+=a GH_ENTERPRISE_TOKEN+=~/x gh pr merge 5", "GH_ENTERPRISE_TOKEN", "inh1"),
+                               ("GITHUB_ENTERPRISE_TOKEN+=a GITHUB_ENTERPRISE_TOKEN+=~/x gh pr merge 5", "GITHUB_ENTERPRISE_TOKEN", "inh2"),
+                               ("GITHUB_ENTERPRISE_TOKEN=a GITHUB_ENTERPRISE_TOKEN+=b:~ gh pr merge 5", "GITHUB_ENTERPRISE_TOKEN", "inh2"),
                                # quoted text that spells the old append head is not an append (no provenance in the value)
                                ("GH_ENTERPRISE_TOKEN='${GH_ENTERPRISE_TOKEN}x' gh pr merge 5 -R ghe.example/o/r", "GH_ENTERPRISE_TOKEN", "inh1"),
                                ("GITHUB_ENTERPRISE_TOKEN='${GITHUB_ENTERPRISE_TOKEN}x' gh pr merge 5 -R ghe.example/o/r", "GITHUB_ENTERPRISE_TOKEN", "inh2"),
@@ -983,6 +987,9 @@ try:
             assert mg.check_command(cmd, cwd="/tmp") is None, cmd
             got = (_seen_tok["env"] if _seen_tok["env"] is not None else os.environ).get(var)  # None env = inherited
             assert got == want, (cmd, got)
+        # the same rule for a selector: a later `+=~/x` is tilde-expanded by bash, so the joined value is dynamic (blocked)
+        for cmd in ("GH_REPO=owner/ GH_REPO+=~/x gh pr merge 5", "GH_HOST=a. GH_HOST+=~ gh pr merge 5 -R o/r"):
+            assert "dynamic" in (mg.check_command(cmd, cwd="/tmp") or ""), cmd
     finally:
         mg.gate.parse_repo_with_host, mg.gate.pr_payload, mg.gate.evaluate = _p0, _p1, _p2
     assert mg._child_gh_env("GH_ENTERPRISE_TOKEN=a GH_ENTERPRISE_TOKEN+=b gh pr merge 5", False, "/tmp")["GH_ENTERPRISE_TOKEN"] == "ab"
