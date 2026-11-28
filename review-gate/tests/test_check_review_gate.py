@@ -924,6 +924,16 @@ try:
                 "declare -x GH_REPO+=owner/repo && gh pr merge 5", "export GH_CONFIG_DIR+=/x; gh pr merge 5 -R owner/repo",
                 "export HOME+=/x; gh pr merge 5 -R owner/repo"):
         assert mg.check_command(cmd, cwd="/tmp"), cmd
+        # Pin the mutation detector itself: a blocked command could also be an offline lookup failing.
+        assert mg.prior_tracked_gh_export(cmd), cmd
+    # Arithmetic writes (every compound operator and ++/--) also rewrite the exported selector for the merge child.
+    for cmd in ("let 'GH_HOST += 1'; gh pr merge 5 -R owner/repo", "((GH_HOST+=1)); gh pr merge 5 -R owner/repo",
+                "(( GH_HOST >>= 1 )); gh pr merge 5 -R owner/repo", "((GH_HOST++)); gh pr merge 5 -R owner/repo",
+                "((--GH_REPO)); gh pr merge 5", "let GH_HOST++; gh pr merge 5 -R owner/repo",
+                "let 'GH_HOST[0]-=1'; gh pr merge 5 -R owner/repo"):
+        assert mg.prior_tracked_gh_export(cmd), cmd
+        assert mg.check_command(cmd, cwd="/tmp"), cmd
+    assert not mg.prior_tracked_gh_export("((N+=1)); gh pr merge 5 -R owner/repo")
     # Tokens never move the target, but the appended fragment alone is not the token the merge runs with:
     # never propagated as if it were, so the lookup keeps the inherited token (it cannot be rebuilt statically).
     for cmd, var in (("GH_ENTERPRISE_TOKEN+=x gh pr merge 5 -R ghe.example/o/r", "GH_ENTERPRISE_TOKEN"),

@@ -2205,6 +2205,19 @@ def _nested_case_or_arm_body(rest: list[str], i: int) -> str | None:
     return _pattern_arm_body(rest, i)
 
 
+# Arithmetic writes: ``=`` and every compound form (``+=``, ``-=``, ``<<=`` …), post/pre ``++``/``--``, optionally indexed.
+_ARITH_WRITE_RE = re.compile(
+    r"(?<![\w.])([A-Za-z_][\w.]*)(?:\[[^\]]*\])?\s*(?:<<|>>|[-+*/%&^|])?="
+    r"|(?<![\w.])([A-Za-z_][\w.]*)(?:\[[^\]]*\])?\s*(?:\+\+|--)"
+    r"|(?:\+\+|--)\s*([A-Za-z_][\w.]*)"
+)
+
+
+def _arith_expr_targets(expr: str) -> list[str]:
+    """Names written by an arithmetic expression (``GH_HOST += 1``, ``GH_HOST++``)."""
+    return [g for m in _ARITH_WRITE_RE.finditer(expr) for g in m.groups() if g]
+
+
 def _arith_assignment_targets(part: str) -> list[str]:
     """Return name operands assigned by ``((…))`` / ``let`` in ``part``.
 
@@ -2226,8 +2239,11 @@ def _arith_assignment_targets(part: str) -> list[str]:
             tok = args[j]
             key = _assignment_target(tok)
             has_eq = "=" in tok
-            if has_eq and key:
-                names.append(key)
+            found = _arith_expr_targets(tok)
+            if found or (has_eq and key):
+                names.extend(found)
+                if has_eq and key:
+                    names.append(key)
                 j += 1
                 continue
             if j + 1 < len(args) and args[j + 1] == "=":
@@ -2248,8 +2264,7 @@ def _arith_assignment_targets(part: str) -> list[str]:
             inner = inner[2:]
         if inner.endswith("))"):
             inner = inner[:-2]
-        for m in re.finditer(r"(?<![\w.])([A-Za-z_][\w.]*)\s*=", inner):
-            names.append(m.group(1))
+        names.extend(_arith_expr_targets(inner))
         # Dynamic tokens inside the arithmetic expression.
         for tok in rest[i:]:
             if _var_target_dynamic(tok):
