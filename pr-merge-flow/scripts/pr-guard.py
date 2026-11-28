@@ -1171,7 +1171,8 @@ def drop_text_args(toks):
 # data only after a subcommand that never does. Everything else in SOURCE_SAFE_FIRST only reads or moves files.
 GIT_DATA_SUBCOMMANDS = {"status", "log", "diff", "show", "branch", "checkout", "switch", "add", "commit", "restore",
                         "rev-parse", "rev-list", "remote", "tag", "stash", "reset", "ls-files", "ls-remote",
-                        "merge-base", "worktree", "config"}
+                        "merge-base", "worktree", "config", "push", "fetch", "pull", "merge", "rebase", "cherry-pick",
+                        "revert", "clone"}
 GH_DATA_SUBCOMMANDS = {"pr", "issue", "run", "repo", "api", "release", "label", "search", "status", "workflow"}
 GIT_EXEC_OPTIONS = ("-c", "-x", "--exec", "--upload-pack", "--receive-pack", "--ssh-command", "--exec-path", "--tree-filter")
 

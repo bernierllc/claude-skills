@@ -1314,6 +1314,9 @@ more_fine = [
     "git log --grep bash && gh pr merge 5 --squash -R o/r",
     "git checkout bash && gh pr merge 5 --squash -R o/r",
     "git -C /tmp/sh status && gh pr merge 5 --squash -R o/r",
+    "git push origin feature/bash && gh pr merge 5 --squash -R o/r",
+    "git fetch origin feature/bash && gh pr merge 5 --squash -R o/r",
+    "git pull origin sh && gh pr merge 5 --squash -R o/r",
 ]
 for c in more_fine:
     assert g.selector_risk(c) is None, c
