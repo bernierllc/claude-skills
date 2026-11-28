@@ -1128,8 +1128,11 @@ assert _crash.returncode == 2 and "pr-guard crashed" in _crash.stderr, (_crash.r
 
 
 # 18. Every routed shell tool and payload shape reaches check() (before 1.6.2 only tool_name == "Bash" did), and
-# Gemini's tool_input.dir_path wins over the session cwd.
+# Gemini's tool_input.dir_path and Codex exec_command's tool_input.workdir win over the session cwd (1.6.3: workdir
+# was ignored, so a `gh pr merge` with no -R was checked against the session's repo, not the one it ran in).
 assert g.payload_cwd({"cwd": "/tmp/session"}, {"dir_path": "/tmp/exec"}) == "/tmp/exec"
+assert g.payload_cwd({"cwd": "/tmp/session"}, {"workdir": "/tmp/exec"}) == "/tmp/exec"
+assert g.payload_cwd({"cwd": 5}, {"workdir": ["x"]}) == os.getcwd()
 assert g.payload_cwd({"cwd": "/tmp/session"}, {}) == "/tmp/session"
 
 
@@ -1150,6 +1153,7 @@ for _payload, _cwd in (({"tool_name": "Bash", "tool_input": {"command": _merge}}
                        ({"toolName": "Bash", "input": {"command": _merge}}, "/s"),
                        ({"tool_name": "mcp__x__Bash", "tool_input": {"command": _merge}}, "/s"),
                        ({"tool_name": "run_shell_command", "tool_input": {"command": _merge, "dir_path": "/w"}}, "/w"),
+                       ({"tool_name": "exec_command", "tool_input": {"cmd": _merge, "workdir": "/w"}}, "/w"),
                        ({"tool_name": "Bash", "tool_input": {"cmd": _merge}}, "/s")):
     assert run_main({"cwd": "/s", **_payload}) == (2, [(_merge, _cwd)]), _payload
 # A tool with no command is not a shell call, nor is a text-argument tool (tool_input is a string).

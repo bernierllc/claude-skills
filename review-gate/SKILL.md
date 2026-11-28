@@ -1,7 +1,7 @@
 ---
 name: review-gate
 description: Enforce adversarial review before merge via a trusted pull_request_target gate and PreToolUse merge guard. Use when installing review gates on nevar* repos, when merge must wait for unresolved threads or unanswered P2s, or when doctoring whether a repo's ruleset and review-gate.yml are configured. Companion to adversarial-review and pr-merge-flow.
-version: 3.8.1
+version: 3.8.2
 author: Bernier LLC
 ---
 
@@ -66,6 +66,8 @@ aec run-script skill:review-gate reply-close.py -- -R my-org/my-app --pr 12 --th
 Name exactly one disposition: `--fixed` (writes `fixed in <head>`), `--tracked <Notion URL>` (only when the fix is a separate planned unit that already has a plan file; otherwise fix the P2 now) or `--not-a-finding <reason>`. Nothing is inferred, and fixed is never the default. `--head` must equal the PR's live head, or the helper refuses, so a reply cannot vouch for a head nobody reviewed. It refuses a thread from another PR and a `--thread` that is not a `PRRT_` id, and warns when your repo permission is below write, since the gate then counts the reply only if GitHub lists you as an owner, member or collaborator. `--dry-run` runs every check and prints the reply without posting it. Exit 0 = posted (or the dry run passed), 1 = a check failed and nothing was posted, 2 = usage or API error. It never resolves the thread and never changes labels, the body or checks: it prints the command that re-fires the gate, for you to run.
 
 3.4.0 adds `scripts/reply-close.py` (above) and `tests/test_reply_close.py`. Authors run it through `aec run-script`; it is not vendored into repos, and the workflow, checker and detector bytes are unchanged, so there is nothing to re-vendor.
+
+Upgrading to 3.8.2: the merge guard (`merge-guard.py`) takes the directory a command runs in from `tool_input.workdir` (Codex `exec_command`) as well as `tool_input.dir_path` (Gemini), ahead of the session `cwd`. Before, a `gh pr merge` with no `-R` that Codex ran in another checkout was gate-checked against the session's repo. Re-vendor the skill (`aec install skill review-gate`) to pick it up; no workflow change.
 
 Upgrading to 3.8.0: `doctor-review-gate.py --expect-default-branch-gate` fails (exit 1) when an enforcing `main`/`staging` ruleset requires `Review Gate` and the default branch has no `review-gate.yml`/`.yaml`, the state that deadlocks every ordinary merge in a new repo. Without the option the same finding is a WARN. Details under Doctor below. The doctor now pages through rulesets (it read only the first 30) and names the HTTP status when a read fails. `install-workflow.py` now says to merge the workflow to the default branch first and only then require the check. The workflow, checker and detector bytes are unchanged, so there is nothing to re-vendor for the gate itself; re-vendor `.claude/skills/review-gate` to get the new doctor.
 
