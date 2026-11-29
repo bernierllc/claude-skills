@@ -329,7 +329,7 @@ def gate_producer(full: str, default_branch: str) -> tuple[str, str]:
     readable and every path is a JSON-object 404 that is not a missing ref); or "unknown" (any other status or
     shape). The file's content, trigger and branch filters are never read.
     """
-    status, data, reason = gh_api(f"repos/{full}/branches/{quote(default_branch)}")
+    status, data, reason = gh_api(f"repos/{full}/branches/{quote(default_branch, safe='')}")
     if status == 200 and not isinstance(data, dict):
         status, reason = None, f"{reason}, a {type(data).__name__}, not a branch object"
     if status != 200:

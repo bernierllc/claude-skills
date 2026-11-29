@@ -43,6 +43,8 @@ created = json.load(open(created_path)) if os.path.exists(created_path) else []
 if path.count("/") == 2:  # repos/<owner>/<repo>: the security refresh's default-branch read
     print(json.dumps({"default_branch": fixture.get("default_branch", "main")})); sys.exit(0)
 if "/branches/" in path:  # the security lane's read of the default branch tip
+    if "/" in path.split("/branches/", 1)[1]:  # GitHub 404s a branch name whose slash is not %2F-encoded
+        print("gh: Not Found (HTTP 404)", file=sys.stderr); sys.exit(1)
     print(json.dumps({"commit": {"sha": fixture.get("branch_tip", "c" * 40)}})); sys.exit(0)
 if "/compare/" in path:  # the security lane's ancestry check of a dispatch run's head_sha against that tip
     base, head = path.split("/compare/")[1].split("...")
