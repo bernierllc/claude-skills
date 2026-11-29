@@ -127,6 +127,14 @@ class WithTheOption(unittest.TestCase):
         proc, _ = run_doctor(fixture([ruleset(1)], {".github/workflows/review-gate.yaml": GATE_YML}), FLAG)
         self.assertEqual(proc.returncode, 0, proc.stdout)
 
+    def test_a_default_branch_with_a_slash_is_read_encoded(self):
+        """claude-skills#169: `branches/release/v1` is a 404, so the branch read must send `release%2Fv1`."""
+        fx = fixture([ruleset(1, include=("refs/heads/main",))], GATE, default="release/v1")
+        fx["api"] = {k.replace("release/v1", "release%2Fv1"): v for k, v in fx["api"].items()}
+        proc, calls = run_doctor(fx, FLAG)
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn(f"repos/{REPO}/branches/release%2Fv1", calls)
+
     def test_gate_absent_fails(self):
         self.assertFails(fixture([ruleset(1)], NO_GATE), "no .github/workflows/review-gate.yml (or .yaml) on 'main'")
 

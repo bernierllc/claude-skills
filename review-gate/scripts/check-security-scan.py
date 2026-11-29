@@ -254,7 +254,7 @@ def _verdict(w, detector, repo, pr, pull, head, ref, workflows, now):
         if ((w._text(run, "path").split("@", 1)[0], w._text(run, "event")) == (TRUSTED[0], DISPATCH)
                 and run.get("head_branch") == ref and run.get("display_title") == title):
             # head_branch is a bare name, which a tag can share: the commit must be on the branch itself
-            tip = tip or w._text(w._api_json(f"repos/{repo}/branches/{ref}"), "commit", "sha")
+            tip = tip or w._text(w._api_json(f"repos/{repo}/branches/{urllib.parse.quote(ref, safe='')}"), "commit", "sha")
             sha = w._text(run, "head_sha")
             if w._text(w._api_json(f"repos/{repo}/compare/{tip}...{sha}"), "status") in ("identical", "behind"):
                 jobs += _jobs(w, repo, run, sha)

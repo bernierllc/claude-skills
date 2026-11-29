@@ -100,8 +100,8 @@ def lane(fix, sha=HEAD_SHA, args=(), **env_over):
         (bindir / "gh").write_text(FAKE_GH); (bindir / "gh").chmod(0o755)
         (tmp / "fixture.json").write_text(json.dumps(fix))
         env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_STATE=str(tmp), GH_TOKEN="x",
-                   PR_NUMBER="7", REPO="o/r", SHA=sha, DEFAULT_BRANCH="main",
-                   **{"SECURITY_LANE_NOW": NOW, "GITHUB_ACTIONS": "true", "GITHUB_WORKFLOW_SHA": GATE_RUN_SHA, **env_over})
+                   PR_NUMBER="7", REPO="o/r", SHA=sha,
+                   **{"DEFAULT_BRANCH": "main", "SECURITY_LANE_NOW": NOW, "GITHUB_ACTIONS": "true", "GITHUB_WORKFLOW_SHA": GATE_RUN_SHA, **env_over})
         proc = subprocess.run([sys.executable, "-I", str(LANE), *args], capture_output=True, text=True, env=env)
         posts = tmp / "posts.log"
         lane.posts = posts.read_text().splitlines() if posts.exists() else []
@@ -552,6 +552,14 @@ class DispatchRescan(unittest.TestCase):
                 self.assertEqual(rc, rc_want, out)
                 if rc_want:
                     self.assertIn("forged 'Security Scan' check 8710", out)
+
+    def test_a_default_branch_with_a_slash_is_read_encoded(self):
+        """claude-skills#169: `branches/release/v1` is a 404, so the tip read must send `release%2Fv1`."""
+        fix = self.rescan(run=dispatch_run(branch="release/v1"))[1]
+        fix["contents"] = {k.replace("?ref=main", "?ref=release%2Fv1"): v for k, v in fix["contents"].items()}
+        rc, out = lane(fix, DEFAULT_BRANCH="release/v1")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("security lane ok", out)
 
     def test_an_unreadable_ancestry_check_fails_closed(self):
         rc, out = lane({**self.rescan()[1], "compare_fails": True})
