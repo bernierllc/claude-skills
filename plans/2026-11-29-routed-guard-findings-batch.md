@@ -1,10 +1,10 @@
-# Routed guard findings: one batch for review-gate 3.9.5 and pr-merge-flow 1.6.6
+# Routed guard findings: one batch for review-gate 3.9.5 and pr-merge-flow 1.6.6 (plus the installer ancestor preflight)
 
 Status: planned, no code. Owner: the claude-skills cop (`Traffic Cop · agents-environment-config`, MATT-23), who delegates the authoring. Priority: P1 for items 1 and 2, P2 for the rest. ETA: plan merged 2026-11-29; review-gate 3.9.5 and pr-merge-flow 1.6.6 PRs open by 2026-12-02. Tracker: the `PLACE:` row named in `plans/ROADMAP.md`.
 
 ## Why
 
-Eleven findings were routed to this repo on the ACK log (Program Cop direction on work:cs-routing-status, 2026-11-29). A read-only verifier reproduced each against `origin/main` (2a0c478) in a throwaway copy. Two are P1 (a guard allows what it must deny), seven are P2 (false blocks or a failed-closed edge), two are not findings. Each one is a defect in a script the repo ships, so each gets fixed at its source here, not patched in the repos that vendor it.
+Eleven findings were routed to this repo on the ACK log (Program Cop direction on work:cs-routing-status, 2026-11-29), and a twelfth (the installer ancestor preflight, Program Cop ruling on ACK log #103, work:review-gate-3-2-21) joined the batch. A read-only verifier reproduced each against `origin/main` (2a0c478) in a throwaway copy. Two are P1 (a guard allows what it must deny), eight are P2 (false blocks or a failed-closed edge; the twelfth is one of them), two are not findings. Each one is a defect in a script the repo ships, so each gets fixed at its source here, not patched in the repos that vendor it.
 
 ## Incumbent check
 
@@ -25,6 +25,7 @@ Every fix edits an existing function in `pr-guard.py` or `merge-guard.py` or the
 | 7247308043 (workflow half) | `review-gate-security-refresh.yml:71`: a mint-step failure on a push skips the re-fire step | Reproduced, P2, fails closed | `continue-on-error: true` on the mint step plus a warning; update `test_security_lane.py` lines 836 to 843. |
 | 7247534250 | `check-review-gate.py:554`: the message says "whole first line" but a bare `not-a-finding:` does not match `_CLOSING_TOKEN` | Real, P2 (message) | Say `not-a-finding: <reason>` in the failure text. Test pins the wording against the regex. |
 | 7245385854 | The `review:refresh` label is "not created" | **Not a finding.** Probed 2026-11-29: the label exists in claude-skills, and `POST /issues/<n>/labels` creates a missing label (probe label created and deleted). | Reply with the evidence. A repo-specific gap, if any, belongs to that repo's cop. |
+| ACK log #103 (nevar-platform-ops), work:review-gate-3-2-21 | `install-workflow.py` `_dest_problem`: the preflight refuses a symlink or a directory at a destination, but not an existing non-directory ancestor (a file named `scripts`, `.github` or `.github/workflows`), so the `mkdir` after the first write crashes and leaves a partial install | Real, P2 | Extend `_dest_problem` (the incumbent every destination already passes through) to refuse any existing non-directory ancestor of every written path before the first write. Test: each ancestor as a regular file and as a symlink to one, with and without `--force`, exits 1 with `refusing to write` and the tree is unchanged. **Shipped in the review-gate 3.9.5 PR that carries this row** (`fix/install-workflow-ancestor-preflight`); the rows above land in follow-up 3.9.5 PRs. |
 | 7243095224 | forged-detector tests have two owners: the review-gate installer and aec's hand-copied tests | Real, ownership | Owner: the aec cop with the claude-skills cop; the aec copy is replaced by the installer's own test pull, so there is one source. Filed as a separate aec plan step, outside this batch's code. |
 
 ## Design

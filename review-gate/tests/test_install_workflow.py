@@ -689,6 +689,30 @@ class SymlinkedDestinations(unittest.TestCase):
                     self.assertIn("refusing to write", proc.stderr)
                     self.assertEqual(list(Path(side).iterdir()), [])
 
+    def test_a_non_directory_ancestor_is_refused_before_anything_is_written(self):
+        # a regular file (or a link to one) where a directory must go: the workflow used to land, then mkdir for
+        # scripts/ failed with a traceback, leaving a partial install. `scripts` is the case with an earlier write.
+        for ancestor, extra in ((Path("scripts"), ()), (Path(".github"), ()), (Path(".github") / "workflows", ()),
+                                (Path(".github") / "workflows", ("--doctor-job",))):
+            for kind in ("file", "link-to-file"):
+                for flags in ((), ("--force",)):
+                    with self.subTest(ancestor=str(ancestor), kind=kind, flags=flags), \
+                            tempfile.TemporaryDirectory() as side, tempfile.TemporaryDirectory() as repo:
+                        blocker = Path(repo) / ancestor
+                        blocker.parent.mkdir(parents=True, exist_ok=True)
+                        if kind == "file":
+                            blocker.write_bytes(b"not a directory\n")
+                        else:
+                            (Path(side) / "target").write_bytes(b"not a directory\n")
+                            blocker.symlink_to(Path(side) / "target")
+                        before = sorted(p.relative_to(repo).as_posix() for p in Path(repo).rglob("*"))
+                        proc = self.install(repo, *flags, *extra)
+                        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                        self.assertIn("refusing to write", proc.stderr)
+                        self.assertNotIn("Traceback", proc.stderr)
+                        self.assertEqual(sorted(p.relative_to(repo).as_posix() for p in Path(repo).rglob("*")), before)
+                        self.assertEqual(os.listdir(side), ["target"] if kind == "link-to-file" else [])
+
     def template_for(self, rel):
         return (SKILL / "templates" / rel.name) if rel.suffix == ".yml" else (SKILL / "scripts" / rel.name)
 

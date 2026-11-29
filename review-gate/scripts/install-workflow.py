@@ -255,6 +255,10 @@ def _dest_problem(skill_root: Path, root: Path, dest: Path) -> str | None:
     link = _first_symlink(root, dest)
     if link:
         return f"{link} is a symlink, so what it reaches is not this repo's"
+    for ancestor in dest.relative_to(root).parents:  # a file where a directory must go fails the mkdir after earlier writes
+        blocker = root / ancestor
+        if ancestor.parts and os.path.lexists(blocker) and not blocker.is_dir():  # links were refused above
+            return f"{blocker} exists and is not a directory, so {dest} cannot be created under it"
     real, src = dest.resolve(), skill_root.resolve()
     if root.resolve() not in real.parents:
         return f"{real} is outside {root.resolve()}"
