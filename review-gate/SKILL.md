@@ -158,7 +158,7 @@ gh api -X PUT "repos/<owner>/<repo>/rulesets/<id>" --input - <<'EOF'
 EOF
 ```
 
-Email_demo and Prevost already have `required_review_thread_resolution: true` (2026-10-17/18). Add **`Review Gate`** (the job display name / Checks API context — not the workflow file name alone) as a **required check** on those rulesets beside CI.
+Then add **`Review Gate`** (the job display name / Checks API context — not the workflow file name alone) as a **required check** on those rulesets beside CI.
 
 Doctor:
 
@@ -260,7 +260,7 @@ The `pull_request_target` job's check run is on the PR **head**, in its run's ow
 
 Unresolved threads are **not** checked here — that is GitHub's `required_review_thread_resolution` on the ruleset (free, instant on resolve).
 
-Judgment/Jev triage is **out of scope** for v1 (still piloted in NevarMail per the 2026-10-16 enforcement plan).
+Judging whether a finding is valid is **out of scope** for v1: the gate checks that findings are answered, not whether they are right.
 
 ## Promotion guard order (main-via-staging)
 
@@ -285,9 +285,8 @@ PreToolUse blocks `gh pr merge` (including `--auto`) when `check-review-gate.py`
 
 ## Related
 
-- Loop behavior: skill `adversarial-review` / `~/.claude/references/pr-review-loop.md`
+- Loop behavior: skill `adversarial-review`
 - Base-sync discipline: skill `pr-merge-flow`
-- Plan of record: `email_demo/plans/2026-10-16-dev-environment-enforcement-plan.md` §6
 
 <!-- feedback-loop:begin -->
 ## Feedback
