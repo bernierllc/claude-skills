@@ -4,7 +4,7 @@ Status: planned, no code. Owner: the claude-skills cop (`Traffic Cop · agents-e
 
 ## Why
 
-Eleven findings were routed to this repo on the ACK log (Program Cop direction on work:cs-routing-status, 2026-11-29), and a twelfth (the installer ancestor preflight, Program Cop ruling on ACK log #103, work:review-gate-3-2-21) joined the batch. A read-only verifier reproduced each against `origin/main` (2a0c478) in a throwaway copy. Two are P1 (a guard allows what it must deny), seven are P2 (false blocks or a failed-closed edge), two are not findings. Each one is a defect in a script the repo ships, so each gets fixed at its source here, not patched in the repos that vendor it.
+Eleven findings were routed to this repo on the ACK log (Program Cop direction on work:cs-routing-status, 2026-11-29), and a twelfth (the installer ancestor preflight, Program Cop ruling on ACK log #103, work:review-gate-3-2-21) joined the batch. A read-only verifier reproduced each against `origin/main` (2a0c478) in a throwaway copy. Two are P1 (a guard allows what it must deny), eight are P2 (false blocks or a failed-closed edge; the twelfth is one of them), two are not findings. Each one is a defect in a script the repo ships, so each gets fixed at its source here, not patched in the repos that vendor it.
 
 ## Incumbent check
 
