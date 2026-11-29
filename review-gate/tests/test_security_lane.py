@@ -845,8 +845,8 @@ class RefreshWorkflow(unittest.TestCase):
         job = yaml.safe_load(REFRESH.read_text())["jobs"]["refresh"]
         mint = next(st for st in job["steps"] if st.get("id") == "app")
         self.assertRegex(mint["uses"], r"^actions/create-github-app-token@[0-9a-f]{40}$")  # a full sha, never a tag
-        self.assertEqual(mint["with"], {"app-id": "${{ secrets.BERNIERLLC_GATE_REFRESH_APP_ID }}",
-                                        "private-key": "${{ secrets.BERNIERLLC_GATE_REFRESH_APP_PRIVATE_KEY }}",
+        self.assertEqual(mint["with"], {"app-id": "${{ secrets.GATE_REFRESH_APP_ID }}",
+                                        "private-key": "${{ secrets.GATE_REFRESH_APP_PRIVATE_KEY }}",
                                         "permission-pull-requests": "write"})  # no owner/repositories: this repo only
         self.assertEqual(mint["if"], "github.event_name == 'push' && env.HAS_GATE_REFRESH_APP == 'true'")
         self.assertEqual(job["permissions"]["pull-requests"], "read")  # the job's own token stays read-only
