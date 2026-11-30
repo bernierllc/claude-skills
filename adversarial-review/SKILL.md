@@ -34,7 +34,7 @@ Two places in this skill can look like more than one reviewer; neither is:
 1. **Codex first** (attest as `codex` when the GitHub Codex bot did not review this head)
    - **GitHub:** Codex reviews the PR's first head on open. **Never post a comment that mentions the Codex bot** (the at-sign followed by `codex`, e.g. asking it to review): each one starts a review on Matt's Codex quota (Program Cop, 2026-11-19). Every later head gets a fallback review (below) and the `Fallback review:` attestation line in `## Review` (see PR body). Only Matt's explicit ask overrides; then the command carries a `# codex-review-ok: <reason>` shell comment (colon optional), which `pr-merge-flow`'s guard requires.
    - **T3 parallel local:** `delegate_task` with `modelSelection` `{ "instanceId": "codex", "model": "gpt-6.1-sol" }` against the PR diff.
-   - Unavailable: quota exhausted, not started within ~15 min of first request, or absent from the repo.
+   - Unavailable: quota exhausted, not started within ~15 min of first request, or absent from the repo. A primary declared unavailable because it has not started is cancelled or conclusively terminated (in a delegate setup, `task_cancel`) before the next reviewer in the chain starts, so a late start can never make two primaries on one head or post findings after the batch closed.
    - **After Codex completes:** if required check `Review Gate` is still red (parallel open/synchronize often failed before the review landed), re-fire the trusted `pull_request_target` workflow with a no-op label toggle (e.g. add then remove `review:refresh`) or a trivial PR body edit — do not wait on review-event Actions (those are intentionally disabled for security).
 2. **Antigravity (`agy`) headless** (attest as `agy`) — outside Claude tokens. Inline the diff in the prompt; `--sandbox --dangerously-skip-permissions --model gemini-3.8-flash-high`. See `pr-review-loop.md` for the verified command shape.
 3. **Cursor** (attest as `cursor`) — outside Claude tokens: in T3, `delegate_task` on a Cursor provider against the PR diff.
@@ -60,11 +60,11 @@ A specialist is required when the diff touches its surface, and it runs in the s
 
 When the diff touches a trust-sensitive surface (auth, RLS or migrations, routes, MCP tools, CI workflows, shared guards, manifests, skills, dependencies; the full list is in `nevar-security-review`), the required concurrent specialist is `nevar-security-review`, if installed. Its findings join the batch with their stable ids and use the severity rule below.
 
-This pass is advisory evidence for the author and the cop. The enforced half is the Security Scan lane (P13: `review-gate`'s security lane); this skill never reports "security clean" from the specialist alone. When `nevar-security-review` is not installed, name the security pass as "not covered" in the PR's `## Review` block; do not skip it silently.
+This pass is advisory evidence for the author and the cop. The enforced half is the Security Scan lane (P13: `review-gate`'s security lane, rule 6 in `review-gate/SKILL.md`): it is opt-in and supplies enforcement only when activated, that is, when the default branch carries `.github/workflows/review-gate-security-scan.yml`; the activation rules live there, not here. This skill never reports "security clean" from the specialist alone. Scanning that is missing, unavailable or errored is reported as unavailable or not covered, never as clean. When `nevar-security-review` is not installed, name the security pass as "not covered" in the PR's `## Review` block; do not skip it silently.
 
 ## Batched findings
 
-The primary and the specialists finish first. The author merges their findings into one list, and that list is posted once as inline threads on the same head. No reviewer posts a thread mid-round on a head another reviewer in the round has not yet seen. One push per round answers the whole batch.
+The primary and the specialists finish first. The author merges their findings into one list, and that list is posted once as inline threads on the same head. No reviewer posts a thread mid-round on a head another reviewer in the round has not yet seen. The one exception is the GitHub bot's automatic first-head threads, which appear straight after PR creation and cannot be held: the author folds those existing threads into the batch and deduplicates them against it, and does not repost them. One push per round answers the whole batch.
 
 ## Severity and convergence
 
