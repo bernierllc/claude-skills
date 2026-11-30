@@ -10,7 +10,7 @@ executed, imported or used as scanner configuration; author-side scanner configs
 files are renamed in the staging copy, so they are scanned as data but never loaded.
 
 It prints exactly one annotation the lane reads:
-    ::notice title=security-scan::outcome=<passed|not-applicable|findings|scanner-error> config-tree=<sha>
+    ::notice title=security-scan::outcome=<passed|not-applicable|findings|scanner-error|hosted-scan-refused> config-tree=<sha>
         pr=<n> head=<sha> base-ref=<ref> workflow=<blob sha> policy=<sha256> exceptions-until=<YYYY-MM-DD|none>
 (one line). The fields after config-tree let the lane tell a stale scan from a current one: the PR and head
 it scanned, the PR's base branch, the blob of the scan workflow it ran, review-gate's policy revision
@@ -57,7 +57,12 @@ LOCKFILES = {
 }
 # Only the languages semgrep.yml has rules for: semgrep skips any other target, which reads as target-skipped.
 CODE_EXT = {".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"}
-OUTCOMES = ("passed", "not-applicable", "findings", "scanner-error")
+# hosted-scan-refused is reserved: a hosted scanner that could not run for a vendor-side reason (quota, auth,
+# outage). No scanner here emits it; the lane knows it so a future one cannot read as clean or as a crash.
+OUTCOMES = ("passed", "not-applicable", "findings", "scanner-error", "hosted-scan-refused")
+PASSING = ("passed", "not-applicable")
+# Failing states, highest precedence first. Any per-scanner status outside OUTCOMES is a scanner-error.
+FAILING_PRECEDENCE = ("scanner-error", "hosted-scan-refused", "findings")
 
 
 class ScanError(Exception):
@@ -336,12 +341,13 @@ def exceptions_until(excepted, active):
 
 
 def outcome(results):
-    """Overall outcome from per-scanner results {scanner: status}."""
+    """Overall outcome from per-scanner results {scanner: status}; fails closed on an unknown status."""
     statuses = set(results.values())
-    if "scanner-error" in statuses:
+    if statuses - set(OUTCOMES):
         return "scanner-error"
-    if "findings" in statuses:
-        return "findings"
+    for failing in FAILING_PRECEDENCE:
+        if failing in statuses:
+            return failing
     return "passed" if "passed" in statuses else "not-applicable"
 
 
@@ -473,7 +479,7 @@ def main():
             s.write("\n".join(report) + "\n")
     print(f"::{token}::", flush=True)
     print(notice(result, tree, pr, head_sha, base_ref, workflow, policy, until), flush=True)
-    return 0 if result in ("passed", "not-applicable") else 1
+    return 0 if result in PASSING else 1
 
 
 if __name__ == "__main__":

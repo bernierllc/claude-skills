@@ -373,6 +373,115 @@ class BodyClaims(unittest.TestCase):
         self.assertEqual(rc, 0, out)
 
 
+SCAN_PY = Path(__file__).resolve().parents[2] / "nevar-security-review" / "templates" / "security-scan" / "scan.py"
+_scan_spec = importlib.util.spec_from_file_location("producer_scan", SCAN_PY)
+producer = importlib.util.module_from_spec(_scan_spec); _scan_spec.loader.exec_module(producer)
+
+
+class ScannerStates(unittest.TestCase):
+    """P13: each failing state names its own owner; unavailable scanning is never clean (aec local-security-gate plan)."""
+
+    def failing(self, outcome, conclusion="failure"):
+        rc, out = lane(fixture(checks=[scan(conclusion=conclusion)], notes={8700: [note(outcome)]}))
+        self.assertEqual(rc, 1, out)
+        self.assertNotIn("security lane ok", out)
+        return out
+
+    def test_findings_names_findings_and_its_owner_only(self):
+        out = self.failing("findings")
+        self.assertIn("reported findings (findings: the PR author", out)
+        self.assertNotIn("scanner-error", out)
+        self.assertNotIn("hosted-scan-refused", out)
+
+    def test_scanner_error_names_its_owner(self):
+        out = self.failing("scanner-error")
+        self.assertIn("reported scanner-error (scanner-error: the merge owner", out)
+
+    def test_hosted_scan_refused_names_the_spend_owner_not_the_scanner_owner(self):
+        out = self.failing("hosted-scan-refused")
+        self.assertIn("reported hosted-scan-refused (hosted-scan-refused: the spend owner", out)
+        self.assertNotIn("merge owner", out)
+        self.assertNotIn("treated as a scanner error", out)
+
+    def test_mixed_states_name_every_failing_state_with_its_owner(self):
+        # the notice holds one aggregate by precedence, so the highest-ranked state must name every state it can hide
+        out = self.failing("scanner-error")
+        for state, owner in (("scanner-error", "merge owner"), ("hosted-scan-refused", "spend owner"), ("findings", "PR author")):
+            self.assertIn(f"{state}: the {owner}", out)
+        out = self.failing("hosted-scan-refused")
+        self.assertIn("findings: the PR author", out)
+        self.assertNotIn("merge owner", out)
+
+    def test_the_hosted_state_never_satisfies_passing(self):
+        self.assertEqual(lane_module.PASSING, {"passed", "not-applicable"})
+        self.assertNotIn("hosted-scan-refused", lane_module.PASSING)
+        out = self.failing("hosted-scan-refused", conclusion="success")  # a green job cannot launder a refusal
+        self.assertIn("treated as a scanner error", out)
+        self.assertIn("outcome hosted-scan-refused", out)
+
+    def test_an_unknown_outcome_token_fails_closed(self):
+        for token in ("quota-exceeded", "Findings", "hosted_scan_refused", "vendor-quota", ""):
+            with self.subTest(token=token):
+                out = self.failing(token)
+                self.assertIn("malformed", out)
+
+    def test_missing_stale_and_unreadable_notices_never_pass(self):
+        cases = {
+            "missing": lane(fixture(checks=[scan(annotations=0)], notes={8700: []})),
+            "stale head": lane(fixture(notes={8700: [note(head="e" * 40)]})),
+            "unreadable": lane(fixture(checks=[scan(annotations=3)])),
+        }
+        for name, (rc, out) in cases.items():
+            with self.subTest(name):
+                self.assertNotEqual(rc, 0, out)
+                self.assertNotIn("security lane ok", out)
+
+    def test_the_lane_and_the_producer_agree_on_the_failing_states(self):
+        self.assertEqual(tuple(name for name, _ in lane_module.FAILING), producer.FAILING_PRECEDENCE)
+        self.assertEqual(set(producer.OUTCOMES), lane_module.PASSING | set(producer.FAILING_PRECEDENCE))
+        self.assertEqual(set(producer.PASSING), lane_module.PASSING)
+        for outcome in producer.OUTCOMES:
+            self.assertRegex(note(outcome)["message"], lane_module.NOTICE)
+
+    def test_no_shipped_template_invokes_a_hosted_scanner(self):
+        # activation of a hosted scanner is not this plan's: fragments keep the guard from tripping itself
+        vendor = "sn" + "yk"
+        root = Path(__file__).resolve().parents[2]
+        shipped = [p for d in ("review-gate", "nevar-security-review", "adversarial-review") for p in (root / d).rglob("*")
+                   if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"]
+        self.assertTrue(shipped)
+        for p in shipped:
+            self.assertNotIn(vendor, p.read_text(errors="ignore").lower(), str(p.relative_to(root)))
+        self.assertNotIn(vendor, "".join(p.name for p in shipped).lower())
+
+
+class ActivationGuidance(unittest.TestCase):
+    """P13-4: the upgrade note and "Turning the lane on" name enforcement, rollback and the three owners."""
+
+    @classmethod
+    def setUpClass(cls):
+        text = (Path(__file__).resolve().parents[1] / "SKILL.md").read_text()
+        cls.upgrade = text.split("Upgrading to 3.10.0", 1)[1].split("\n\n", 1)[0]
+        cls.turning = text.split("Turning the lane on (3.10.0)", 1)[1].split("\n\n", 1)[0]
+
+    def test_activation_is_enforcement_with_no_advisory_mode(self):
+        for needle in ("enforcement", "no advisory mode"):
+            self.assertIn(needle, self.turning)
+
+    def test_rollback_is_deleting_the_marker(self):
+        self.assertIn("deleting that one file", self.turning)
+        self.assertIn(".github/workflows/review-gate-security-scan.yml", self.turning)
+
+    def test_the_three_owners_are_named(self):
+        for owner in ("PR author", "merge owner", "spend owner"):
+            self.assertIn(owner, self.turning)
+
+    def test_upgrade_note_names_the_pairing_and_the_recopy(self):
+        self.assertIn("1.4.0", self.upgrade)
+        self.assertIn(".github/security-scan/", self.upgrade)
+        self.assertIn("hosted-scan-refused", self.upgrade)
+
+
 class GateWiring(unittest.TestCase):
     """The real review-gate.yml block: the lane loads from the default branch and its failure fails the gate."""
     gate = test_forged_gate.ForgedGateWorkflow.gate

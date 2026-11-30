@@ -81,7 +81,8 @@ class LaneContract(unittest.TestCase):
 
     def test_workflow_file_is_the_lane_marker(self):
         self.assertEqual(scan.WORKFLOW_REL, self.lane.TRUSTED[0])
-        self.assertEqual(set(scan.OUTCOMES), {"passed", "not-applicable", "findings", "scanner-error"})
+        self.assertEqual(set(scan.OUTCOMES), {"passed", "not-applicable", "findings", "scanner-error", "hosted-scan-refused"})
+        self.assertEqual(set(scan.PASSING), self.lane.PASSING)
         self.assertEqual(self.lane.PASSING, {"passed", "not-applicable"})
 
     def test_job_name_is_the_lane_name(self):
@@ -404,6 +405,21 @@ class Outcome(unittest.TestCase):
         self.assertEqual(o({"gitleaks": "findings", "osv-scanner": "passed"}), "findings")
         self.assertEqual(o({"gitleaks": "findings", "zizmor": "scanner-error"}), "scanner-error")
 
+    def test_hosted_scan_refused_precedence(self):
+        o, R = scan.outcome, "hosted-scan-refused"
+        self.assertEqual(o({"a": R}), R)
+        for other, want in (("passed", R), ("not-applicable", R), ("findings", R), ("scanner-error", "scanner-error")):
+            with self.subTest(other=other):
+                self.assertEqual(o({"a": R, "b": other}), want)
+                self.assertEqual(o({"b": other, "a": R}), want)
+        self.assertEqual(o({"a": R, "b": "findings", "c": "scanner-error", "d": "passed"}), "scanner-error")
+
+    def test_an_unknown_status_is_a_scanner_error(self):
+        o = scan.outcome
+        self.assertEqual(o({"a": "quota-exceeded"}), "scanner-error")
+        self.assertEqual(o({"a": "quota-exceeded", "b": "passed"}), "scanner-error")
+        self.assertEqual(o({"a": "quota-exceeded", "b": "findings"}), "scanner-error")
+
     def test_run_fails_closed(self):
         with self.assertRaisesRegex(scan.ScanError, "exited 3"):
             scan.run([sys.executable, "-c", "raise SystemExit(3)"])
@@ -611,6 +627,17 @@ class Main(unittest.TestCase):
         self.assertEqual(self.fenced(lines), self.expect("passed", tree))
         self.assertEqual(code, 0)
         self.assertTrue(any("osv-scanner: not-applicable" in line for line in lines))
+
+    def test_exit_code_is_zero_only_for_passing_outcomes(self):
+        for status, code in (("passed", 0), ("not-applicable", 0), ("findings", 1), ("scanner-error", 1),
+                             ("hosted-scan-refused", 1), ("quota-exceeded", 1)):
+            with self.subTest(status=status):
+                fake = lambda *a, **k: ({"gitleaks": status}, [], [], None)
+                with mock.patch.object(scan, "scan", fake):
+                    got, lines, tree = self.run_main(["README.md"], {})
+                want = status if status in scan.OUTCOMES else "scanner-error"
+                self.assertEqual(self.fenced(lines), self.expect(want, tree))
+                self.assertEqual(got, code)
 
     # Codex P1 on aec #213 and on 5b4e79f, end to end: a symlinked source file ships, a deleted lockfile does not
     def test_a_symlinked_source_file_is_not_covered_even_beside_a_passing_scan(self):
