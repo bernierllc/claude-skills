@@ -136,6 +136,8 @@ def protected_from_env(raw):
     """PROTECTED plus the repo's opt-in names from EXTRA_PROTECTED_CHECKS (raw JSON text, or None)."""
     if not raw:
         return PROTECTED
+    # Non-UTF-8 env bytes arrive as surrogate escapes; a pin built from them can never match a real check name.
+    raw.encode("utf-8")
     extra = json.loads(raw, object_pairs_hook=_no_duplicate_keys)
     if not isinstance(extra, dict) or not extra:
         raise ValueError(f"{EXTRA_ENV} must be a non-empty JSON object")

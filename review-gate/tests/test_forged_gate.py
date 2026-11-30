@@ -768,7 +768,10 @@ class DetectorProtectedNames(unittest.TestCase):
                            # a repeated key would keep only the last pin: the forged workflow could replace the real one
                            ("duplicate key", '{"Notion Sync": [["a.yml", "pull_request_target"]], '
                                              '"Notion Sync": [["forge.yml", "pull_request"]]}'),
-                           ("deeply nested", "[" * 5000 + "0" + "]" * 5000)):
+                           ("deeply nested", "[" * 5000 + "0" + "]" * 5000),
+                           # raw 0xff in the env var reaches Python as a lone surrogate, never a real check name
+                           ("non-utf-8 bytes", '{"Notion Sync\udcff": [[".github/workflows/notion-sync.yml", '
+                                               '"pull_request_target"]]}')):
             with self.subTest(label=label):
                 rc, err = self.detector([job("Notion Sync", 601)], {"601": self.NOTION_RUN}, raw)
                 self.assertEqual(rc, 2, err)
