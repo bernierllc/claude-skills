@@ -63,6 +63,14 @@ APPROVED = {
         "    # re-fires the scan and the gate when those change. Only a repo with nevar-security-review's scan needs it.",
         '              "nevar-security-review\'s scan, rerun this installer to add Security Refresh.")',
     ],
+    # the shipped nevar-security-review skill, whose scan template the doctor compares the repo's copy with
+    'scripts/doctor-review-gate.py': [
+        '        # the scan workflow belongs to nevar-security-review: compare against its template only when it is installed',
+        '        trusted = Path(__file__).resolve().parents[2] / "nevar-security-review" / "templates" / SCAN_MARKER',
+        '            print(f"UNVERIFIED workflow {scan_wf.relative_to(root)}: nevar-security-review is not installed beside this "',
+        '                  "skill, so it cannot be compared with its template (aec install skill nevar-security-review)")',
+        '            print(f"WARN {scan_wf.relative_to(root)} differs from nevar-security-review\'s template; re-copy it and merge "',
+    ],
     # where this skill is published
     'templates/review-gate-doctor.yml': [
         '# bernierllc/claude-skills skill `review-gate`.',
