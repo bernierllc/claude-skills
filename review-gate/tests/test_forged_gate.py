@@ -754,13 +754,13 @@ class DetectorProtectedNames(unittest.TestCase):
         self.assertEqual(rc, 1, err)
         self.assertIn("forged check 'Review Gate'", err)
 
-    def test_an_empty_opt_in_value_means_no_extra_names(self):
-        rc, err = self.detector([job("Notion Sync", 602)], {"602": ".github/workflows/forge.yml\tpull_request"}, "")
+    def test_an_unset_opt_in_means_no_extra_names(self):
+        rc, err = self.detector([job("Notion Sync", 602)], {"602": ".github/workflows/forge.yml\tpull_request"}, None)
         self.assertEqual(rc, 0, err)
 
     def test_a_bad_opt_in_exits_2_fail_closed(self):
         redefine = json.dumps({"Review Gate": [[".github/workflows/x.yml", "pull_request_target"]]})
-        for label, raw in (("not json", "{nope"), ("empty object", "{}"), ("list", "[]"),
+        for label, raw in (("set but empty", ""), ("not json", "{nope"), ("empty object", "{}"), ("list", "[]"),
                            ("redefines a shared name", redefine),
                            ("empty pair list", json.dumps({"Notion Sync": []})),
                            ("pair too long", json.dumps({"Notion Sync": [["a", "b", "c"]]})),
@@ -771,7 +771,10 @@ class DetectorProtectedNames(unittest.TestCase):
                            ("deeply nested", "[" * 5000 + "0" + "]" * 5000),
                            # raw 0xff in the env var reaches Python as a lone surrogate, never a real check name
                            ("non-utf-8 bytes", '{"Notion Sync\udcff": [[".github/workflows/notion-sync.yml", '
-                                               '"pull_request_target"]]}')):
+                                               '"pull_request_target"]]}'),
+                           # a JSON escape decodes to the same lone surrogate in a name or a pair string
+                           ("surrogate escape in a name", '{"Notion Sync\\udcff": [["a.yml", "pull_request_target"]]}'),
+                           ("surrogate escape in a pair", '{"Notion Sync": [["a\\udcff.yml", "pull_request_target"]]}')):
             with self.subTest(label=label):
                 rc, err = self.detector([job("Notion Sync", 601)], {"601": self.NOTION_RUN}, raw)
                 self.assertEqual(rc, 2, err)

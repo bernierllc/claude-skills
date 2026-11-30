@@ -133,22 +133,30 @@ def _no_duplicate_keys(pairs):
 
 
 def protected_from_env(raw):
-    """PROTECTED plus the repo's opt-in names from EXTRA_PROTECTED_CHECKS (raw JSON text, or None)."""
-    if not raw:
+    """PROTECTED plus the repo's opt-in names from EXTRA_PROTECTED_CHECKS (raw JSON text; None means not set).
+
+    Set but empty is a misconfigured opt-in (an unset workflow variable renders empty), so it fails closed.
+    """
+    if raw is None:
         return PROTECTED
-    # Non-UTF-8 env bytes arrive as surrogate escapes; a pin built from them can never match a real check name.
+    # Non-UTF-8 env bytes arrive as surrogate escapes, and a JSON \\udcff escape decodes to one; a pin built
+    # from either can never match a real check name, so the raw text and every decoded string must be UTF-8.
     raw.encode("utf-8")
     extra = json.loads(raw, object_pairs_hook=_no_duplicate_keys)
     if not isinstance(extra, dict) or not extra:
         raise ValueError(f"{EXTRA_ENV} must be a non-empty JSON object")
     merged = dict(PROTECTED)
     for name, pairs in extra.items():
+        name.encode("utf-8")
         if name in PROTECTED:
             raise ValueError(f"{EXTRA_ENV} cannot redefine {name!r}")
         if not isinstance(pairs, list) or not pairs or not all(
             isinstance(pair, list) and len(pair) == 2 and all(isinstance(x, str) and x for x in pair) for pair in pairs
         ):
             raise ValueError(f"{EXTRA_ENV}[{name!r}] must be a non-empty list of [workflow path, event] pairs")
+        for pair in pairs:
+            for part in pair:
+                part.encode("utf-8")
         merged[name] = {tuple(pair) for pair in pairs}
     return merged
 
