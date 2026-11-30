@@ -188,14 +188,19 @@ SCAN_MARKER_REL = f".github/workflows/{SCAN_MARKER}"
 REFRESH_SECRETS = ("GATE_REFRESH_APP_ID", "GATE_REFRESH_APP_PRIVATE_KEY")
 
 
-def refresh_secret_states(full: str) -> None:
+def refresh_secret_states(full: str | None) -> None:
     """NOTE lines naming each Security Refresh App secret as configured, absent or unverified. Names only, never a
     value, never a failure. Only a complete repo-level listing is believed; a 403, a 404 (an organization-level secret
-    is not listed here either), an unreadable body or a listing cut at one page is unverified."""
-    status, body, reason = gh_api(f"repos/{full}/actions/secrets?per_page=100")
+    is not listed here either), an unreadable body, a malformed entry or a listing cut at one page is unverified. With
+    no resolvable repository (full is None: gh missing, unauthenticated or no repo) both are unverified."""
+    if full is None:
+        status, body, reason = None, None, "the repository could not be resolved through gh"
+    else:
+        status, body, reason = gh_api(f"repos/{full}/actions/secrets?per_page=100")
     listed = body.get("secrets") if isinstance(body, dict) else None
     total = body.get("total_count") if isinstance(body, dict) else None
-    names = {i.get("name") for i in listed if isinstance(i, dict)} if isinstance(listed, list) else None
+    names = ({i["name"] for i in listed} if all(isinstance(i, dict) and isinstance(i.get("name"), str) for i in listed)
+             else None) if isinstance(listed, list) else None
     complete = status == 200 and names is not None and isinstance(total, int) and total == len(listed)
     for secret in REFRESH_SECRETS:
         state = ("configured" if secret in names else "absent") if complete else "unverified"
@@ -416,11 +421,15 @@ def remote_checks(*, expect_gate: bool = False, lane_on: bool = False) -> int:
     only the producer check can fail, and only with --expect-default-branch-gate; everything else warns."""
     if shutil.which("gh") is None:  # the local checks above still ran; the rest needs the GitHub CLI
         print("WARN gh (GitHub CLI) not found; skip label and ruleset checks")
+        if lane_on:
+            refresh_secret_states(None)
         return 0
     # gh doesn't expand {owner}/{repo} in all versions; resolve explicitly.
     repo = gh("repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner")
     if repo.returncode != 0:
         print("WARN could not resolve repo via gh; skip ruleset check")
+        if lane_on:
+            refresh_secret_states(None)
         return 0
     full = repo.stdout.strip()
     if lane_on:

@@ -34,6 +34,8 @@ def emit(text, site):
     sys.stdout.write("\\n")
 if a[:2] == ["repo", "view"]:
     if "nameWithOwner" in a:
+        if fx["repo"] is None:
+            print("gh: not authenticated", file=sys.stderr); sys.exit(1)
         emit(fx["repo"], "nameWithOwner"); sys.exit(0)
     if fx.get("default") is None:
         print("gh: could not read repo", file=sys.stderr); sys.exit(1)
@@ -183,6 +185,25 @@ class SecurityLaneState(unittest.TestCase):
                 proc = self.doctor(self.ON, extra)
                 self.assertEqual(self.secret_lines(proc), {"GATE_REFRESH_APP_ID": "unverified", "GATE_REFRESH_APP_PRIVATE_KEY": "unverified"}, proc.stdout)
                 self.assertEqual(proc.returncode, 0, proc.stdout)
+
+    def test_a_malformed_entry_in_a_full_length_list_is_unverified(self):
+        for name, secrets in (("empty object", [{}]), ("non-string name", [{"name": 7}]), ("not an object", ["x"])):
+            with self.subTest(name):
+                body = {"total_count": 1, "secrets": secrets}
+                proc = self.doctor(self.ON, {SECRETS: {"status": 200, "body": body}})
+                self.assertEqual(self.secret_lines(proc), {"GATE_REFRESH_APP_ID": "unverified", "GATE_REFRESH_APP_PRIVATE_KEY": "unverified"}, proc.stdout)
+
+    def test_an_unresolvable_repository_still_reports_both_secrets_as_unverified(self):
+        fx = {**fixture([ruleset(1)], workflows=GATE), "repo": None}
+        proc, calls = run_doctor(fx, files=self.ON)
+        self.assertEqual(self.secret_lines(proc), {"GATE_REFRESH_APP_ID": "unverified", "GATE_REFRESH_APP_PRIVATE_KEY": "unverified"}, proc.stdout)
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertEqual([c for c in calls if "actions/secrets" in c], [])
+
+    def test_an_unresolvable_repository_prints_no_secret_lines_while_the_lane_is_off(self):
+        fx = {**fixture([ruleset(1)], workflows=GATE), "repo": None}
+        proc, _ = run_doctor(fx, files={YML: GATE_YML})
+        self.assertNotIn("security refresh secret", proc.stdout)
 
     def test_no_secret_value_is_ever_requested_or_printed(self):
         _, calls = run_doctor(fixture([ruleset(1)], workflows=GATE, extra={SECRETS: {"status": 200, "body": {"total_count": 0, "secrets": []}}}),
