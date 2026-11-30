@@ -44,9 +44,11 @@ import sys
 PROTECTED = {
     "PRs into main must come from staging": {(".github/workflows/main-via-staging.yml", "pull_request_target")},
     "Review Gate": {(".github/workflows/review-gate.yml", "pull_request_target")},
-    # claude-skills #152: nevar.io's trusted Notion Sync job. Names match exactly, so `Notion Sync (daily)` is not covered.
-    "Notion Sync": {(".github/workflows/notion-sync.yml", "pull_request_target")},
 }
+# A repo's own trusted check names are opt-in, never part of the shared map above: set EXTRA_PROTECTED_CHECKS to a JSON
+# object {check name: [[workflow path, event], ...]} in the step that runs this script. Names match exactly. An entry
+# can only add a name; one that redefines a name above, or does not parse, fails closed (exit 2).
+EXTRA_ENV = "EXTRA_PROTECTED_CHECKS"
 _JOB_URL = re.compile(r"/actions/runs/(\d+)/job/")
 
 
@@ -122,13 +124,33 @@ def _load_check_runs(text):
     return runs
 
 
+def protected_from_env(raw):
+    """PROTECTED plus the repo's opt-in names from EXTRA_PROTECTED_CHECKS (raw JSON text, or None)."""
+    if not raw:
+        return PROTECTED
+    extra = json.loads(raw)
+    if not isinstance(extra, dict) or not extra:
+        raise ValueError(f"{EXTRA_ENV} must be a non-empty JSON object")
+    merged = dict(PROTECTED)
+    for name, pairs in extra.items():
+        if name in PROTECTED:
+            raise ValueError(f"{EXTRA_ENV} cannot redefine {name!r}")
+        if not isinstance(pairs, list) or not pairs or not all(
+            isinstance(pair, list) and len(pair) == 2 and all(isinstance(x, str) and x for x in pair) for pair in pairs
+        ):
+            raise ValueError(f"{EXTRA_ENV}[{name!r}] must be a non-empty list of [workflow path, event] pairs")
+        merged[name] = {tuple(pair) for pair in pairs}
+    return merged
+
+
 def main():
     repo = os.environ.get("REPO")
     if not repo:
         print("::error::REPO is required", file=sys.stderr)
         return 2
     try:
-        bad = forged(_load_check_runs(sys.stdin.read()), _gh_run_lookup(repo))
+        protected = protected_from_env(os.environ.get(EXTRA_ENV))
+        bad = forged(_load_check_runs(sys.stdin.read()), _gh_run_lookup(repo), protected)
     except (ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
         print(f"::error::could not evaluate check runs, failing closed: {exc}", file=sys.stderr)
         return 2
