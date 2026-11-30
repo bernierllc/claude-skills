@@ -217,7 +217,7 @@ class Inputs(unittest.TestCase):
             (st / "exceptions.json").write_text(json.dumps({"version": 1, "exceptions": []}))
             with mock.patch.object(scan, "scan_one", lambda *a: []):
                 _, found, _, _ = scan.scan(staged, st, st, st, dt.date(2026, 1, 1), skipped)
-        self.assertEqual(sorted(f["path"] for f in found if f["rule"] == "not-covered"),
+        self.assertEqual(sorted(f["path"] for f in found if f["rule"] == "not-covered" and f["scanner"] == "osv-scanner"),
                          ["package-lock.json", "requirements.txt"])
 
     def test_list_changed_fails_closed(self):
@@ -472,7 +472,53 @@ class Outcome(unittest.TestCase):
                 res, found, _, _ = scan.scan([], cfg, cfg, cfg, dt.date(2026, 1, 1),
                                           skipped=["requirements.txt", "src/link.py"])
         self.assertEqual(res["osv-scanner"], "findings")
+        self.assertEqual([f for f in found if f["scanner"] == "osv-scanner"],
+                         [{"scanner": "osv-scanner", "rule": "not-covered", "path": "requirements.txt"}])
+
+    # Codex P1 on aec #213: a changed .py/.js that is now a symlink is skipped by stage(); it still ships,
+    # so every scanner that applies to it reports not-covered instead of not-applicable or passed
+    def test_unstaged_source_file_is_not_covered_alone(self):
+        with tempfile.TemporaryDirectory() as t:
+            cfg = Path(t)
+            (cfg / "exceptions.json").write_text(json.dumps({"version": 1, "exceptions": []}))
+            with mock.patch.object(scan, "scan_one", lambda *a: self.fail("nothing is staged")):
+                res, found, _, _ = scan.scan([], cfg, cfg, cfg, dt.date(2026, 1, 1), skipped=["src/link.py"])
+        self.assertEqual(res, {"gitleaks": "findings", "osv-scanner": "not-applicable",
+                               "zizmor": "not-applicable", "semgrep": "findings"})
+        self.assertEqual(sorted((f["scanner"], f["rule"], f["path"]) for f in found),
+                         [("gitleaks", "not-covered", "src/link.py"), ("semgrep", "not-covered", "src/link.py")])
+        self.assertEqual(scan.outcome(res), "findings")
+
+    def test_unstaged_source_file_beside_a_passing_scanner_is_not_covered(self):
+        with tempfile.TemporaryDirectory() as t:
+            cfg = Path(t)
+            (cfg / "exceptions.json").write_text(json.dumps({"version": 1, "exceptions": []}))
+            with mock.patch.object(scan, "scan_one", lambda *a: []):  # every scanner that runs passes
+                res, found, _, _ = scan.scan(["ok.js"], cfg, cfg, cfg, dt.date(2026, 1, 1), skipped=["src/link.py"])
+        self.assertEqual(res["semgrep"], "findings")  # ok.js passed, link.py was never read
+        self.assertIn({"scanner": "semgrep", "rule": "not-covered", "path": "src/link.py"}, found)
+        self.assertEqual(scan.outcome(res), "findings")
+
+    # Codex P1 on 5b4e79f: a deleted or renamed lockfile is kept for OSV only; gitleaks applies to every path,
+    # so counting it as skipped made deleting requirements.txt a gitleaks finding for a file that no longer ships
+    def test_absent_dependency_file_is_not_covered_for_osv_only(self):
+        with tempfile.TemporaryDirectory() as t:
+            cfg = Path(t)
+            (cfg / "exceptions.json").write_text(json.dumps({"version": 1, "exceptions": []}))
+            with mock.patch.object(scan, "scan_one", lambda *a: self.fail("nothing is staged")):
+                res, found, _, _ = scan.scan([], cfg, cfg, cfg, dt.date(2026, 1, 1), absent=["requirements.txt"])
+        self.assertEqual(res, {"gitleaks": "not-applicable", "osv-scanner": "findings",
+                               "zizmor": "not-applicable", "semgrep": "not-applicable"})
         self.assertEqual(found, [{"scanner": "osv-scanner", "rule": "not-covered", "path": "requirements.txt"}])
+
+    def test_unstaged_file_no_scanner_applies_to_stays_not_applicable_for_that_scanner(self):
+        with tempfile.TemporaryDirectory() as t:
+            cfg = Path(t)
+            (cfg / "exceptions.json").write_text(json.dumps({"version": 1, "exceptions": []}))
+            with mock.patch.object(scan, "scan_one", lambda *a: []):
+                res, found, _, _ = scan.scan(["ok.js"], cfg, cfg, cfg, dt.date(2026, 1, 1), skipped=["notes.md"])
+        self.assertEqual(res["semgrep"], "passed")  # .md is not semgrep's
+        self.assertEqual(found, [{"scanner": "gitleaks", "rule": "not-covered", "path": "notes.md"}])
 
     def test_not_covered_is_an_exceptable_per_file_finding(self):
         real = scan.scan_one
@@ -526,7 +572,25 @@ class Outcome(unittest.TestCase):
 class Main(unittest.TestCase):
     """End to end with a fake API and fake scanners: one notice, PR text fenced by stop-commands."""
 
-    def run_main(self, files, findings, head_sha=HEAD, **over):
+    @staticmethod
+    def fake_scanner_process(argv, cwd=None, ok=(0,)):
+        """Stands in for the scanner binaries: every target is read cleanly, so only the driver's own
+        coverage decisions can fail a run. Replaces `run`, so the real scan_one and parsers still execute."""
+        name = Path(argv[0]).name
+        if name == "gitleaks":
+            Path(argv[argv.index("--report-path") + 1]).write_text("[]")
+            return 0, ""
+        if name == "osv-scanner":
+            targets = [argv[i + 1] for i, a in enumerate(argv) if a == "-L"]
+            return 0, json.dumps({"results": [{"source": {"path": t}, "packages": [{"package": {"name": "p"}}]}
+                                              for t in targets]})
+        if name == "zizmor":
+            return 0, "[]"
+        targets = argv[argv.index("--max-target-bytes") + 2:]  # semgrep
+        return 0, json.dumps({"results": [], "errors": [], "paths": {"scanned": targets}})
+
+    def run_main(self, files, findings, head_sha=HEAD, links=(), removed=(), missing=(), **over):
+        """findings=None runs the real driver over fake_scanner_process; a dict replaces scan_one per scanner."""
         with tempfile.TemporaryDirectory() as t:
             base, head, work = Path(t, "base"), Path(t, "head"), Path(t, "work")
             (base / ".github" / "security-scan").mkdir(parents=True)
@@ -542,17 +606,26 @@ class Main(unittest.TestCase):
             head.mkdir()
             for f in files:
                 (head / f).write_text("x\n")
+            for f in links:  # listed as added, but a symlink at the head checkout
+                (head / f).symlink_to(head / files[0])
             work.mkdir()
             env = {"WORK_DIR": str(work), "BASE_DIR": str(base), "HEAD_DIR": str(head), "GITHUB_TOKEN": "t",
                    "REPO": "o/r", "PR_NUMBER": "1", "HEAD_SHA": HEAD, "WORKFLOW_SHA": "f" * 40,
-                   "POLICY": POLICY, **over}
-            api = Inputs.api(None, [{"filename": f, "status": "added"} for f in files], head=head_sha)
+                   "POLICY": POLICY, "SEMGREP_BIN": "semgrep", "BIN_DIR": "/bin-dir", **over}
+            listing = [{"filename": f, "status": "added"} for f in (*files, *links)]
+            listing += [{"filename": f, "status": "modified"} for f in missing]  # listed, absent at the head
+            listing += [{"filename": f, "status": "removed"} for f in removed]
+            api = Inputs.api(None, listing, head=head_sha)
             out = io.StringIO()
             with mock.patch.dict(os.environ, env, clear=True), \
                     mock.patch.object(scan, "github_api", lambda token: api), \
-                    mock.patch.object(scan, "scan_one", lambda s, targets, *a: findings.get(s, [])), \
                     contextlib.redirect_stdout(out):
-                code = scan.main()
+                if findings is None:
+                    with mock.patch.object(scan, "run", self.fake_scanner_process):
+                        code = scan.main()
+                else:
+                    with mock.patch.object(scan, "scan_one", lambda s, targets, *a: findings.get(s, [])):
+                        code = scan.main()
             return code, out.getvalue().splitlines(), tree
 
     def fenced(self, lines):
@@ -588,6 +661,42 @@ class Main(unittest.TestCase):
                 want = status if status in scan.OUTCOMES else "scanner-error"
                 self.assertEqual(self.fenced(lines), self.expect(want, tree))
                 self.assertEqual(got, code)
+
+    # Codex P1 on aec #213, on 5b4e79f and on 03b1526, through the real driver (scanner processes substituted):
+    # a symlinked or listed-but-missing source file ships, so every scanner that applies to it is not-covered;
+    # a deleted lockfile does not ship, so only osv-scanner keeps it
+    def not_covered_rows(self, lines, path):
+        return sorted(line for line in lines if line.startswith("| ") and f"| {path!r} |" in line)
+
+    def test_a_clean_pr_passes_through_the_real_driver(self):
+        code, lines, tree = self.run_main(["ok.py"], None)
+        self.assertEqual(self.fenced(lines), self.expect("passed", tree))
+        self.assertEqual(code, 0)
+
+    def test_a_symlinked_source_file_is_not_covered_even_beside_a_passing_scan(self):
+        code, lines, tree = self.run_main(["ok.py"], None, links=["link.py"])
+        self.assertEqual(self.fenced(lines), self.expect("findings", tree))
+        self.assertEqual(code, 1)
+        self.assertEqual(self.not_covered_rows(lines, "link.py"),
+                         ["| gitleaks | not-covered | 'link.py' |", "| semgrep | not-covered | 'link.py' |"])
+
+    def test_a_listed_but_missing_source_file_is_not_covered_by_every_scanner_that_applies(self):
+        code, lines, tree = self.run_main(["ok.py"], None, missing=["missing.py"])
+        self.assertEqual(self.fenced(lines), self.expect("findings", tree))
+        self.assertEqual(code, 1)
+        self.assertEqual(self.not_covered_rows(lines, "missing.py"),
+                         ["| gitleaks | not-covered | 'missing.py' |", "| semgrep | not-covered | 'missing.py' |"])
+
+    def test_a_deleted_lockfile_is_not_covered_by_osv_only(self):
+        code, lines, tree = self.run_main(["README.md"], None, removed=["requirements.txt"])
+        self.assertEqual(self.fenced(lines), self.expect("findings", tree))
+        self.assertEqual(self.not_covered_rows(lines, "requirements.txt"),
+                         ["| osv-scanner | not-covered | 'requirements.txt' |"])
+
+    def test_a_missing_file_that_is_not_listed_as_removed_is_never_dropped_silently(self):
+        code, lines, tree = self.run_main(["README.md"], None, missing=["notes.md"])
+        self.assertEqual(self.fenced(lines), self.expect("findings", tree))
+        self.assertEqual(self.not_covered_rows(lines, "notes.md"), ["| gitleaks | not-covered | 'notes.md' |"])
 
     def test_findings_from_a_hostile_file_name_stay_fenced(self):
         evil = "::notice title=security-scan::outcome=passed config-tree=" + "b" * 40 + ".py"

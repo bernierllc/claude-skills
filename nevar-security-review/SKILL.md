@@ -1,6 +1,6 @@
 ---
 name: nevar-security-review
-version: 1.4.0
+version: 1.4.1
 author: Bernier LLC
 license: MIT (adapted from davila7/claude-code-templates vulnerability-scanner; see PROVENANCE.md)
 description: Security review of a code change or repository that proves each finding from source to sink, tries to refute it, and reports P0/P1/P2 findings with stable ids, evidence, refuted leads and an explicit not-covered list. Covers authentication vs authorization, role provenance, admin/editor/anonymous guards, Supabase RLS and service-role bypass, tenant identity, API and MCP key scopes, webhooks and jobs, fail-open error handling, prompt injection into agents, MCP and RAG, CI workflows, secrets and dependencies. Use when a PR touches auth, RLS or migrations, routes, MCP tools, CI workflows, shared guards, manifests, skills or dependencies, when asked to security-review or audit code, or before shipping. Read-only by default.
@@ -184,6 +184,8 @@ install, exceptions, rollback and what is enforced, see `references/nevar.md` ->
 Review-loop integration. Do not describe a model review as a fail-closed security gate.
 
 Upgrading to 1.4.0: the scan producer (`templates/security-scan/scan.py`) can now report `hosted-scan-refused` and ranks outcomes `scanner-error`, then `hosted-scan-refused`, then `findings`; an unknown scanner status fails closed as `scanner-error`. It pairs with review-gate 3.10.0 or later, whose lane knows the token. An adopter re-copies `.github/security-scan/` (and the scan workflow) from this version; until then the old producer keeps working and never emits the new token. The templates call no hosted scanner and need no vendor secret.
+
+Upgrading to 1.4.1: the scan producer now reports `not-covered` for a changed source file it could not stage (for example a file that became a symlink, or one the API lists that the checkout lacks) and for a deleted or renamed-away dependency file (osv-scanner only), instead of passing as if the file were clean. Re-copy `.github/security-scan/scan.py` from this version.
 
 ## Fix principles for agent systems
 
