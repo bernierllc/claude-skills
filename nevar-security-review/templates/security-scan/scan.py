@@ -380,19 +380,23 @@ def github_api(token):
     return api
 
 
-def scan(staged, cfg, stage_dir, work, today, skipped=()):
+def scan(staged, cfg, stage_dir, work, today, skipped=(), absent=()):
     """Per-scanner results, findings, summary lines and exceptions_until for the staged paths.
 
-    skipped: changed paths stage() did not copy (symlinks, non-regular, absent). Each one a scanner
-    applies to is not-covered for that scanner: the file still ships (a package manager reads a
-    dependency file, an interpreter runs a symlinked source file), so it never reads as clean.
+    skipped: changed paths that are present at the head checkout but stage() did not copy (symlinks,
+    non-regular). Each one a scanner applies to is not-covered for that scanner: the file still ships (a
+    package manager reads a dependency file, an interpreter runs a symlinked source file), so it never
+    reads as clean.
+    absent: dependency paths list_changed kept although the head checkout no longer has them (deleted or
+    renamed lockfiles). Only the dependency scanner sees them: nothing ships at that path, so no other
+    scanner has a file to leave uncovered.
     """
     active, expired = load_exceptions(cfg / "exceptions.json", today)
     results, findings, lines, used = {}, [], [], []
     for scanner in SCANNERS:
         targets = applicable(scanner, staged)
         unstaged = [{"scanner": scanner, "rule": "not-covered", "path": p}
-                    for p in applicable(scanner, skipped)]
+                    for p in applicable(scanner, [*skipped, *(absent if scanner == "osv-scanner" else ())])]
         if not targets and not unstaged:
             results[scanner] = "not-applicable"
             lines.append(f"- {scanner}: not-applicable (no matching changed files)")
@@ -450,9 +454,11 @@ def main():
         stage_dir.mkdir(parents=True, exist_ok=False)
         rels = list_changed(api, env["REPO"], pr, head_sha)
         staged, notes = stage(head, rels, stage_dir)
+        unstaged = [r for r in rels if r not in staged]
+        absent = [r for r in unstaged if not os.path.lexists(head / r)]
         results, findings, lines, until = scan(staged, cfg, stage_dir, work,
                                                dt.datetime.now(dt.timezone.utc).date(),
-                                               [r for r in rels if r not in staged])
+                                               [r for r in unstaged if r not in absent], absent)
         lines += [f"- note: {n}" for n in notes]
         result = outcome(results)
     except (ScanError, OSError, ValueError, KeyError) as e:

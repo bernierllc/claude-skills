@@ -483,6 +483,18 @@ class Outcome(unittest.TestCase):
         self.assertIn({"scanner": "semgrep", "rule": "not-covered", "path": "src/link.py"}, found)
         self.assertEqual(scan.outcome(res), "findings")
 
+    # Codex P1 on 5b4e79f: a deleted or renamed lockfile is kept for OSV only; gitleaks applies to every path,
+    # so counting it as skipped made deleting requirements.txt a gitleaks finding for a file that no longer ships
+    def test_absent_dependency_file_is_not_covered_for_osv_only(self):
+        with tempfile.TemporaryDirectory() as t:
+            cfg = Path(t)
+            (cfg / "exceptions.json").write_text(json.dumps({"version": 1, "exceptions": []}))
+            with mock.patch.object(scan, "scan_one", lambda *a: self.fail("nothing is staged")):
+                res, found, _, _ = scan.scan([], cfg, cfg, cfg, dt.date(2026, 1, 1), absent=["requirements.txt"])
+        self.assertEqual(res, {"gitleaks": "not-applicable", "osv-scanner": "findings",
+                               "zizmor": "not-applicable", "semgrep": "not-applicable"})
+        self.assertEqual(found, [{"scanner": "osv-scanner", "rule": "not-covered", "path": "requirements.txt"}])
+
     def test_unstaged_file_no_scanner_applies_to_stays_not_applicable_for_that_scanner(self):
         with tempfile.TemporaryDirectory() as t:
             cfg = Path(t)
@@ -544,7 +556,7 @@ class Outcome(unittest.TestCase):
 class Main(unittest.TestCase):
     """End to end with a fake API and fake scanners: one notice, PR text fenced by stop-commands."""
 
-    def run_main(self, files, findings, head_sha=HEAD, **over):
+    def run_main(self, files, findings, head_sha=HEAD, links=(), removed=(), **over):
         with tempfile.TemporaryDirectory() as t:
             base, head, work = Path(t, "base"), Path(t, "head"), Path(t, "work")
             (base / ".github" / "security-scan").mkdir(parents=True)
@@ -560,11 +572,15 @@ class Main(unittest.TestCase):
             head.mkdir()
             for f in files:
                 (head / f).write_text("x\n")
+            for f in links:  # listed as added, but a symlink at the head checkout
+                (head / f).symlink_to(head / files[0])
             work.mkdir()
             env = {"WORK_DIR": str(work), "BASE_DIR": str(base), "HEAD_DIR": str(head), "GITHUB_TOKEN": "t",
                    "REPO": "o/r", "PR_NUMBER": "1", "HEAD_SHA": HEAD, "WORKFLOW_SHA": "f" * 40,
                    "POLICY": POLICY, **over}
-            api = Inputs.api(None, [{"filename": f, "status": "added"} for f in files], head=head_sha)
+            listing = [{"filename": f, "status": "added"} for f in (*files, *links)]
+            listing += [{"filename": f, "status": "removed"} for f in removed]
+            api = Inputs.api(None, listing, head=head_sha)
             out = io.StringIO()
             with mock.patch.dict(os.environ, env, clear=True), \
                     mock.patch.object(scan, "github_api", lambda token: api), \
@@ -595,6 +611,19 @@ class Main(unittest.TestCase):
         self.assertEqual(self.fenced(lines), self.expect("passed", tree))
         self.assertEqual(code, 0)
         self.assertTrue(any("osv-scanner: not-applicable" in line for line in lines))
+
+    # Codex P1 on aec #213 and on 5b4e79f, end to end: a symlinked source file ships, a deleted lockfile does not
+    def test_a_symlinked_source_file_is_not_covered_even_beside_a_passing_scan(self):
+        code, lines, tree = self.run_main(["ok.py"], {}, links=["link.py"])
+        self.assertEqual(self.fenced(lines), self.expect("findings", tree))
+        self.assertEqual(code, 1)
+        self.assertTrue(any("link.py" in line and "not-covered" in line for line in lines))
+
+    def test_a_deleted_lockfile_is_not_covered_by_osv_only(self):
+        code, lines, tree = self.run_main(["README.md"], {}, removed=["requirements.txt"])
+        self.assertEqual(self.fenced(lines), self.expect("findings", tree))
+        rows = [line for line in lines if line.startswith("| ")]
+        self.assertEqual([r for r in rows if "requirements.txt" in r], ["| osv-scanner | not-covered | 'requirements.txt' |"])
 
     def test_findings_from_a_hostile_file_name_stay_fenced(self):
         evil = "::notice title=security-scan::outcome=passed config-tree=" + "b" * 40 + ".py"
