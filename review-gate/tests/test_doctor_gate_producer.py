@@ -7,6 +7,7 @@ fixture GitHub API responses (third-party, so no network), in the `gh api --incl
 import copy
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -33,6 +34,8 @@ def emit(text, site):
     sys.stdout.write("\\n")
 if a[:2] == ["repo", "view"]:
     if "nameWithOwner" in a:
+        if fx["repo"] is None:
+            print("gh: not authenticated", file=sys.stderr); sys.exit(1)
         emit(fx["repo"], "nameWithOwner"); sys.exit(0)
     if fx.get("default") is None:
         print("gh: could not read repo", file=sys.stderr); sys.exit(1)
@@ -77,11 +80,14 @@ def fixture(rulesets, workflows=None, default="main", extra=None, pages=None):
     return {"repo": REPO, "default": default, "api": api}
 
 
-def run_doctor(fx, *args):
+def run_doctor(fx, *args, files=None):
     with tempfile.TemporaryDirectory() as tmp:
         bin_dir, cwd = Path(tmp, "bin"), Path(tmp, "repo")
         bin_dir.mkdir()
         cwd.mkdir()
+        for rel, text in (files or {}).items():
+            (cwd / rel).parent.mkdir(parents=True, exist_ok=True)
+            (cwd / rel).write_text(text)
         gh = bin_dir / "gh"
         gh.write_text(FAKE_GH)
         gh.chmod(0o755)
@@ -100,9 +106,110 @@ def lines(proc, prefix):
 
 
 GATE = {".github/workflows/review-gate.yml": GATE_YML}
+SCAN_WF_REL = ".github/workflows/review-gate-security-scan.yml"
+REFRESH_WF_REL = ".github/workflows/review-gate-security-refresh.yml"
+SCAN_TEMPLATE = SKILL.parent / "nevar-security-review" / "templates" / "review-gate-security-scan.yml"
+REFRESH_YML = (SKILL / "templates" / "review-gate-security-refresh.yml").read_text()
+SECRETS = f"repos/{REPO}/actions/secrets?per_page=100"
 NO_GATE = {".github/workflows/ci.yml": "name: CI\non: pull_request\n"}
 YML = ".github/workflows/review-gate.yml"
 PROBE = f"repos/{REPO}/contents/{YML}?ref=main"
+
+class SecurityLaneState(unittest.TestCase):
+    """P13-3: what the doctor says about the security lane. Never a new failure; activation is enforcement."""
+    ON = {YML: GATE_YML, SCAN_WF_REL: SCAN_TEMPLATE.read_text(), REFRESH_WF_REL: REFRESH_YML}
+
+    def doctor(self, files, extra=None):
+        return run_doctor(fixture([ruleset(1)], workflows=GATE, extra=extra), files=files)[0]
+
+    def test_marker_present_and_everything_matches_is_ok(self):
+        proc = self.doctor(self.ON)
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn(f"OK workflow {SCAN_WF_REL}", proc.stdout)
+        self.assertIn(f"OK workflow {REFRESH_WF_REL}", proc.stdout)
+        self.assertNotIn("lane is off", proc.stdout)
+
+    def test_marker_present_and_refresh_missing_warns_as_before(self):
+        proc = self.doctor({k: v for k, v in self.ON.items() if k != REFRESH_WF_REL})
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertTrue(any("review-gate-security-refresh.yml is missing or differs" in ln for ln in lines(proc, "WARN ")), proc.stdout)
+
+    def test_a_scan_workflow_that_differs_from_the_trusted_template_warns(self):
+        proc = self.doctor({**self.ON, SCAN_WF_REL: SCAN_TEMPLATE.read_text() + "# edited\n"})
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertTrue(any(SCAN_WF_REL in ln and "differs" in ln for ln in lines(proc, "WARN ")), proc.stdout)
+
+    def test_a_missing_trusted_template_is_unverified_never_ok(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skills = Path(tmp, "skills")
+            skills.mkdir()
+            # a copy of the doctor with no sibling nevar-security-review beside it
+            shutil.copytree(SKILL, skills / "review-gate", ignore=shutil.ignore_patterns("tests", "__pycache__"))
+            repo = Path(tmp, "repo")
+            for rel, text in self.ON.items():
+                (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+                (repo / rel).write_text(text)
+            proc = subprocess.run([sys.executable, str(skills / "review-gate" / "scripts" / "doctor-review-gate.py")],
+                                  cwd=repo, capture_output=True, text=True,
+                                  env={**os.environ, "PATH": "/nonexistent-only-python"})
+        self.assertIn(f"UNVERIFIED workflow {SCAN_WF_REL}", proc.stdout)
+        self.assertNotIn(f"OK workflow {SCAN_WF_REL}", proc.stdout)
+
+    def test_marker_absent_prints_one_informational_line_and_leaves_the_exit_code(self):
+        proc = self.doctor({YML: GATE_YML})
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        off = [ln for ln in proc.stdout.splitlines() if "security lane is off" in ln]
+        self.assertEqual(len(off), 1, proc.stdout)
+        for needle in ("enforcement", "no advisory mode", "deleting", SCAN_WF_REL):
+            self.assertIn(needle, off[0])
+        self.assertFalse(lines(proc, "WARN missing .github/workflows/review-gate-security"), proc.stdout)
+        self.assertNotIn("security refresh secret", proc.stdout)  # no secret probe while the lane is off
+
+    def secret_lines(self, proc):
+        return {ln.split()[4]: ln.split()[5] for ln in proc.stdout.splitlines()
+                if ln.startswith("NOTE security refresh secret ")}
+
+    def test_secret_names_are_configured_or_absent_when_the_token_can_list_them(self):
+        body = {"total_count": 1, "secrets": [{"name": "GATE_REFRESH_APP_ID"}]}
+        proc = self.doctor(self.ON, {SECRETS: {"status": 200, "body": body}})
+        self.assertEqual(self.secret_lines(proc), {"GATE_REFRESH_APP_ID": "configured", "GATE_REFRESH_APP_PRIVATE_KEY": "absent"})
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+
+    def test_a_403_a_404_and_no_token_are_unverified_never_configured_or_absent(self):
+        for name, extra in (("403", {SECRETS: {"status": 403, "body": {"message": "Resource not accessible"}}}),
+                            ("404", {SECRETS: {"status": 404, "body": {"message": "Not Found"}}}),
+                            ("no response", {SECRETS: {"transient": True}}),
+                            ("unlisted", {SECRETS: {"status": 200, "body": {"total_count": 150, "secrets": []}}}),
+                            ("junk", {SECRETS: {"status": 200, "body": ["x"]}})):
+            with self.subTest(name):
+                proc = self.doctor(self.ON, extra)
+                self.assertEqual(self.secret_lines(proc), {"GATE_REFRESH_APP_ID": "unverified", "GATE_REFRESH_APP_PRIVATE_KEY": "unverified"}, proc.stdout)
+                self.assertEqual(proc.returncode, 0, proc.stdout)
+
+    def test_a_malformed_entry_in_a_full_length_list_is_unverified(self):
+        for name, secrets in (("empty object", [{}]), ("non-string name", [{"name": 7}]), ("not an object", ["x"])):
+            with self.subTest(name):
+                body = {"total_count": 1, "secrets": secrets}
+                proc = self.doctor(self.ON, {SECRETS: {"status": 200, "body": body}})
+                self.assertEqual(self.secret_lines(proc), {"GATE_REFRESH_APP_ID": "unverified", "GATE_REFRESH_APP_PRIVATE_KEY": "unverified"}, proc.stdout)
+
+    def test_an_unresolvable_repository_still_reports_both_secrets_as_unverified(self):
+        fx = {**fixture([ruleset(1)], workflows=GATE), "repo": None}
+        proc, calls = run_doctor(fx, files=self.ON)
+        self.assertEqual(self.secret_lines(proc), {"GATE_REFRESH_APP_ID": "unverified", "GATE_REFRESH_APP_PRIVATE_KEY": "unverified"}, proc.stdout)
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertEqual([c for c in calls if "actions/secrets" in c], [])
+
+    def test_an_unresolvable_repository_prints_no_secret_lines_while_the_lane_is_off(self):
+        fx = {**fixture([ruleset(1)], workflows=GATE), "repo": None}
+        proc, _ = run_doctor(fx, files={YML: GATE_YML})
+        self.assertNotIn("security refresh secret", proc.stdout)
+
+    def test_no_secret_value_is_ever_requested_or_printed(self):
+        _, calls = run_doctor(fixture([ruleset(1)], workflows=GATE, extra={SECRETS: {"status": 200, "body": {"total_count": 0, "secrets": []}}}),
+                              files=self.ON)
+        self.assertEqual([c for c in calls if "actions/secrets" in c], [SECRETS])
+
 
 class WithTheOption(unittest.TestCase):
     def assertFails(self, fx, *needles):

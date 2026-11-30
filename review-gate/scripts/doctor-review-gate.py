@@ -183,6 +183,32 @@ def ruleset_covered_branches(rs: Ruleset, *, default_branch: str = "main") -> li
             if not any(hit(p, b) for p in rs.exclude) and any(hit(p, b) for p in rs.include)]
 
 
+SCAN_MARKER = "review-gate-security-scan.yml"
+SCAN_MARKER_REL = f".github/workflows/{SCAN_MARKER}"
+REFRESH_SECRETS = ("GATE_REFRESH_APP_ID", "GATE_REFRESH_APP_PRIVATE_KEY")
+
+
+def refresh_secret_states(full: str | None) -> None:
+    """NOTE lines naming each Security Refresh App secret as configured, absent or unverified. Names only, never a
+    value, never a failure. Only a complete repo-level listing is believed; a 403, a 404 (an organization-level secret
+    is not listed here either), an unreadable body, a malformed entry or a listing cut at one page is unverified. With
+    no resolvable repository (full is None: gh missing, unauthenticated or no repo) both are unverified."""
+    if full is None:
+        status, body, reason = None, None, "the repository could not be resolved through gh"
+    else:
+        status, body, reason = gh_api(f"repos/{full}/actions/secrets?per_page=100")
+    listed = body.get("secrets") if isinstance(body, dict) else None
+    total = body.get("total_count") if isinstance(body, dict) else None
+    names = ({i["name"] for i in listed} if all(isinstance(i, dict) and isinstance(i.get("name"), str) for i in listed)
+             else None) if isinstance(listed, list) else None
+    complete = status == 200 and names is not None and isinstance(total, int) and total == len(listed)
+    for secret in REFRESH_SECRETS:
+        state = ("configured" if secret in names else "absent") if complete else "unverified"
+        why = "" if complete else f" ({reason if status != 200 else 'the listing is unreadable or incomplete'})"
+        print(f"NOTE security refresh secret {secret} {state}{why}"
+              + (" at repo level; an organization-level secret is not listed here" if state == "absent" else ""))
+
+
 def local_checks(root: Path) -> int:
     """Workflow and vendored-script checks; returns how many WARNs they printed."""
     problems = 0
@@ -207,8 +233,25 @@ def local_checks(root: Path) -> int:
     workflows = root / ".github" / "workflows"
     refresh = workflows / "review-gate-security-refresh.yml"
     refresh_template = template.with_name(refresh.name)
-    if (workflows / "review-gate-security-scan.yml").is_file():
-        # without it a default-branch change to the scan config or policy leaves every open PR's gate red (stale)
+    scan_wf = workflows / SCAN_MARKER
+    if not scan_wf.is_file():
+        print(f"NOTE security lane is off: {SCAN_MARKER_REL} is not in the workflows directory. Adding it to the default "
+              "branch turns the lane on for every open PR and is enforcement (there is no advisory mode); roll back by "
+              "deleting that file. See review-gate SKILL.md, 'Turning the lane on'.")
+    else:
+        # the scan workflow belongs to nevar-security-review: compare against its template only when it is installed
+        # beside this skill (a second copy here would drift)
+        trusted = Path(__file__).resolve().parents[2] / "nevar-security-review" / "templates" / SCAN_MARKER
+        if not trusted.is_file():
+            print(f"UNVERIFIED workflow {scan_wf.relative_to(root)}: nevar-security-review is not installed beside this "
+                  "skill, so it cannot be compared with its template (aec install skill nevar-security-review)")
+        elif scan_wf.read_bytes() != trusted.read_bytes():
+            problems += 1
+            print(f"WARN {scan_wf.relative_to(root)} differs from nevar-security-review's template; re-copy it and merge "
+                  "it to the default branch")
+        else:
+            print(f"OK workflow {scan_wf.relative_to(root)}")
+        # without the refresh a default-branch change to the scan config or policy leaves every open PR's gate red (stale)
         if not refresh.is_file() or refresh.read_bytes() != refresh_template.read_bytes():
             problems += 1
             print(f"WARN {refresh.relative_to(root)} is missing or differs from this skill's template; re-run "
@@ -287,7 +330,8 @@ def main(argv: list[str] | None = None) -> int:
     root = Path.cwd()
     problems = local_checks(root)
     parity = vendored_skill_parity(root)
-    remote_failures = remote_checks(expect_gate=EXPECT_GATE_FLAG in args)
+    remote_failures = remote_checks(expect_gate=EXPECT_GATE_FLAG in args,
+                                    lane_on=(root / SCAN_MARKER_REL).is_file())
     print(RERUN_HINT)
     if not parity:
         return 1  # a stale vendored skill fails with or without --strict
@@ -372,18 +416,24 @@ def list_rulesets(full: str) -> tuple[list | None, str]:
         page += 1
 
 
-def remote_checks(*, expect_gate: bool = False) -> int:
+def remote_checks(*, expect_gate: bool = False, lane_on: bool = False) -> int:
     """Label, ruleset and Review Gate producer checks through gh. Returns the number of FAIL lines printed:
     only the producer check can fail, and only with --expect-default-branch-gate; everything else warns."""
     if shutil.which("gh") is None:  # the local checks above still ran; the rest needs the GitHub CLI
         print("WARN gh (GitHub CLI) not found; skip label and ruleset checks")
+        if lane_on:
+            refresh_secret_states(None)
         return 0
     # gh doesn't expand {owner}/{repo} in all versions; resolve explicitly.
     repo = gh("repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner")
     if repo.returncode != 0:
         print("WARN could not resolve repo via gh; skip ruleset check")
+        if lane_on:
+            refresh_secret_states(None)
         return 0
     full = repo.stdout.strip()
+    if lane_on:
+        refresh_secret_states(full)
     labels = gh_json(["label", "list", "-R", full, "--search", MAIN_REVIEW_LABEL, "--json", "name"])
     if not (isinstance(labels, list) and all(isinstance(lb, dict) and isinstance(lb.get("name"), str)
                                              for lb in labels)):
