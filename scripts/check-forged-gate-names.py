@@ -124,11 +124,19 @@ def _load_check_runs(text):
     return runs
 
 
+def _no_duplicate_keys(pairs):
+    """json.loads keeps the last of two equal keys; a repeated name would silently swap its pinned workflow."""
+    names = [name for name, _ in pairs]
+    if len(set(names)) != len(names):
+        raise ValueError(f"{EXTRA_ENV} repeats a key")
+    return dict(pairs)
+
+
 def protected_from_env(raw):
     """PROTECTED plus the repo's opt-in names from EXTRA_PROTECTED_CHECKS (raw JSON text, or None)."""
     if not raw:
         return PROTECTED
-    extra = json.loads(raw)
+    extra = json.loads(raw, object_pairs_hook=_no_duplicate_keys)
     if not isinstance(extra, dict) or not extra:
         raise ValueError(f"{EXTRA_ENV} must be a non-empty JSON object")
     merged = dict(PROTECTED)
@@ -151,7 +159,7 @@ def main():
     try:
         protected = protected_from_env(os.environ.get(EXTRA_ENV))
         bad = forged(_load_check_runs(sys.stdin.read()), _gh_run_lookup(repo), protected)
-    except (ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
+    except (ValueError, KeyError, TypeError, RecursionError, subprocess.CalledProcessError) as exc:
         print(f"::error::could not evaluate check runs, failing closed: {exc}", file=sys.stderr)
         return 2
     for name, where in bad:

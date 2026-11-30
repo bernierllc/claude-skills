@@ -764,7 +764,11 @@ class DetectorProtectedNames(unittest.TestCase):
                            ("redefines a shared name", redefine),
                            ("empty pair list", json.dumps({"Notion Sync": []})),
                            ("pair too long", json.dumps({"Notion Sync": [["a", "b", "c"]]})),
-                           ("non-string pair", json.dumps({"Notion Sync": [["a", 1]]}))):
+                           ("non-string pair", json.dumps({"Notion Sync": [["a", 1]]})),
+                           # a repeated key would keep only the last pin: the forged workflow could replace the real one
+                           ("duplicate key", '{"Notion Sync": [["a.yml", "pull_request_target"]], '
+                                             '"Notion Sync": [["forge.yml", "pull_request"]]}'),
+                           ("deeply nested", "[" * 5000 + "0" + "]" * 5000)):
             with self.subTest(label=label):
                 rc, err = self.detector([job("Notion Sync", 601)], {"601": self.NOTION_RUN}, raw)
                 self.assertEqual(rc, 2, err)
