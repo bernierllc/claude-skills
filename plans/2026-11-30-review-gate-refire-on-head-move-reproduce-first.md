@@ -55,7 +55,7 @@ Each row's "Candidate failure" is a hypothesis. The reproduction decides which a
 
 ## Done when
 
-- The reproduction table covers all nine cases with run ids, and each case is classified. A case reported covered cites the run that proves it.
+- The reproduction table covers every case, and each case is classified. Every case has a run id or the specified `no run` row (event time, SHA, Actions listing, final required-check state), and a case reported covered cites that evidence.
 - Every case classified broken has a merged fix and a failing-then-passing test, or a recorded reason it is the documented residual (UI merge) and stays.
 - If no case is broken, the plan closes with the negative result written into this file and a one-line pointer from `review-gate/SKILL.md`; no workflow change ships.
 - `concurrency:` is still absent from `review-gate.yml` (`grep -c '^concurrency:'` prints 0).
