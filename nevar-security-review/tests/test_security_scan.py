@@ -216,7 +216,7 @@ class Inputs(unittest.TestCase):
             (st / "exceptions.json").write_text(json.dumps({"version": 1, "exceptions": []}))
             with mock.patch.object(scan, "scan_one", lambda *a: []):
                 _, found, _, _ = scan.scan(staged, st, st, st, dt.date(2026, 1, 1), skipped)
-        self.assertEqual(sorted(f["path"] for f in found if f["rule"] == "not-covered"),
+        self.assertEqual(sorted(f["path"] for f in found if f["rule"] == "not-covered" and f["scanner"] == "osv-scanner"),
                          ["package-lock.json", "requirements.txt"])
 
     def test_list_changed_fails_closed(self):
@@ -456,7 +456,41 @@ class Outcome(unittest.TestCase):
                 res, found, _, _ = scan.scan([], cfg, cfg, cfg, dt.date(2026, 1, 1),
                                           skipped=["requirements.txt", "src/link.py"])
         self.assertEqual(res["osv-scanner"], "findings")
-        self.assertEqual(found, [{"scanner": "osv-scanner", "rule": "not-covered", "path": "requirements.txt"}])
+        self.assertEqual([f for f in found if f["scanner"] == "osv-scanner"],
+                         [{"scanner": "osv-scanner", "rule": "not-covered", "path": "requirements.txt"}])
+
+    # Codex P1 on aec #213: a changed .py/.js that is now a symlink is skipped by stage(); it still ships,
+    # so every scanner that applies to it reports not-covered instead of not-applicable or passed
+    def test_unstaged_source_file_is_not_covered_alone(self):
+        with tempfile.TemporaryDirectory() as t:
+            cfg = Path(t)
+            (cfg / "exceptions.json").write_text(json.dumps({"version": 1, "exceptions": []}))
+            with mock.patch.object(scan, "scan_one", lambda *a: self.fail("nothing is staged")):
+                res, found, _, _ = scan.scan([], cfg, cfg, cfg, dt.date(2026, 1, 1), skipped=["src/link.py"])
+        self.assertEqual(res, {"gitleaks": "findings", "osv-scanner": "not-applicable",
+                               "zizmor": "not-applicable", "semgrep": "findings"})
+        self.assertEqual(sorted((f["scanner"], f["rule"], f["path"]) for f in found),
+                         [("gitleaks", "not-covered", "src/link.py"), ("semgrep", "not-covered", "src/link.py")])
+        self.assertEqual(scan.outcome(res), "findings")
+
+    def test_unstaged_source_file_beside_a_passing_scanner_is_not_covered(self):
+        with tempfile.TemporaryDirectory() as t:
+            cfg = Path(t)
+            (cfg / "exceptions.json").write_text(json.dumps({"version": 1, "exceptions": []}))
+            with mock.patch.object(scan, "scan_one", lambda *a: []):  # every scanner that runs passes
+                res, found, _, _ = scan.scan(["ok.js"], cfg, cfg, cfg, dt.date(2026, 1, 1), skipped=["src/link.py"])
+        self.assertEqual(res["semgrep"], "findings")  # ok.js passed, link.py was never read
+        self.assertIn({"scanner": "semgrep", "rule": "not-covered", "path": "src/link.py"}, found)
+        self.assertEqual(scan.outcome(res), "findings")
+
+    def test_unstaged_file_no_scanner_applies_to_stays_not_applicable_for_that_scanner(self):
+        with tempfile.TemporaryDirectory() as t:
+            cfg = Path(t)
+            (cfg / "exceptions.json").write_text(json.dumps({"version": 1, "exceptions": []}))
+            with mock.patch.object(scan, "scan_one", lambda *a: []):
+                res, found, _, _ = scan.scan(["ok.js"], cfg, cfg, cfg, dt.date(2026, 1, 1), skipped=["notes.md"])
+        self.assertEqual(res["semgrep"], "passed")  # .md is not semgrep's
+        self.assertEqual(found, [{"scanner": "gitleaks", "rule": "not-covered", "path": "notes.md"}])
 
     def test_not_covered_is_an_exceptable_per_file_finding(self):
         real = scan.scan_one

@@ -383,15 +383,16 @@ def github_api(token):
 def scan(staged, cfg, stage_dir, work, today, skipped=()):
     """Per-scanner results, findings, summary lines and exceptions_until for the staged paths.
 
-    skipped: changed paths stage() did not copy (symlinks, non-regular, absent); a dependency
-    file among them is still not-covered, since the package manager can read it.
+    skipped: changed paths stage() did not copy (symlinks, non-regular, absent). Each one a scanner
+    applies to is not-covered for that scanner: the file still ships (a package manager reads a
+    dependency file, an interpreter runs a symlinked source file), so it never reads as clean.
     """
     active, expired = load_exceptions(cfg / "exceptions.json", today)
     results, findings, lines, used = {}, [], [], []
     for scanner in SCANNERS:
         targets = applicable(scanner, staged)
-        unstaged = [{"scanner": scanner, "rule": "not-covered", "path": p} for p in skipped
-                    if scanner == "osv-scanner" and is_dependency_file(p)]
+        unstaged = [{"scanner": scanner, "rule": "not-covered", "path": p}
+                    for p in applicable(scanner, skipped)]
         if not targets and not unstaged:
             results[scanner] = "not-applicable"
             lines.append(f"- {scanner}: not-applicable (no matching changed files)")
