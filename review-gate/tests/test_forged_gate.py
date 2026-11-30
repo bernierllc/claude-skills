@@ -773,6 +773,9 @@ class DetectorProtectedNames(unittest.TestCase):
                            ("non-utf-8 bytes", '{"Notion Sync\udcff": [[".github/workflows/notion-sync.yml", '
                                                '"pull_request_target"]]}'),
                            # a JSON escape decodes to the same lone surrogate in a name or a pair string
+                           # a blank name can never match a real check, so the opt-in would protect nothing
+                           ("empty name", '{"": [["a.yml", "pull_request_target"]]}'),
+                           ("whitespace-only name", '{" \\t": [["a.yml", "pull_request_target"]]}'),
                            ("surrogate escape in a name", '{"Notion Sync\\udcff": [["a.yml", "pull_request_target"]]}'),
                            ("surrogate escape in a pair", '{"Notion Sync": [["a\\udcff.yml", "pull_request_target"]]}')):
             with self.subTest(label=label):

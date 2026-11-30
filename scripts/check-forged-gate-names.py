@@ -148,6 +148,8 @@ def protected_from_env(raw):
     merged = dict(PROTECTED)
     for name, pairs in extra.items():
         name.encode("utf-8")
+        if not name.strip():
+            raise ValueError(f"{EXTRA_ENV} has a blank check name")
         if name in PROTECTED:
             raise ValueError(f"{EXTRA_ENV} cannot redefine {name!r}")
         if not isinstance(pairs, list) or not pairs or not all(
