@@ -43,6 +43,8 @@ Each row's "Candidate failure" is a hypothesis. The reproduction decides which a
 
 ### Table
 
+Required-check verdict: "PR `CLEAN`" / "PR `BLOCKED`" in a row is the PR's `mergeStateStatus` read after the run, under the sandbox ruleset `main requires Review Gate`, so it is the merge-gating verdict, beside the per-head check runs. It was recorded for cases 1 to 5 only. Cases 6 and 7: PR `mergeStateStatus` not recorded. Case 8: not run. Case 9: not recorded (it restates case 6). Where a row has several `Review Gate` check runs on one head, the later check run is the one named; the ruleset verdict itself was not captured separately from `mergeStateStatus`.
+
 | # | Case | Class | Evidence |
 |---|---|---|---|
 | 1 | Plain push (control) | covered | PR #34 (c1): a push moved the head `12839c5c5a` to `21b26b46ac`; `synchronize` runs 46488554999 (18:49:44Z) and 46488571196 (18:49:49Z) started on the new head. Check runs on `21b26b46ac`: 142094598850 `failure` (18:49:59Z), then 142095055328 `success` (18:50:45Z); PR `CLEAN`. |
