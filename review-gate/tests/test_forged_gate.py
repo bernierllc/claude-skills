@@ -683,47 +683,105 @@ class WrapperDetector(unittest.TestCase):
 
 
 class DetectorProtectedNames(unittest.TestCase):
-    """claude-skills #152: the real check-forged-gate-names.py, unscoped, as main-via-staging.yml runs it."""
-    NOTION_RUN = ".github/workflows/notion-sync.yml\tpull_request_target"
+    """The real check-forged-gate-names.py, unscoped, as main-via-staging.yml runs it.
 
-    def detector(self, check_runs, runs):
+    3.10.1: the shared map is repo-neutral (Review Gate and the main-source guard). A repo's own trusted check
+    name is opt-in through EXTRA_PROTECTED_CHECKS; `Notion Sync` (claude-skills #152) is the worked example.
+    """
+    NOTION_RUN = ".github/workflows/notion-sync.yml\tpull_request_target"
+    NOTION_EXTRA = json.dumps({"Notion Sync": [[".github/workflows/notion-sync.yml", "pull_request_target"]]})
+
+    def detector(self, check_runs, runs, extra=None):
         with tempfile.TemporaryDirectory() as tmp:
             bindir = Path(tmp); (bindir / "gh").write_text(FAKE_GH); (bindir / "gh").chmod(0o755)
             (bindir / "fixture.json").write_text(json.dumps({"runs": runs}))
             env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", FAKE_STATE=tmp, REPO="o/r")
+            env.pop("EXTRA_PROTECTED_CHECKS", None)
+            if extra is not None:
+                env["EXTRA_PROTECTED_CHECKS"] = extra
             stdin = json.dumps({"total_count": len(check_runs), "check_runs": check_runs})
             proc = subprocess.run([sys.executable, str(SCRIPTS / "check-forged-gate-names.py")], input=stdin,
                                   env=env, capture_output=True, text=True)
             return proc.returncode, proc.stderr
 
-    def test_the_pinned_notion_sync_job_is_clean(self):
-        rc, err = self.detector([job("Notion Sync", 601)], {"601": self.NOTION_RUN})
+    def test_notion_sync_is_not_protected_by_default(self):
+        # A repo-specific name is not in the shared map: a forged-looking job under it passes without opt-in.
+        rc, err = self.detector([job("Notion Sync", 602)], {"602": ".github/workflows/forge.yml\tpull_request"})
         self.assertEqual(rc, 0, err)
 
-    def test_notion_sync_from_another_workflow_or_event_is_forged(self):
+    def test_the_shared_names_stay_protected_without_any_opt_in(self):
+        for name in ("Review Gate", "PRs into main must come from staging"):
+            with self.subTest(name=name):
+                rc, err = self.detector([job(name, 605)], {"605": ".github/workflows/forge.yml\tpull_request"})
+                self.assertEqual(rc, 1, err)
+                self.assertIn(f"forged check '{name}'", err)
+
+    def test_the_pinned_notion_sync_job_is_clean_when_opted_in(self):
+        rc, err = self.detector([job("Notion Sync", 601)], {"601": self.NOTION_RUN}, self.NOTION_EXTRA)
+        self.assertEqual(rc, 0, err)
+
+    def test_notion_sync_from_another_workflow_or_event_is_forged_when_opted_in(self):
         for pair in (".github/workflows/forge.yml\tpull_request_target",
                      ".github/workflows/forge.yml\tpull_request",
                      ".github/workflows/notion-sync.yml\tpull_request",  # a PR-edited notion-sync.yml
                      ".github/workflows/notion-sync.yml\tpush"):
             with self.subTest(pair=pair):
-                rc, err = self.detector([job("Notion Sync", 602)], {"602": pair})
+                rc, err = self.detector([job("Notion Sync", 602)], {"602": pair}, self.NOTION_EXTRA)
                 self.assertEqual(rc, 1, err)
                 self.assertIn("forged check 'Notion Sync'", err)
                 self.assertIn("runs/602", err)
 
     def test_forged_notion_sync_beside_the_genuine_one_is_still_forged(self):
         rc, err = self.detector([job("Notion Sync", 601), job("Notion Sync", 603)],
-                                {"601": self.NOTION_RUN, "603": ".github/workflows/forge.yml\tpull_request"})
+                                {"601": self.NOTION_RUN, "603": ".github/workflows/forge.yml\tpull_request"},
+                                self.NOTION_EXTRA)
         self.assertEqual(rc, 1, err)
         self.assertIn("runs/603", err)
         self.assertNotIn("runs/601", err)
 
-    def test_notion_sync_daily_is_not_protected(self):
+    def test_notion_sync_daily_is_not_protected_even_when_opted_in(self):
         # Exact-name match: the daily audit's job (schedule, its own file) shares only a prefix.
         rc, err = self.detector([job("Notion Sync (daily)", 604), job("Notion Sync", 601)],
-                                {"604": ".github/workflows/notion-sync-daily.yml\tschedule", "601": self.NOTION_RUN})
+                                {"604": ".github/workflows/notion-sync-daily.yml\tschedule", "601": self.NOTION_RUN},
+                                self.NOTION_EXTRA)
         self.assertEqual(rc, 0, err)
         self.assertNotIn("Notion Sync (daily)", err)
+
+    def test_an_opt_in_adds_to_the_shared_names_and_never_replaces_them(self):
+        rc, err = self.detector([job("Review Gate", 605), job("Notion Sync", 601)],
+                                {"605": ".github/workflows/forge.yml\tpull_request", "601": self.NOTION_RUN},
+                                self.NOTION_EXTRA)
+        self.assertEqual(rc, 1, err)
+        self.assertIn("forged check 'Review Gate'", err)
+
+    def test_an_unset_opt_in_means_no_extra_names(self):
+        rc, err = self.detector([job("Notion Sync", 602)], {"602": ".github/workflows/forge.yml\tpull_request"}, None)
+        self.assertEqual(rc, 0, err)
+
+    def test_a_bad_opt_in_exits_2_fail_closed(self):
+        redefine = json.dumps({"Review Gate": [[".github/workflows/x.yml", "pull_request_target"]]})
+        for label, raw in (("set but empty", ""), ("not json", "{nope"), ("empty object", "{}"), ("list", "[]"),
+                           ("redefines a shared name", redefine),
+                           ("empty pair list", json.dumps({"Notion Sync": []})),
+                           ("pair too long", json.dumps({"Notion Sync": [["a", "b", "c"]]})),
+                           ("non-string pair", json.dumps({"Notion Sync": [["a", 1]]})),
+                           # a repeated key would keep only the last pin: the forged workflow could replace the real one
+                           ("duplicate key", '{"Notion Sync": [["a.yml", "pull_request_target"]], '
+                                             '"Notion Sync": [["forge.yml", "pull_request"]]}'),
+                           ("deeply nested", "[" * 5000 + "0" + "]" * 5000),
+                           # raw 0xff in the env var reaches Python as a lone surrogate, never a real check name
+                           ("non-utf-8 bytes", '{"Notion Sync\udcff": [[".github/workflows/notion-sync.yml", '
+                                               '"pull_request_target"]]}'),
+                           # a JSON escape decodes to the same lone surrogate in a name or a pair string
+                           # a blank name can never match a real check, so the opt-in would protect nothing
+                           ("empty name", '{"": [["a.yml", "pull_request_target"]]}'),
+                           ("whitespace-only name", '{" \\t": [["a.yml", "pull_request_target"]]}'),
+                           ("surrogate escape in a name", '{"Notion Sync\\udcff": [["a.yml", "pull_request_target"]]}'),
+                           ("surrogate escape in a pair", '{"Notion Sync": [["a\\udcff.yml", "pull_request_target"]]}')):
+            with self.subTest(label=label):
+                rc, err = self.detector([job("Notion Sync", 601)], {"601": self.NOTION_RUN}, raw)
+                self.assertEqual(rc, 2, err)
+                self.assertIn("failing closed", err)
 
 
 class MergeGuardForgedStep(unittest.TestCase):
