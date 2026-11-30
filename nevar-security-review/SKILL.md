@@ -185,7 +185,7 @@ Review-loop integration. Do not describe a model review as a fail-closed securit
 
 Upgrading to 1.4.0: the scan producer (`templates/security-scan/scan.py`) can now report `hosted-scan-refused` and ranks outcomes `scanner-error`, then `hosted-scan-refused`, then `findings`; an unknown scanner status fails closed as `scanner-error`. It pairs with review-gate 3.10.0 or later, whose lane knows the token. An adopter re-copies `.github/security-scan/` (and the scan workflow) from this version; until then the old producer keeps working and never emits the new token. The templates call no hosted scanner and need no vendor secret.
 
-Upgrading to 1.4.1: the scan producer now reports `not-covered` for a changed source file it could not stage (for example a file that became a symlink) and for a deleted or renamed dependency file (osv-scanner only), instead of passing as if the file were clean. Re-copy `.github/security-scan/scan.py` from this version.
+Upgrading to 1.4.1: the scan producer now reports `not-covered` for a changed source file it could not stage (for example a file that became a symlink, or one the API lists that the checkout lacks) and for a deleted or renamed-away dependency file (osv-scanner only), instead of passing as if the file were clean. Re-copy `.github/security-scan/scan.py` from this version.
 
 ## Fix principles for agent systems
 

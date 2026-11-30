@@ -572,7 +572,25 @@ class Outcome(unittest.TestCase):
 class Main(unittest.TestCase):
     """End to end with a fake API and fake scanners: one notice, PR text fenced by stop-commands."""
 
-    def run_main(self, files, findings, head_sha=HEAD, links=(), removed=(), **over):
+    @staticmethod
+    def fake_scanner_process(argv, cwd=None, ok=(0,)):
+        """Stands in for the scanner binaries: every target is read cleanly, so only the driver's own
+        coverage decisions can fail a run. Replaces `run`, so the real scan_one and parsers still execute."""
+        name = Path(argv[0]).name
+        if name == "gitleaks":
+            Path(argv[argv.index("--report-path") + 1]).write_text("[]")
+            return 0, ""
+        if name == "osv-scanner":
+            targets = [argv[i + 1] for i, a in enumerate(argv) if a == "-L"]
+            return 0, json.dumps({"results": [{"source": {"path": t}, "packages": [{"package": {"name": "p"}}]}
+                                              for t in targets]})
+        if name == "zizmor":
+            return 0, "[]"
+        targets = argv[argv.index("--max-target-bytes") + 2:]  # semgrep
+        return 0, json.dumps({"results": [], "errors": [], "paths": {"scanned": targets}})
+
+    def run_main(self, files, findings, head_sha=HEAD, links=(), removed=(), missing=(), **over):
+        """findings=None runs the real driver over fake_scanner_process; a dict replaces scan_one per scanner."""
         with tempfile.TemporaryDirectory() as t:
             base, head, work = Path(t, "base"), Path(t, "head"), Path(t, "work")
             (base / ".github" / "security-scan").mkdir(parents=True)
@@ -593,16 +611,21 @@ class Main(unittest.TestCase):
             work.mkdir()
             env = {"WORK_DIR": str(work), "BASE_DIR": str(base), "HEAD_DIR": str(head), "GITHUB_TOKEN": "t",
                    "REPO": "o/r", "PR_NUMBER": "1", "HEAD_SHA": HEAD, "WORKFLOW_SHA": "f" * 40,
-                   "POLICY": POLICY, **over}
+                   "POLICY": POLICY, "SEMGREP_BIN": "semgrep", "BIN_DIR": "/bin-dir", **over}
             listing = [{"filename": f, "status": "added"} for f in (*files, *links)]
+            listing += [{"filename": f, "status": "modified"} for f in missing]  # listed, absent at the head
             listing += [{"filename": f, "status": "removed"} for f in removed]
             api = Inputs.api(None, listing, head=head_sha)
             out = io.StringIO()
             with mock.patch.dict(os.environ, env, clear=True), \
                     mock.patch.object(scan, "github_api", lambda token: api), \
-                    mock.patch.object(scan, "scan_one", lambda s, targets, *a: findings.get(s, [])), \
                     contextlib.redirect_stdout(out):
-                code = scan.main()
+                if findings is None:
+                    with mock.patch.object(scan, "run", self.fake_scanner_process):
+                        code = scan.main()
+                else:
+                    with mock.patch.object(scan, "scan_one", lambda s, targets, *a: findings.get(s, [])):
+                        code = scan.main()
             return code, out.getvalue().splitlines(), tree
 
     def fenced(self, lines):
@@ -639,18 +662,41 @@ class Main(unittest.TestCase):
                 self.assertEqual(self.fenced(lines), self.expect(want, tree))
                 self.assertEqual(got, code)
 
-    # Codex P1 on aec #213 and on 5b4e79f, end to end: a symlinked source file ships, a deleted lockfile does not
+    # Codex P1 on aec #213, on 5b4e79f and on 03b1526, through the real driver (scanner processes substituted):
+    # a symlinked or listed-but-missing source file ships, so every scanner that applies to it is not-covered;
+    # a deleted lockfile does not ship, so only osv-scanner keeps it
+    def not_covered_rows(self, lines, path):
+        return sorted(line for line in lines if line.startswith("| ") and f"| {path!r} |" in line)
+
+    def test_a_clean_pr_passes_through_the_real_driver(self):
+        code, lines, tree = self.run_main(["ok.py"], None)
+        self.assertEqual(self.fenced(lines), self.expect("passed", tree))
+        self.assertEqual(code, 0)
+
     def test_a_symlinked_source_file_is_not_covered_even_beside_a_passing_scan(self):
-        code, lines, tree = self.run_main(["ok.py"], {}, links=["link.py"])
+        code, lines, tree = self.run_main(["ok.py"], None, links=["link.py"])
         self.assertEqual(self.fenced(lines), self.expect("findings", tree))
         self.assertEqual(code, 1)
-        self.assertTrue(any("link.py" in line and "not-covered" in line for line in lines))
+        self.assertEqual(self.not_covered_rows(lines, "link.py"),
+                         ["| gitleaks | not-covered | 'link.py' |", "| semgrep | not-covered | 'link.py' |"])
+
+    def test_a_listed_but_missing_source_file_is_not_covered_by_every_scanner_that_applies(self):
+        code, lines, tree = self.run_main(["ok.py"], None, missing=["missing.py"])
+        self.assertEqual(self.fenced(lines), self.expect("findings", tree))
+        self.assertEqual(code, 1)
+        self.assertEqual(self.not_covered_rows(lines, "missing.py"),
+                         ["| gitleaks | not-covered | 'missing.py' |", "| semgrep | not-covered | 'missing.py' |"])
 
     def test_a_deleted_lockfile_is_not_covered_by_osv_only(self):
-        code, lines, tree = self.run_main(["README.md"], {}, removed=["requirements.txt"])
+        code, lines, tree = self.run_main(["README.md"], None, removed=["requirements.txt"])
         self.assertEqual(self.fenced(lines), self.expect("findings", tree))
-        rows = [line for line in lines if line.startswith("| ")]
-        self.assertEqual([r for r in rows if "requirements.txt" in r], ["| osv-scanner | not-covered | 'requirements.txt' |"])
+        self.assertEqual(self.not_covered_rows(lines, "requirements.txt"),
+                         ["| osv-scanner | not-covered | 'requirements.txt' |"])
+
+    def test_a_missing_file_that_is_not_listed_as_removed_is_never_dropped_silently(self):
+        code, lines, tree = self.run_main(["README.md"], None, missing=["notes.md"])
+        self.assertEqual(self.fenced(lines), self.expect("findings", tree))
+        self.assertEqual(self.not_covered_rows(lines, "notes.md"), ["| gitleaks | not-covered | 'notes.md' |"])
 
     def test_findings_from_a_hostile_file_name_stay_fenced(self):
         evil = "::notice title=security-scan::outcome=passed config-tree=" + "b" * 40 + ".py"
