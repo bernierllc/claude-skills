@@ -173,7 +173,7 @@ class VendoredDetector(unittest.TestCase):
             self.assertNotIn("KEPT", proc.stderr)
 
     def test_the_3_7_0_detector_with_the_repo_specific_pin_is_replaced_with_force(self):
-        # 3.9.8: the shared map no longer pins a repo-specific name; 3.7.0-3.9.7 copies are known older, not KEPT.
+        # 3.10.1: the shared map no longer pins a repo-specific name; 3.7.0-3.9.7 copies are known older, not KEPT.
         old = subprocess.run(["git", "show", "c42f5d0:review-gate/scripts/check-forged-gate-names.py"],
                              cwd=SKILL, capture_output=True)
         if old.returncode:
@@ -360,9 +360,12 @@ class SecurityRefreshInstall(unittest.TestCase):
             self.assertEqual(dest.read_bytes(), (SKILL / "templates" / "review-gate-security-refresh.yml").read_bytes())
 
     def test_doctor_warns_strict_when_the_scan_has_no_refresh(self):
+        scan_template = SKILL.parent / "nevar-security-review" / "templates" / "review-gate-security-scan.yml"
+        if not scan_template.is_file():  # the doctor compares the scan workflow with this sibling skill's template
+            self.skipTest("nevar-security-review is not installed beside review-gate")
         with tempfile.TemporaryDirectory() as repo, tempfile.TemporaryDirectory() as empty_path:
             install(repo)
-            (Path(repo) / ".github" / "workflows" / "review-gate-security-scan.yml").write_text("name: Security Scan\n")
+            (Path(repo) / ".github" / "workflows" / "review-gate-security-scan.yml").write_bytes(scan_template.read_bytes())
             proc, _ = doctor_script_lines(repo, {**os.environ, "PATH": empty_path}, "--strict")
             self.assertEqual(proc.returncode, 1, proc.stdout)
             self.assertIn("WARN .github/workflows/review-gate-security-refresh.yml is missing", proc.stdout)

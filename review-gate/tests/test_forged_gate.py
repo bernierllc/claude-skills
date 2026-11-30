@@ -685,7 +685,7 @@ class WrapperDetector(unittest.TestCase):
 class DetectorProtectedNames(unittest.TestCase):
     """The real check-forged-gate-names.py, unscoped, as main-via-staging.yml runs it.
 
-    3.9.8: the shared map is repo-neutral (Review Gate and the main-source guard). A repo's own trusted check
+    3.10.1: the shared map is repo-neutral (Review Gate and the main-source guard). A repo's own trusted check
     name is opt-in through EXTRA_PROTECTED_CHECKS; `Notion Sync` (claude-skills #152) is the worked example.
     """
     NOTION_RUN = ".github/workflows/notion-sync.yml\tpull_request_target"
