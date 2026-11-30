@@ -1,6 +1,6 @@
 # adversarial-review: one primary reviewer per round, batched findings, design reset after three rounds (P12)
 
-Status: planned. Owner: claude-skills cop (skill edit and tests); prose edit in `~/.claude/references/pr-review-loop.md` is owned outside this repo (see P12-5). Tracker: https://app.notion.com/p/P12-adversarial-review-one-primary-reviewer-batched-findings-design-reset-4284efecc95a816fb0d2d5c3d9563ea6 (Owner project-manager). Source: friction review 2026-11-30 (`aggregate.md` row P12 and §4.2; `review-R-review-ci.md` W2).
+Status: in progress (P12-1 to P12-4 in the authoring PR; P12-5 and P12-6 remain). Owner: claude-skills cop (skill edit and tests); prose edit in `~/.claude/references/pr-review-loop.md` is owned outside this repo (see P12-5). Tracker: https://app.notion.com/p/P12-adversarial-review-one-primary-reviewer-batched-findings-design-reset-4284efecc95a816fb0d2d5c3d9563ea6 (Owner project-manager). Source: friction review 2026-11-30 (`aggregate.md` row P12 and §4.2; `review-R-review-ci.md` W2).
 
 ## Problem (root cause)
 
