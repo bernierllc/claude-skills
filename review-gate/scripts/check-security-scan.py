@@ -393,11 +393,27 @@ def _gate_run(w, repo, pr, head, fresh=False):
     return max(mine, key=lambda r: (str(r.get("created_at") or ""), r.get("id") or 0), default=None)
 
 
+NO_RUN = "it has no Review Gate run to re-run"
+
+
+def _start_gate(w, repo, pr, head, wait, nudge_token, always_nudge):
+    """Re-run PR #pr's gate and return why it could not be started (a list). A head with no run at all (a GITHUB_TOKEN
+    push starts none) cannot be re-run, so the App's nudge starts one; `always_nudge` also nudges a head that has a run."""
+    why = _rerun(w, repo, pr, head, wait)
+    no_run = why == NO_RUN
+    failed = [why] if why and not no_run else []
+    if no_run and not nudge_token:
+        failed.append(f"{NO_RUN}: its head was pushed with GITHUB_TOKEN, which starts no run, and there is no App token to start one")
+    if nudge_token and (no_run or always_nudge):
+        failed += [n for n in [_nudge(repo, pr, nudge_token)] if n]
+    return failed
+
+
 def _rerun(w, repo, pr, head, wait):
     """Re-run PR #pr's newest Review Gate run; None, or why it could not."""
     run = _gate_run(w, repo, pr, head)
     if run is None:
-        return "it has no Review Gate run to re-run"
+        return NO_RUN
     for _ in range(POLL_TRIES if wait else 0):  # a running run cannot be re-run; the scan's re-run waits for it
         if run.get("status") == "completed":
             break
@@ -440,7 +456,7 @@ def refresh(w):
         print("::error::security refresh: REPO, DEFAULT_BRANCH and EVENT are required", file=sys.stderr)
         return 2
     failed = []
-    nudge_token = os.environ.get("NUDGE_TOKEN", "") if event == "push" else ""
+    nudge_token = os.environ.get("NUDGE_TOKEN", "")
     if event == "push" and not nudge_token:
         print("::warning::security refresh: no App token, so open PRs whose Review Gate run executes the old "
               "review-gate.yml stay red (check h) until a person pushes, closes and reopens, or toggles a label")
@@ -454,8 +470,10 @@ def refresh(w):
         if pull.get("state") != "open" or w._text(pull, "head", "sha") != head:
             print(f"security refresh: PR #{pr} is closed or moved past {head[:12]}; its next scan re-runs the gate")
             return 0
-        why = _rerun(w, repo, pr, head, wait=True)
-        failed += [f"PR #{pr}: {why}"] if why else []
+        if pull.get("draft") is True:  # marking it ready re-scans it (the scan's ready_for_review trigger)
+            print(f"security refresh: PR #{pr} is a draft; skipped")
+            return 0
+        failed += [f"PR #{pr}: {why}" for why in _start_gate(w, repo, pr, head, True, nudge_token, False)]
     else:
         for pull in _pages(w, f"repos/{repo}/pulls?state=open&per_page=100"):
             pr, head = str(pull["number"]), w._text(pull, "head", "sha")
@@ -469,10 +487,8 @@ def refresh(w):
             except w.Ambiguous as exc:
                 failed.append(f"PR #{pr}: Security Scan could not be dispatched ({exc})")
                 continue
-            why = _rerun(w, repo, pr, head, wait=False)  # red now: the old scan is stale or the new one is queued
-            failed += [f"PR #{pr}: {why}"] if why else []
-            why = _nudge(repo, pr, nudge_token) if nudge_token else None
-            failed += [f"PR #{pr}: {why}"] if why else []
+            # red now: the old scan is stale or the new one is queued; a push also nudges every PR (check h)
+            failed += [f"PR #{pr}: {why}" for why in _start_gate(w, repo, pr, head, False, nudge_token, event == "push")]
     for line in failed:
         print(f"::error::security refresh: {line}; close and reopen that PR to re-scan it", file=sys.stderr)
     return 1 if failed else 0

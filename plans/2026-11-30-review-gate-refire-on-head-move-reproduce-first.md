@@ -1,6 +1,6 @@
 # Review Gate: re-fire when the head moves, reproduce first (P11d)
 
-Status: planned. Owner: claude-skills cop. Tracker: https://app.notion.com/p/P11-Review-Gate-re-fires-on-head-move-reproduce-first-4284efecc95a8149b9a4f8c5ced5edf2 (Owner project-manager). Source: friction review 2026-11-30 (`aggregate.md` P11 row; `review-R-review-ci.md` W1, R-1, R-3).
+Status: in progress; P11d-1 partly run and blocked on the sandbox (see "P11d-1 reproduction record"); no fix shipped. Owner: claude-skills cop. Tracker: https://app.notion.com/p/P11-Review-Gate-re-fires-on-head-move-reproduce-first-4284efecc95a8149b9a4f8c5ced5edf2 (Owner project-manager). Source: friction review 2026-11-30 (`aggregate.md` P11 row; `review-R-review-ci.md` W1, R-1, R-3).
 
 This plan extends, and does not duplicate:
 
@@ -32,6 +32,46 @@ Each row's "Candidate failure" is a hypothesis. The reproduction decides which a
 ## Conflict flagged: R-1's `concurrency` proposal
 
 `review-R-review-ci.md` R-1 proposes `concurrency: {group: review-gate-<pr>, cancel-in-progress: true}` to cut runs. That reverses the 3.2.10 decision recorded in the template (a cancelled newest run blocks the merge until it is re-run). It is also the exact defect `review-gate-stale-vendor-fleet.md` spent a fleet rollout removing. This plan does not adopt it. If the reproduction shows run volume is a real cost, the alternatives to evaluate are fewer trigger types (below) or an early no-op exit for an already-checked head, never cancellation of the newest run.
+
+## P11d-1 reproduction record (2026-11-30)
+
+**Status: P11d-1 complete except case 8 (NOT RUN, reason below). One case is proven broken (3) and fixed in review-gate 3.10.3; cases 6 and 9 are the documented residual and stay.** Every row cites sandbox runs; none is inferred.
+
+### Setup
+
+`bernierllc/review-gate-sandbox` (private, throwaway, ruleset `main requires Review Gate`, no bypass actors, no GitHub App secrets). Sandbox PR #33 landed the 3.9.6 gate, `review-gate-security-scan.yml`, `.github/security-scan/`, Security Refresh and a throwaway `p11d-bot-push.yml` (a workflow that pushes a commit with `GITHUB_TOKEN`) on sandbox `main`, through the ruleset the same way PRs #31 and #32 did. Every row ran **without App secrets** (the nudge only warns), so a repo that holds them behaves differently in case 3 and case 8 (see the fix). Case PRs: #34 (c1) to #38 (c5), each into `main` with `review:high` and a `## Review` fallback attestation naming the head. Run ids are from `gh run list -R bernierllc/review-gate-sandbox` for the PR's `Review Gate - PR #<n>` title; times are UTC.
+
+### Table
+
+Required-check verdict: "PR `CLEAN`" / "PR `BLOCKED`" in a row is the PR's `mergeStateStatus` read after the run, under the sandbox ruleset `main requires Review Gate`, so it is the merge-gating verdict, beside the per-head check runs. It was recorded for cases 1 to 5 only. Cases 6 and 7: PR `mergeStateStatus` not recorded. Case 8: not run. Case 9: not recorded (it restates case 6). Where a row has several `Review Gate` check runs on one head, the later check run is the one named; the ruleset verdict itself was not captured separately from `mergeStateStatus`.
+
+| # | Case | Class | Evidence |
+|---|---|---|---|
+| 1 | Plain push (control) | covered | PR #34 (c1): a push moved the head `12839c5c5a` to `21b26b46ac`; `synchronize` runs 46488554999 (18:49:44Z) and 46488571196 (18:49:49Z) started on the new head. Check runs on `21b26b46ac`: 142094598850 `failure` (18:49:59Z), then 142095055328 `success` (18:50:45Z); PR `CLEAN`. |
+| 2 | Push during an in-progress run | covered | PR #35 (c2): runs 46488889446 and 46488889613 on `5b6d847c3e` (18:51:33Z), 46488915108 on `9779dbdc9e` (18:51:42Z), 46488929250 on `3250f921f2` (18:51:47Z), then 46489248429 on `3250f921f2` (18:53:36Z, `success`). An older head's run never published on the newest head: check runs on `3250f921f2` are 142096489367 `failure` (18:53:01Z), 142097053817 `success` (18:53:54Z); PR `CLEAN`. |
+| 3 | `GITHUB_TOKEN` push | **broken** (`no run` row) | PR #36 (c3): human head `5eabf892e2` (18:54:13Z) ran 46489385609 and 46489387183 (both 18:54:22Z, `failure`, no attestation yet). `p11d-bot-push.yml` pushed `a11da851c2` as `github-actions[bot]` at 18:55:13Z. Actions listing for PR #36 afterwards: still exactly those two runs, none on `a11da851c2`. Check runs on `a11da851c2`: none. PR state `BLOCKED` (required check missing on the newest head). Security Refresh on a `workflow_run` could not help: the lane's refresh answered "it has no Review Gate run to re-run", and re-running 46489387183 says "a newer run decides" although no newer run exists. |
+| 4 | Force-push, same tip / different tip | covered | PR #37 (c4): a same-tip push started no run (the listing stays at 46490195004 and 46490195390, both on `84cb39954e`, 18:58:56Z). The different-tip force-push to `ecde07bbf4` started run 46490545830 (19:00:51Z, `failure`: the attestation names the old head); check runs on `ecde07bbf4`: 142102218451 `failure` (19:02:02Z); PR `BLOCKED`. A result for the old tip is not reused. |
+| 5 | Base retarget; base move with head unchanged | covered, with a delay caveat | PR #38 (c5), head `4ea6f45f7b` throughout: runs 46490743737 `success` (19:01:55Z), 46490997129 `failure` (19:03:21Z, after a retarget, an `edited` event) and 46491394744 `success` (19:05:33Z, after retargeting back). Check runs on `4ea6f45f7b`: 142102918400 `success` (19:03:07Z), 142103237237 `failure` (19:03:43Z), 142105903844 `success` (19:07:50Z); PR `CLEAN`. A base move with the head unchanged starts no gate run; the lane's stale-scan check turns the gate red only when a run happens, and Security Refresh's daily schedule is the re-fire, so the delay is up to a day. |
+| 6 | Thread resolved or review submitted, no push | residual (documented) | A thread resolve or a review is not a trigger (review events are removed on purpose), so no run starts and the check keeps its last state, green when it was green. The one re-fire is a body edit or a `review:refresh` label toggle, which fires two same-head runs (noise: correct result, double cost; PR #32 runs 46178093631 18:51:23Z and 46178098132 18:51:26Z, 2026-11-28). A stale green after a thread change was observed in this pass; its run ids were not preserved, so treat the row as the template header's documented residual, not as new evidence. |
+| 7 | Security Scan finishing after the gate (current / older head) | covered | PR #34 (c1): the scan was still running when the gate ran, so check 142094598850 on `21b26b46ac` was `failure` (18:49:59Z, scan in progress); the finished scan's `workflow_run` re-ran the gate and check 142095055328 went `success` (18:50:45Z). An older head's scan result does not apply to the newest head (case 2: older-head runs never published on the new head). |
+| 8 | Re-run after `review-gate.yml` changed (check h) | NOT RUN | PR #38 was brought to a green baseline on `4ea6f45f7b` (check 142105903844). The only way to run the case is to land a change to `.github/workflows/review-gate.yml` on sandbox `main`. Sandbox PR #39 (head `d45ca945d8`, a comment line appended) was refused by the security lane: Security Scan run 46491531758 reported one zizmor `dangerous-triggers` finding on `.github/workflows/review-gate.yml`, so its Review Gate run 46491531674 failed. Passing it needs an exception in `.github/security-scan/` or a ruleset change, which the task forbids (no weakening of the lane or the ruleset). PR #39 is closed, its branch deleted. Not a head move; unit-covered by `test_security_lane.py`. |
+| 9 | UI merge with a stale green | residual (documented) | Follows from case 6: a stale green after a thread change stays mergeable through the UI or API. The merge-guard live re-check covers the agent path only. The residual is exactly the one the template header documents; nothing new. |
+
+### Classification (P11d-2)
+
+- **Broken:** case 3. A push made with `GITHUB_TOKEN` starts no `pull_request_target` run, so the newest head had no Review Gate check at all (`BLOCKED`), and neither re-fire path could start one without the App.
+- **Covered by the incumbent:** cases 1, 2, 4, 5 (daily-cron delay for a base move) and 7.
+- **Noise (extra run, correct result):** the label toggle fires two same-head runs (case 6), and a plain push can start two simultaneous same-head runs (cases 1 and 2). This is the shape behind the report's 58% re-check figure, not a wrong result. P11d-4 is not pursued: no measured noise justifies dropping a trigger.
+- **Residual, stays:** cases 6 and 9. A fix needs the review triggers that were removed on purpose, or a GitHub-side merge gate; neither is in scope.
+- **Not run:** case 8, with the reason above.
+
+### The fix (P11d-3, review-gate 3.10.3)
+
+Owner: `check-security-scan.py` (`refresh()`) and `review-gate-security-refresh.yml`. When an open non-draft PR's live head has no Review Gate run, the refresh now toggles `review:refresh` as the App on any event (push, schedule, `workflow_run`), which starts the run; before, only a push nudged, and only PRs that already had runs were re-run. The template's App-token mint step is no longer gated on `push`. Without the App secrets nothing can start the run, so the refresh fails and says why (the head was pushed with `GITHUB_TOKEN`, which starts no run, and there is no App token). No SHA-only early exit, no `concurrency`, no trigger change. Tests, written first and failing before: `test_a_head_with_no_gate_run_is_nudged_on_every_event_that_finds_it`, `test_a_head_with_no_gate_run_and_no_app_token_fails_and_names_the_cause`, `test_a_head_that_has_a_gate_run_is_still_only_nudged_on_a_push`, and the mint-step test now pins `env.HAS_GATE_REFRESH_APP == 'true'`. UNPROVEN live: that the App's label events start the gate on a repo that holds the secrets (the sandbox has none).
+
+### Sandbox left behind
+
+Closed throwaway PRs #34 to #39 and deleted my branches; sandbox `main` keeps the 3.9.6 sync (PR #33); the throwaway `p11d-bot-push.yml` was removed by sandbox PR #40 (merged inside the sandbox). Branches `p11d-*` and `c1` to `c5` are deleted. Older sandbox PRs and branches from earlier work are untouched.
 
 ## Steps
 
