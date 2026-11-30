@@ -930,6 +930,41 @@ class Refresh(unittest.TestCase):
         rc, out, labels = self.nudged(refresh_fixture(post_fails=[r"inputs\[pr\]=7 "]))
         self.assertEqual((rc, labels), (1, []), out)
 
+    # P11d case 3: a head pushed with GITHUB_TOKEN starts no Review Gate run, so nothing exists to re-run. The
+    # App's label toggle is the only thing that starts one, on every event that finds the head without a run.
+    TOGGLE = ["api -X POST repos/o/r/issues/7/labels -f labels[]=review:refresh as=app-token",
+              "api -X DELETE repos/o/r/issues/7/labels/review:refresh as=app-token"]
+
+    def event_title(self, event):
+        return lane_module.RUN_TITLE.format(pr=7, head=HEAD_SHA) if event == "workflow_run" else ""
+
+    def test_a_head_with_no_gate_run_is_nudged_on_every_event_that_finds_it(self):
+        for event in ("push", "schedule", "workflow_run"):
+            with self.subTest(event=event):
+                rc, out = lane(refresh_fixture({}), args=("--refresh",), EVENT=event, TITLE=self.event_title(event),
+                               NUDGE_TOKEN="app-token")
+                self.assertEqual(rc, 0, out)
+                self.assertEqual([p for p in lane.posts if "/labels" in p], self.TOGGLE)  # once, never twice
+                self.assertNotIn("no Review Gate run to re-run", out)
+                self.assertFalse([p for p in lane.posts if "/rerun" in p])
+
+    def test_a_head_with_no_gate_run_and_no_app_token_fails_and_names_the_cause(self):
+        for event in ("push", "schedule", "workflow_run"):
+            with self.subTest(event=event):
+                rc, out = lane(refresh_fixture({}), args=("--refresh",), EVENT=event, TITLE=self.event_title(event))
+                self.assertEqual(rc, 1, out)
+                self.assertIn("PR #7: it has no Review Gate run to re-run", out)
+                self.assertIn("GITHUB_TOKEN", out)
+                self.assertIn("no App token", out)
+                self.assertEqual([p for p in lane.posts if "/labels" in p], [])
+
+    def test_a_head_that_has_a_gate_run_is_still_only_nudged_on_a_push(self):
+        for event in ("schedule", "workflow_run"):
+            with self.subTest(event=event):
+                rc, out = lane(refresh_fixture(), args=("--refresh",), EVENT=event, TITLE=self.event_title(event),
+                               NUDGE_TOKEN="app-token")
+                self.assertEqual((rc, [p for p in lane.posts if "/labels" in p]), (0, []), out)
+
 
 class RefreshWorkflow(unittest.TestCase):
     """The real review-gate-security-refresh.yml: its triggers and its run block against the fake gh."""
@@ -957,7 +992,9 @@ class RefreshWorkflow(unittest.TestCase):
         self.assertEqual(mint["with"], {"app-id": "${{ secrets.GATE_REFRESH_APP_ID }}",
                                         "private-key": "${{ secrets.GATE_REFRESH_APP_PRIVATE_KEY }}",
                                         "permission-pull-requests": "write"})  # no owner/repositories: this repo only
-        self.assertEqual(mint["if"], "github.event_name == 'push' && env.HAS_GATE_REFRESH_APP == 'true'")
+        # every event that can find a head with no gate run (push, schedule, workflow_run), never gated on the event:
+        # the job runs default-branch code only and checks nothing out from a PR
+        self.assertEqual(mint["if"], "env.HAS_GATE_REFRESH_APP == 'true'")
         self.assertEqual(job["permissions"]["pull-requests"], "read")  # the job's own token stays read-only
         run = next(st for st in job["steps"] if "run" in st)
         self.assertEqual(run["env"]["NUDGE_TOKEN"], "${{ steps.app.outputs.token }}")
