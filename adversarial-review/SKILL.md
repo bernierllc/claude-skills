@@ -1,7 +1,7 @@
 ---
 name: adversarial-review
 description: Run the adversarial PR review loop with Codex-first spend and inline line-item PR comments. Use whenever you open or push a PR, say a PR is ready, hand work to a traffic cop, need a code review, or fall through reviewers after Codex/agy quota failures. Prefer this skill over remembering review order from AGENTS.md prose.
-version: 2.4.0
+version: 2.5.0
 author: Bernier LLC
 ---
 
@@ -24,10 +24,17 @@ After opening a PR or pushing commits to one. Never declare "ready" in the same 
 
 ## Reviewer order (fall through only when unavailable)
 
+**One primary independent reviewer per round.** The primary is the first available reviewer in the order below; the fallback chain is how the primary is chosen when the preferred one is unavailable. A second reviewer never runs in the same round as a tie-break or an extra pair of eyes. Required specialists (see "Required specialists and the security pass") run concurrently with the primary and are not second primaries.
+
+Two places in this skill can look like more than one reviewer; neither is:
+
+- **Codex on GitHub and the T3 local Codex high reviewer** are one reviewer family at two points. The local Codex high reviewer is the primary of a round. The GitHub bot's first-head review fires on open, outside the author's control, so it cannot be held: its threads join the first round's batch (merged into the author's one list, answered by the one push). It is never counted as the primary of a later round and never re-requested.
+- **Plan / spec PRs** are an explicit exception: a local pass first, then the bot's first-head review, as two sequential rounds (see "Plan / spec PRs").
+
 1. **Codex first** (attest as `codex` when the GitHub Codex bot did not review this head)
    - **GitHub:** Codex reviews the PR's first head on open. **Never post a comment that mentions the Codex bot** (the at-sign followed by `codex`, e.g. asking it to review): each one starts a review on Matt's Codex quota (Program Cop, 2026-11-19). Every later head gets a fallback review (below) and the `Fallback review:` attestation line in `## Review` (see PR body). Only Matt's explicit ask overrides; then the command carries a `# codex-review-ok: <reason>` shell comment (colon optional), which `pr-merge-flow`'s guard requires.
    - **T3 parallel local:** `delegate_task` with `modelSelection` `{ "instanceId": "codex", "model": "gpt-6.1-sol" }` against the PR diff.
-   - Unavailable: quota exhausted, not started within ~15 min of first request, or absent from the repo.
+   - Unavailable: quota exhausted, not started within ~15 min of first request, or absent from the repo. A primary declared unavailable because it has not started is cancelled or conclusively terminated (in a delegate setup, `task_cancel`) before the next reviewer in the chain starts, so a late start can never make two primaries on one head or post findings after the batch closed.
    - **After Codex completes:** if required check `Review Gate` is still red (parallel open/synchronize often failed before the review landed), re-fire the trusted `pull_request_target` workflow with a no-op label toggle (e.g. add then remove `review:refresh`) or a trivial PR body edit — do not wait on review-event Actions (those are intentionally disabled for security).
 2. **Antigravity (`agy`) headless** (attest as `agy`) — outside Claude tokens. Inline the diff in the prompt; `--sandbox --dangerously-skip-permissions --model gemini-3.8-flash-high`. See `pr-review-loop.md` for the verified command shape.
 3. **Cursor** (attest as `cursor`) — outside Claude tokens: in T3, `delegate_task` on a Cursor provider against the PR diff.
@@ -45,13 +52,41 @@ Every P0/P1 finding must become a **GitHub review thread on the relevant line**,
 
 Every review brief opens with the redundancy question: *does this reimplement something the framework, a dependency, or this repo already provides?*
 
+## Required specialists and the security pass
+
+A specialist is required when the diff touches its surface, and it runs in the same round as the primary, not on a later head. Any repo-required specialist (for example a repo's vendored review skill) joins the same way.
+
+### Security pass
+
+When the diff touches a trust-sensitive surface (auth, RLS or migrations, routes, MCP tools, CI workflows, shared guards, manifests, skills, dependencies; the full list is in `nevar-security-review`), the required concurrent specialist is `nevar-security-review`, if installed. Its findings join the batch with their stable ids and use the severity rule below.
+
+This pass is advisory evidence for the author and the cop. The enforced half is the Security Scan lane (P13: `review-gate`'s security lane, rule 6 in `review-gate/SKILL.md`): it is opt-in and supplies enforcement only when activated, that is, when the default branch carries `.github/workflows/review-gate-security-scan.yml`; the activation rules live there, not here. This skill never reports "security clean" from the specialist alone. Scanning that is missing, unavailable or errored is reported as unavailable or not covered, never as clean. When `nevar-security-review` is not installed, name the security pass as "not covered" in the PR's `## Review` block; do not skip it silently.
+
+## Batched findings
+
+The primary and the specialists finish first. The author merges their findings into one list, and that list is posted once as inline threads on the same head. No reviewer posts a thread mid-round on a head another reviewer in the round has not yet seen. The one exception is the GitHub bot's automatic first-head threads, which appear straight after PR creation and cannot be held: the author folds those existing threads into the batch and deduplicates them against it, and does not repost them. One push per round answers the whole batch.
+
 ## Severity and convergence
 
+- **P0/P1 (blocking) must name a violated requirement or a concrete failure.** Requirement: a plan step, a skill rule, an interface contract or a test that the diff breaks, cited by path. Failure: an input or state and the wrong output, crash or exposure it produces. A finding with neither is a P2 or a nit and does not block.
 - **P0/P1:** fix at root before merge.
 - **P2:** fix now, no defer (Matt's standing rule); a Tracker row only when the fix is a separate planned unit (a plan file exists).
 - **Nit:** answer or ignore; never a new round.
 - Done when a round has **no new P0/P1**.
-- One push per round. Cap: third P0/P1 in the same area → simplify or plan, tell Matt.
+- One push per round.
+
+### DESIGN RESET (three rounds of P0/P1 in the same area)
+
+On the third round that raises P0/P1 in the same area, stop reviewing line by line. Write in the PR what requirement the area is failing to meet and why three rounds did not converge, then choose one:
+
+- **(a) Simplify** the area so the failing class cannot occur.
+- **(b) Split** it into a plan file with its own steps.
+- **(c) Change the requirement.**
+
+A design reset is not a waiver: P0/P1 still block, no gate is skipped, and nothing merges automatically. Two limits keep it from erasing the finding that blocks:
+
+- The reset ends only when every outstanding P0/P1 from the three rounds has a recorded disposition, verified on the current head (fixed, or withdrawn by the reviewer with a stated reason). "No new P0/P1" is not enough: it says nothing about the old ones.
+- Option (c) needs the written approval of the owner of the requirement being changed, recorded in the PR, and may never remove or weaken a security, merge-gate or contract requirement. A requirement held by another owner (a plan step, an interface contract, a guard test) is changed by that owner, not by the author of the PR that failed it.
 
 ## PR body
 
@@ -67,7 +102,7 @@ The exact format is `Fallback review: <reviewer> on <sha> — verdict: <verdict>
 
 ## Plan / spec PRs
 
-One local adversarial pass **before** the first Codex review (exhaust pipeline/state/schema/auth/deploy/frontend/cross-plan classes). Then Codex.
+One local adversarial pass **before** the first Codex review (exhaust pipeline/state/schema/auth/deploy/frontend/cross-plan classes). Then Codex. This is the one exception to "one primary reviewer per round": the local pass and the bot's first-head review are two sequential rounds, never one round with two reviewers.
 
 ## After the loop
 

@@ -1,7 +1,7 @@
 ---
 name: review-gate
 description: Enforce adversarial review before merge via a trusted pull_request_target gate and PreToolUse merge guard. Use when installing review gates on a repo, when merge must wait for unresolved threads or unanswered P2s, or when doctoring whether a repo's ruleset and review-gate.yml are configured. Companion to adversarial-review and pr-merge-flow.
-version: 3.9.6
+version: 3.9.7
 author: Bernier LLC
 ---
 
@@ -66,6 +66,8 @@ aec run-script skill:review-gate reply-close.py -- -R my-org/my-app --pr 12 --th
 Name exactly one disposition: `--fixed` (writes `fixed in <head>`), `--tracked <Notion URL>` (only when the fix is a separate planned unit that already has a plan file; otherwise fix the P2 now) or `--not-a-finding <reason>`. Nothing is inferred, and fixed is never the default. `--head` must equal the PR's live head, or the helper refuses, so a reply cannot vouch for a head nobody reviewed. It refuses a thread from another PR and a `--thread` that is not a `PRRT_` id, and warns when your repo permission is below write, since the gate then counts the reply only if GitHub lists you as an owner, member or collaborator. `--dry-run` runs every check and prints the reply without posting it. Exit 0 = posted (or the dry run passed), 1 = a check failed and nothing was posted, 2 = usage or API error. It never resolves the thread and never changes labels, the body or checks: it prints the command that re-fires the gate, for you to run.
 
 3.4.0 adds `scripts/reply-close.py` (above) and `tests/test_reply_close.py`. Authors run it through `aec run-script`; it is not vendored into repos, and the workflow, checker and detector bytes are unchanged, so there is nothing to re-vendor.
+
+Upgrading to 3.9.7: adds `tests/test_adversarial_review_shape.py`, which pins the reviewer-shape rules in `adversarial-review/SKILL.md` (P12). Tests only; no workflow, checker, detector or template byte changed, so there is nothing to re-vendor.
 
 Upgrading to 3.9.6 (Security Refresh, neutral secret names): the Security Refresh template's App secrets are now `GATE_REFRESH_APP_ID` and `GATE_REFRESH_APP_PRIVATE_KEY`; 3.9.0-3.9.5 read names carrying one organization's prefix, and the comments named that organization's App and secret store. Bring your own GitHub App with `pull-requests: write`, installed on the repo, and set both secrets. Behavior is otherwise unchanged: without both secrets the mint step is skipped and `check-security-scan.py --refresh` warns on a push, exactly as before. A repo with Security Refresh installed re-runs `install-workflow.py --force` to re-copy the template (the doctor reports a differing copy until then), and a repo that had set the old names sets the new ones. No workflow, checker or detector script changed.
 
