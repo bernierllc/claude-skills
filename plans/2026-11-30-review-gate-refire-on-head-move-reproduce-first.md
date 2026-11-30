@@ -35,7 +35,7 @@ Each row's "Candidate failure" is a hypothesis. The reproduction decides which a
 
 ## P11d-1 reproduction record (2026-11-30)
 
-**Status: P11d-1 complete except case 8 (NOT RUN, reason below). One case is proven broken (3) and fixed in review-gate 3.10.2; cases 6 and 9 are the documented residual and stay.** Every row cites sandbox runs; none is inferred.
+**Status: P11d-1 complete except case 8 (NOT RUN, reason below). One case is proven broken (3) and fixed in review-gate 3.10.3; cases 6 and 9 are the documented residual and stay.** Every row cites sandbox runs; none is inferred.
 
 ### Setup
 
@@ -63,7 +63,7 @@ Each row's "Candidate failure" is a hypothesis. The reproduction decides which a
 - **Residual, stays:** cases 6 and 9. A fix needs the review triggers that were removed on purpose, or a GitHub-side merge gate; neither is in scope.
 - **Not run:** case 8, with the reason above.
 
-### The fix (P11d-3, review-gate 3.10.2)
+### The fix (P11d-3, review-gate 3.10.3)
 
 Owner: `check-security-scan.py` (`refresh()`) and `review-gate-security-refresh.yml`. When an open non-draft PR's live head has no Review Gate run, the refresh now toggles `review:refresh` as the App on any event (push, schedule, `workflow_run`), which starts the run; before, only a push nudged, and only PRs that already had runs were re-run. The template's App-token mint step is no longer gated on `push`. Without the App secrets nothing can start the run, so the refresh fails and says why (the head was pushed with `GITHUB_TOKEN`, which starts no run, and there is no App token). No SHA-only early exit, no `concurrency`, no trigger change. Tests, written first and failing before: `test_a_head_with_no_gate_run_is_nudged_on_every_event_that_finds_it`, `test_a_head_with_no_gate_run_and_no_app_token_fails_and_names_the_cause`, `test_a_head_that_has_a_gate_run_is_still_only_nudged_on_a_push`, and the mint-step test now pins `env.HAS_GATE_REFRESH_APP == 'true'`. UNPROVEN live: that the App's label events start the gate on a repo that holds the secrets (the sandbox has none).
 

@@ -958,6 +958,14 @@ class Refresh(unittest.TestCase):
                 self.assertIn("no App token", out)
                 self.assertEqual([p for p in lane.posts if "/labels" in p], [])
 
+    def test_a_finished_scan_of_a_draft_with_no_gate_run_nudges_nothing(self):
+        fix = refresh_fixture({})
+        fix["pull"]["draft"] = True  # the live PR the workflow_run branch fetches
+        rc, out = lane(fix, args=("--refresh",), EVENT="workflow_run", TITLE=self.event_title("workflow_run"),
+                       NUDGE_TOKEN="app-token")
+        self.assertEqual((rc, lane.posts), (0, []), out)
+        self.assertIn("PR #7 is a draft; skipped", out)
+
     def test_a_head_that_has_a_gate_run_is_still_only_nudged_on_a_push(self):
         for event in ("schedule", "workflow_run"):
             with self.subTest(event=event):

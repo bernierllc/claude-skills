@@ -470,6 +470,9 @@ def refresh(w):
         if pull.get("state") != "open" or w._text(pull, "head", "sha") != head:
             print(f"security refresh: PR #{pr} is closed or moved past {head[:12]}; its next scan re-runs the gate")
             return 0
+        if pull.get("draft") is True:  # marking it ready re-scans it (the scan's ready_for_review trigger)
+            print(f"security refresh: PR #{pr} is a draft; skipped")
+            return 0
         failed += [f"PR #{pr}: {why}" for why in _start_gate(w, repo, pr, head, True, nudge_token, False)]
     else:
         for pull in _pages(w, f"repos/{repo}/pulls?state=open&per_page=100"):
