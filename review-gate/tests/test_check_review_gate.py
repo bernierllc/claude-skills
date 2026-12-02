@@ -106,13 +106,17 @@ if (_repo_root / "skills-manifest.json").is_file():  # an installed skill has no
     _adv = (_repo_root / "adversarial-review" / "SKILL.md").read_text(encoding="utf-8")
     _steps = re.findall(r"^\d+\. .*$", _adv.split("\n## Reviewer order", 1)[1].split("\n## ", 1)[0], re.M)
     _chain = [re.search(r"attest as `([^`]+)`", s) for s in _steps]
-    assert len(_steps) >= 4 and all(_chain), _steps
+    assert len(_steps) >= 3 and all(_chain), _steps
     for reviewer in (m.group(1) for m in _chain):
         assert attested(reviewer) == [], reviewer
-    for _doc, _marker in ((_adv, "Allowed reviewers:"),
-                          ((_repo_root / "review-gate" / "SKILL.md").read_text(encoding="utf-8"), "- `reviewer`:")):
+    # adversarial-review documents only the live chain (no agy/antigravity), which the checker still accepts, so its
+    # tokens must be a subset; review-gate documents the checker's full list and must equal it.
+    for _doc, _marker, _strict in ((_adv, "Allowed reviewers:", False),
+                                   ((_repo_root / "review-gate" / "SKILL.md").read_text(encoding="utf-8"),
+                                    "- `reviewer`:", True)):
         _line = next(x for x in _doc.splitlines() if _marker in x).split(_marker, 1)[1].split("Allowed verdicts", 1)[0]
-        assert tuple(re.findall(r"`([a-z-]+)`", _line)) == g.FALLBACK_REVIEWERS, (_marker, _line)
+        _tokens = tuple(re.findall(r"`([a-z-]+)`", _line))
+        assert (_tokens == g.FALLBACK_REVIEWERS) if _strict else set(_tokens) <= set(g.FALLBACK_REVIEWERS), (_marker, _line)
     # Every attestation example the skills print passes the checker for the head it names, and the skill says the
     # SHA is the full 40-hex OID, which is what the checker enforces (a 7+ hex prefix is only the P2 closing token).
     _review_gate_doc = (_repo_root / "review-gate" / "SKILL.md").read_text(encoding="utf-8")
