@@ -16,14 +16,13 @@ The accepted reviewer tokens are a hard-coded tuple (`FALLBACK_REVIEWERS`) writt
 - `review-gate/SKILL.md` line 101 (upgrade note) and line 254 (the `reviewer` token list): remove the two tokens, add a short upgrade note.
 - `review-gate/tests/test_check_review_gate.py` line 92 loop, plus a new case: an `agy` or `antigravity` attestation is rejected. Line 112 comment and the subset check go back to strict equality with adversarial-review's documented tokens.
 - `plans/review-gate-cursor-reviewer-token.md` lines 7 and 9: historical text; add a one-line note that the chain no longer includes agy rather than rewriting history.
-- `lint-review-body.py` still accepts the tokens per the requester's report, but it is not in this repo. Locate its owner (likely agents-environment-config) before editing and route it to that repo's cop; grep every copy.
+- `lint-review-body.py` (skill copy and `scripts/` mirror): no edit; it follows the checker. Add one test that the linter rejects an `agy` line. Vendored copies elsewhere (for example the agents-environment-config copy) are refreshed by the re-vendor step below, not hand-edited.
 - Vendored `review-gate.yml` / checker copies in other repos: they stay on the old tuple until re-vendored; that goes through each repo's cop with the existing re-vendor plan (`review-gate-stale-vendor-fleet.md`), not a new mechanism.
 
 ## Steps
 
-1. Edit the checker, its mirror and `SKILL.md`; tighten the tests (rejection case, equality restored).
+1. Edit the checker, its mirror and `SKILL.md`; tighten the tests (rejection cases for the checker and the linter, equality restored).
 2. Bump review-gate and refresh `skills-manifest.json` with the generator; run the repo checks.
-3. Route the `lint-review-body.py` change to its owner.
-4. Fold re-vendoring into the stale-vendor-fleet plan.
+3. Fold re-vendoring into the stale-vendor-fleet plan.
 
 Compatibility: an in-flight PR carrying an `agy` attestation would start failing the gate after re-vendor. Acceptable: the reviewer is forbidden, and the author re-runs the review with Codex, Cursor or Claude Sonnet.
