@@ -2,6 +2,8 @@
 
 Status: in-repo steps 1-3 and the SKILL.md half of step 4 done in review-gate 3.5.0 and adversarial-review 2.3.0 (BP-GATE-CURSOR). Re-vendoring into other repos happens per repo through `install-workflow.py --force` and that repo's cop; `~/.claude/references/` prose is outside this repo.
 
+Note (2026-12-02): the chain no longer includes agy. adversarial-review 2.7.0 removed it and review-gate 4.0.0 stopped accepting the `agy` and `antigravity` tokens (plans/2026-12-02-review-gate-drop-agy-tokens.md). The text below is the 2026-11-16 history.
+
 ## Why
 
 The reviewer fallback chain is now **Codex → agy → Cursor → Claude**, with no spend (Matt, 2026-11-16: "we have a fallback for a reason - fallback from Codex, to agy, to cursor, then to claude. If we are out everywhere, we have to wait till something has credits.").

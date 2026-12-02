@@ -89,18 +89,19 @@ def attested(reviewer, sha=head, verdict="clean"):
     return g.evaluate(pr(body=body, headRefOid=head, reviews={"nodes": []}))
 
 
-for reviewer in ("codex", "agy", "antigravity", "cursor", "superpowers", "claude-sonnet"):
+for reviewer in g.FALLBACK_REVIEWERS:
     for sha in (head, head[:7], head[:8], head[:12]):
         for verdict in ("clean", "findings fixed"):
             result = attested(reviewer, sha, verdict)
             assert (result == []) == (sha == head), (sha, result)
 # near-miss reviewer tokens fail, and the failure lists every allowed reviewer
-for reviewer in ("cursor-agent", "cursors", "cursor auto", "sonnet", ""):
+# retired Antigravity tokens fail too (Matt, 2026-12-02: never a reviewer)
+for reviewer in ("agy", "antigravity", "cursor-agent", "cursors", "cursor auto", "sonnet", ""):
     result = attested(reviewer)
     assert result and g.REVIEWER_CHOICES in result[-1], (reviewer, result)
 
 # The documented fallback chain and the gate cannot drift: each step of adversarial-review's "Reviewer order"
-# names the token it attests as, and the gate accepts it; review-gate's "allowed reviewers" list equals the checker's, adversarial-review's is a subset.
+# names the token it attests as, and the gate accepts it; both skills' "allowed reviewers" lists equal the checker's.
 _repo_root = Path(__file__).resolve().parents[2]
 if (_repo_root / "skills-manifest.json").is_file():  # an installed skill has no adversarial-review beside it
     _adv = (_repo_root / "adversarial-review" / "SKILL.md").read_text(encoding="utf-8")
@@ -109,16 +110,12 @@ if (_repo_root / "skills-manifest.json").is_file():  # an installed skill has no
     assert len(_steps) >= 3 and all(_chain), _steps
     for reviewer in (m.group(1) for m in _chain):
         assert attested(reviewer) == [], reviewer
-    # adversarial-review documents only the live chain (no agy/antigravity), which the checker still accepts, so its
-    # tokens must be a subset; review-gate documents the checker's full list and must equal it.
-    for _doc, _marker, _strict in ((_adv, "Allowed reviewers:", False),
-                                   ((_repo_root / "review-gate" / "SKILL.md").read_text(encoding="utf-8"),
-                                    "- `reviewer`:", True)):
+    # Both skills document exactly the checker's list.
+    for _doc, _marker in ((_adv, "Allowed reviewers:"),
+                          ((_repo_root / "review-gate" / "SKILL.md").read_text(encoding="utf-8"), "- `reviewer`:")):
         _line = next(x for x in _doc.splitlines() if _marker in x).split(_marker, 1)[1].split("Allowed verdicts", 1)[0]
         _tokens = tuple(re.findall(r"`([a-z-]+)`", _line))
-        _chain_tokens = {m.group(1) for m in _chain}
-        # A non-strict list must still name every step of the live chain, so an emptied or truncated list fails.
-        assert (_tokens == g.FALLBACK_REVIEWERS) if _strict else _chain_tokens <= set(_tokens) <= set(g.FALLBACK_REVIEWERS), (_marker, _line)
+        assert _tokens == g.FALLBACK_REVIEWERS, (_marker, _line)
     # Every attestation example the skills print passes the checker for the head it names, and the skill says the
     # SHA is the full 40-hex OID, which is what the checker enforces (a 7+ hex prefix is only the P2 closing token).
     _review_gate_doc = (_repo_root / "review-gate" / "SKILL.md").read_text(encoding="utf-8")
@@ -156,25 +153,25 @@ for bad in (
     assert g.evaluate(pr(headRefOid=head, reviews=no_reviews, comments={"nodes": [bad]})), bad
 
 invalid_lines = (
-    "agy headless round 1\nhead: 89cda061",  # old independent keyword/SHA format
-    "agy review completed on 89cda061",  # keyword-only, same line
-    "Fallback review: agy on deadbee — verdict: clean",  # stale SHA
-    "Fallback review: agy on 89cda061ffff — verdict: clean",  # shares 7 chars only
-    "Fallback review: agy on 89cda0 — verdict: clean",  # too short
-    f"Fallback review: agy on {head}0 — verdict: clean",  # too long
-    "Fallback review: agy on 89cda061 — verdict: pending",
-    "Fallback review: agy on 89cda061 — verdict: clean (pending)",
-    "Pending: Fallback review: agy on 89cda061 — verdict: clean",
-    "Fallback review: agy on 89cda061 — verdict: clean RUNNING",
-    "TODO Fallback review: agy on 89cda061 — verdict: findings fixed",
-    "Fallback review: agy on\n89cda061 — verdict: clean",  # split line
+    "codex headless round 1\nhead: 89cda061",  # old independent keyword/SHA format
+    "codex review completed on 89cda061",  # keyword-only, same line
+    "Fallback review: codex on deadbee — verdict: clean",  # stale SHA
+    "Fallback review: codex on 89cda061ffff — verdict: clean",  # shares 7 chars only
+    "Fallback review: codex on 89cda0 — verdict: clean",  # too short
+    f"Fallback review: codex on {head}0 — verdict: clean",  # too long
+    "Fallback review: codex on 89cda061 — verdict: pending",
+    "Fallback review: codex on 89cda061 — verdict: clean (pending)",
+    "Pending: Fallback review: codex on 89cda061 — verdict: clean",
+    "Fallback review: codex on 89cda061 — verdict: clean RUNNING",
+    "TODO Fallback review: codex on 89cda061 — verdict: findings fixed",
+    "Fallback review: codex on\n89cda061 — verdict: clean",  # split line
     "Fallback review: claude on 89cda061 — verdict: clean",  # ambiguous identity
     "Fallback review: someone on 89cda061 — verdict: clean",
-    "Fallback review: agy on 89cda061 — verdict: unknown",
-    "https://example.com/Fallback review: agy on 89cda061 — verdict: clean",
-    "[Fallback review: agy on 89cda061 — verdict: clean](https://example.com)",
+    "Fallback review: codex on 89cda061 — verdict: unknown",
+    "https://example.com/Fallback review: codex on 89cda061 — verdict: clean",
+    "[Fallback review: codex on 89cda061 — verdict: clean](https://example.com)",
     # full head, so only the verdict or reviewer name can reject these
-    f"Fallback review: agy on {head} — verdict: findings",
+    f"Fallback review: codex on {head} — verdict: findings",
     f"Fallback review: none on {head} — verdict: clean",
     f"Fallback review: codex-bot on {head} — verdict: clean",
 )
@@ -183,7 +180,7 @@ for line in invalid_lines:
         pr(body=f"## Review\n\n{line}\n", headRefOid=head, reviews={"nodes": []})
     ), line
 
-attestation = f"Fallback review: agy on {head} — verdict: clean"
+attestation = f"Fallback review: codex on {head} — verdict: clean"
 # Strict PR-body grammar (Program 19:10, #105): no Markdown parsing, a physical-line allow-list.
 R = "## Review"
 ok_bodies = (
@@ -270,8 +267,8 @@ assert g.evaluate(pr(body=f"{R}  \n\n{attestation}\n", headRefOid=head, reviews=
 # the attestation names the full 40-hex head: any prefix (grindable) or a different head fails
 assert g.review_section_names_fallback(f"{R}\n{attestation}", head[:7]) is False
 for short in (head[:7], head[:12], head[:39]):
-    assert not g.review_section_names_fallback(f"{R}\n\nFallback review: agy on {short} — verdict: clean\n", head), short
-assert g.review_section_names_fallback(f"{R}\n\nFallback review: agy on {head.upper()} — verdict: clean\n", head)
+    assert not g.review_section_names_fallback(f"{R}\n\nFallback review: codex on {short} — verdict: clean\n", head), short
+assert g.review_section_names_fallback(f"{R}\n\nFallback review: codex on {head.upper()} — verdict: clean\n", head)
 assert g.review_section_names_fallback(f"{R}\n\n{attestation}\n", head)
 # <details> anywhere: an unclosed one collapses the section that follows
 for line in ("<details>", "<DETAILS open>", "text <details>", "<details><summary>x</summary>"):
@@ -327,7 +324,7 @@ try:
         f"{R}\n\n{attestation}\n\nx <!-- y\n",  # comment after the region
         f"<script>\n\n{R}\n\n{attestation}\n",  # raw HTML
         f"x <details>\n\n{R}\n\n{attestation}\n",  # details mid-line
-        f"{R}\n\nFallback review: agy on 89cda06f — verdict: clean\n",  # stale SHA
+        f"{R}\n\nFallback review: codex on 89cda06f — verdict: clean\n",  # stale SHA
     ]
     for body in single_rule:
         mg.gate.pr_payload = lambda *a, _b=body, **k: pr(body=_b, headRefOid=head, reviews={"nodes": []})
