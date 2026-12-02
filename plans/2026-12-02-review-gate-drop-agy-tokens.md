@@ -13,7 +13,7 @@ The accepted reviewer tokens are a hard-coded tuple (`FALLBACK_REVIEWERS`) writt
 ## Affected surfaces
 
 - `review-gate/scripts/check-review-gate.py` line 62 and its mirror `scripts/check-review-gate.py`: drop `agy` and `antigravity` from `FALLBACK_REVIEWERS`, and from the failure message that lists tokens.
-- `review-gate/SKILL.md` line 101 (upgrade note) and line 254 (the `reviewer` token list): remove the two tokens, add a short upgrade note.
+- `review-gate/SKILL.md` line 254 (the current `reviewer` token list): remove the two tokens. Keep the line 101 upgrade note as history (it records what 3.5.0 introduced when the chain was Codex, agy, Cursor, Claude Sonnet) and add a new upgrade note for the release that retires `agy` and `antigravity`.
 - `review-gate/tests/test_check_review_gate.py` line 92 loop, plus a new case: an `agy` or `antigravity` attestation is rejected. Line 112 comment and the subset check go back to strict equality with adversarial-review's documented tokens.
 - `plans/review-gate-cursor-reviewer-token.md` lines 7 and 9: historical text; add a one-line note that the chain no longer includes agy rather than rewriting history.
 - `lint-review-body.py` (skill copy and `scripts/` mirror): no edit; it follows the checker. Add one test that the linter rejects an `agy` line. Vendored copies elsewhere (for example the agents-environment-config copy) are refreshed by the re-vendor step below, not hand-edited.
