@@ -100,7 +100,7 @@ for reviewer in ("cursor-agent", "cursors", "cursor auto", "sonnet", ""):
     assert result and g.REVIEWER_CHOICES in result[-1], (reviewer, result)
 
 # The documented fallback chain and the gate cannot drift: each step of adversarial-review's "Reviewer order"
-# names the token it attests as, and the gate accepts it; both skills' "allowed reviewers" lists equal the checker's.
+# names the token it attests as, and the gate accepts it; review-gate's "allowed reviewers" list equals the checker's, adversarial-review's is a subset.
 _repo_root = Path(__file__).resolve().parents[2]
 if (_repo_root / "skills-manifest.json").is_file():  # an installed skill has no adversarial-review beside it
     _adv = (_repo_root / "adversarial-review" / "SKILL.md").read_text(encoding="utf-8")
