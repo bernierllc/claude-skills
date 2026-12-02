@@ -2,7 +2,7 @@
 
 Plan files in this directory, one line each.
 
-- [Review Gate: stop accepting the `agy` and `antigravity` reviewer tokens](2026-12-02-review-gate-drop-agy-tokens.md): planned; follow-up to adversarial-review 2.7.0 (#184). Tracker: PLACE row, link added on creation.
+- [Review Gate: stop accepting the `agy` and `antigravity` reviewer tokens](2026-12-02-review-gate-drop-agy-tokens.md): done in review-gate 4.0.0; follow-up to adversarial-review 2.7.0 (#184). Tracker: PLACE row, link added on creation.
 - [Review Gate: add a `cursor` reviewer token](review-gate-cursor-reviewer-token.md): in-repo part done in review-gate 3.5.0 / adversarial-review 2.3.0; re-vendoring into repos goes through each repo's cop.
 - [pr-guard: superseded-check handling and the `--auto` block message](pr-guard-rollup-and-auto-message.md): planned; review-gate 3.2.8 has shipped, but no code until Matt or the Program Cop says go.
 - [pr-guard: stop shell-string parsing from regressing; fix the 1.5.1 false blocks](pr-guard-shell-parsing-design.md): planned; issue #124. Tracker: https://app.notion.com/p/PR-GUARD-PARSE-DESIGN-stop-pr-guard-shell-parsing-regressing-fix-1-5-1-false-blocks-claude-skills-41e4efecc95a81d4a4eaee2e047a64ed (Owner Needs-PM).

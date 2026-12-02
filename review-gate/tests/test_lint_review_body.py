@@ -189,3 +189,9 @@ assert rc == 1 and "under a later ## Notes heading" in out, out
 rc, out = lint_cli(OK)
 assert rc == 0 and "## Notes heading" not in out, out
 print("lint notes hint ok")
+
+# a retired Antigravity attestation is not an attestation (review-gate 4.0.0)
+for retired in ("agy", "antigravity"):
+    rc, out = lint_cli(body(f"Fallback review: {retired} on {HEAD} — verdict: clean"))
+    assert rc == 1 and "is not an exact attestation" in out, (retired, out)
+print("lint retired reviewer ok")

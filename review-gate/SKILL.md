@@ -1,7 +1,7 @@
 ---
 name: review-gate
 description: Enforce adversarial review before merge via a trusted pull_request_target gate and PreToolUse merge guard. Use when installing review gates on a repo, when merge must wait for unresolved threads or unanswered P2s, or when doctoring whether a repo's ruleset and review-gate.yml are configured. Companion to adversarial-review and pr-merge-flow.
-version: 3.10.4
+version: 4.0.0
 author: Bernier LLC
 ---
 
@@ -65,6 +65,8 @@ aec run-script skill:review-gate reply-close.py -- -R my-org/my-app --pr 12 --th
 Name exactly one disposition: `--fixed` (writes `fixed in <head>`), `--tracked <Notion URL>` (only when the fix is a separate planned unit that already has a plan file; otherwise fix the P2 now) or `--not-a-finding <reason>`. Nothing is inferred, and fixed is never the default. `--head` must equal the PR's live head, or the helper refuses, so a reply cannot vouch for a head nobody reviewed. It refuses a thread from another PR and a `--thread` that is not a `PRRT_` id, and warns when your repo permission is below write, since the gate then counts the reply only if GitHub lists you as an owner, member or collaborator. `--dry-run` runs every check and prints the reply without posting it. Exit 0 = posted (or the dry run passed), 1 = a check failed and nothing was posted, 2 = usage or API error. It never resolves the thread and never changes labels, the body or checks: it prints the command that re-fires the gate, for you to run.
 
 3.4.0 adds `scripts/reply-close.py` (above) and `tests/test_reply_close.py`. Authors run it through `aec run-script`; it is not vendored into repos, and the workflow, checker and detector bytes are unchanged, so there is nothing to re-vendor.
+
+Upgrading to 4.0.0 (Antigravity tokens retired): the checker no longer accepts `agy` or `antigravity` in a fallback attestation, so `FALLBACK_REVIEWERS` is `codex`, `cursor`, `superpowers`, `claude-sonnet` (Antigravity is never a reviewer; adversarial-review 2.7.0 dropped it from the chain). Breaking: a PR whose body still attests `agy` or `antigravity` fails the gate once its repo re-vendors; rerun the review with Codex, Cursor or Claude Sonnet and attest that. Consuming repos re-vendor with `install-workflow.py --force` through their cop (plans/review-gate-stale-vendor-fleet.md). The 3.5.0 note below is history.
 
 Upgrading to 3.10.1 (shared detector map is repo-neutral): `scripts/check-forged-gate-names.py` no longer pins `Notion Sync`, a check name that belongs to one consuming repo (claude-skills #152 added it to the shared map, so every installing repo carried it). The map now holds only `Review Gate` and `PRs into main must come from staging`. A repo that wants its own trusted check name protected sets `EXTRA_PROTECTED_CHECKS` in the step that runs the detector, as a JSON object `{"<check name>": [["<workflow path>", "<event>"]]}`; names match exactly, an entry can only add a name (redefining a shared one, an empty value, or a value that does not parse or is not valid UTF-8 exits 2), and the Review Gate wrapper still checks only `Review Gate`. A repo that relied on the `Notion Sync` pin sets `EXTRA_PROTECTED_CHECKS='{"Notion Sync": [[".github/workflows/notion-sync.yml", "pull_request_target"]]}'` on its `main-via-staging.yml` detector step BEFORE re-vendoring, or loses that protection. `install-workflow.py --force` replaces the 3.7.0-3.9.7 detector (a known older copy). Re-run `install-workflow.py --force` and commit the whole `.claude/skills/review-gate` directory; a repo that pins the detector's sha256 (aec's `main-via-staging.yml`) re-pins it.
 
@@ -251,7 +253,7 @@ Fallback attestations use exactly this format (plain text on its own line inside
 Fallback review: <reviewer> on <sha> — verdict: <verdict>
 ```
 
-- `reviewer`: `codex` (a local Codex review, such as T3 Codex high, that the GitHub Codex bot did not post), `agy`, `antigravity`, `cursor`, `superpowers`, or `claude-sonnet`.
+- `reviewer`: `codex` (a local Codex review, such as T3 Codex high, that the GitHub Codex bot did not post), `cursor`, `superpowers`, or `claude-sonnet`.
 - `sha`: the current `headRefOid` in full (40 hex characters). A prefix does not count: a short one can be ground onto an unreviewed commit.
 - `verdict`: `clean` or `findings fixed`; attest only after the review completed and any findings were fixed.
 

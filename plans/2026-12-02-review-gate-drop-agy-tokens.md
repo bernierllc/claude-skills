@@ -1,6 +1,6 @@
 # Review Gate: stop accepting the `agy` and `antigravity` reviewer tokens
 
-Status: planned. Follow-up to adversarial-review 2.7.0 (PR #184, merged as 5aa43a9), which removed Antigravity from the review chain.
+Status: steps 1-3 done in review-gate 4.0.0 and adversarial-review 2.7.1; consuming repos pick it up through the stale-vendor-fleet re-vendor. Follow-up to adversarial-review 2.7.0 (PR #184, merged as 5aa43a9), which removed Antigravity from the review chain.
 
 ## Why
 
