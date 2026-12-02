@@ -116,7 +116,9 @@ if (_repo_root / "skills-manifest.json").is_file():  # an installed skill has no
                                     "- `reviewer`:", True)):
         _line = next(x for x in _doc.splitlines() if _marker in x).split(_marker, 1)[1].split("Allowed verdicts", 1)[0]
         _tokens = tuple(re.findall(r"`([a-z-]+)`", _line))
-        assert (_tokens == g.FALLBACK_REVIEWERS) if _strict else set(_tokens) <= set(g.FALLBACK_REVIEWERS), (_marker, _line)
+        _chain_tokens = {m.group(1) for m in _chain}
+        # A non-strict list must still name every step of the live chain, so an emptied or truncated list fails.
+        assert (_tokens == g.FALLBACK_REVIEWERS) if _strict else _chain_tokens <= set(_tokens) <= set(g.FALLBACK_REVIEWERS), (_marker, _line)
     # Every attestation example the skills print passes the checker for the head it names, and the skill says the
     # SHA is the full 40-hex OID, which is what the checker enforces (a 7+ hex prefix is only the P2 closing token).
     _review_gate_doc = (_repo_root / "review-gate" / "SKILL.md").read_text(encoding="utf-8")
