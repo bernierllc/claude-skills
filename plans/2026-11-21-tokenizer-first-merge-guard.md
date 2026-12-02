@@ -94,9 +94,9 @@ Segments split on control operators (`;`, `&&`, `||`, `|`, `|&`, `&`, newline) a
 1. An unquoted `<<` or `<<-` while the scanner's bracket stack is not empty.
 2. A non-empty stack at the end of a line on which a heredoc body is pending.
 3. A mismatched closer in input that holds a heredoc operator.
-4. An unquoted `#` inside brackets in input that holds a heredoc operator.
+4. An unquoted `#` while the stack is not empty, in input that holds a heredoc operator, unless it comes straight after `$` or `${` (so `$#` and `${#x}` are exempt).
 
-The denial text contains `heredoc inside a substitution`. The 31 probes are corpus rows in both guards, each with the rc that plan states. **Cost:** `gh pr create --body "$(cat <<'EOF' … EOF)"` and `git commit -m "$(cat <<'EOF' … EOF)"` are denied whatever the body holds, because the scanner cannot prove where such a body ends; the user writes the body to a file (`git commit -F <file>`, `gh pr create --body-file <file>`), which the denial names.
+The denial text contains `heredoc inside a substitution`. The 31 probes are corpus rows in both guards. After implementation every one must return rc 2 with `heredoc inside a substitution` in stderr; the amendment's today-rc column is historical baseline evidence only and is never copied into an assertion. One allow test is pinned in both guards: `echo ${#x}; cat <<'EOF'` newline `text` newline `EOF` is allowed. **Cost:** `gh pr create --body "$(cat <<'EOF' … EOF)"` and `git commit -m "$(cat <<'EOF' … EOF)"` are denied whatever the body holds, because the scanner cannot prove where such a body ends; the user writes the body to a file (`git commit -F <file>`, `gh pr create --body-file <file>`), which the denial names. The same clauses also deny, through `main()` with rc 2 and the string, these stated-cost cases: `${x#pat}`, `${x##pat}`, `$((16#ff))`, a comment inside a substitution, a shift in `$((1<<2))`, and a pattern in `${y//<</z}`.
 
 **Wrapper policy.** The shared module applies the #124 plan's Rule A and Rule B. Rule A's list (every later word is a candidate command) is at least every wrapper 3.2.18 denies: `env`, `sudo`, `doas`, `su`, `nice`, `ionice`, `timeout`, `xargs`, `nohup`, `time`, `exec`, `builtin`, `command`, `stdbuf`, `setsid`, `chroot`, `watch`, `find -exec` and its siblings, `ssh`, `docker|podman|kubectl exec`. Absolute and relative paths to any of them (`/usr/bin/env`, `./bash`) count.
 
@@ -141,7 +141,7 @@ Each denial names the rule and, for R4 to R6 and R9, the construct from `Unresol
 
 ### 3. Fail closed on a crash or a missing module
 
-A hook that exits with anything but 2 lets the command run. Today merge-guard's `__main__` catches `BaseException` and exits 2, but pr-guard's `__main__` logs and re-raises, so a crash exits 1 and the merge runs.
+A hook that exits with anything but 2 lets the command run. Today merge-guard's `__main__` catches `BaseException` and exits 2. Current main's pr-guard catches `Exception` and exits 2 (a JSON-array payload and a list-valued command both give rc 2), so ordinary crashes already deny. The remaining work is covering `BaseException`, missing modules, invalid JSON and deadlines in pr-guard, while preserving the existing ordinary-exception denial.
 
 - A second mirrored file, `hook_runtime.py`, ships byte-identical in both skills' `scripts/` (same mirror test). It holds `run_hook(main, alarm_s)`, which both guards' `__main__` call. `main` is the guard's own function from the parsed payload to a verdict (it decides which tool calls it checks, below), and `alarm_s` is section 4's alarm. It catches `BaseException`, prints a denial naming the exception, and exits 2. A `SystemExit` passes through only for codes 0 and 2.
 - **Unreadable hook input denies.** pr-guard's `main` returns 0 today when stdin is not JSON (`except ValueError: return 0`); `run_hook` reads stdin itself and denies instead, for both guards. merge-guard already denies it (3.2.20).
@@ -234,7 +234,7 @@ Each row's result today was checked on `origin/main` c340a5d (review-gate 4.0.0,
 | #139 round 4 | `bash <<'EOF'` newline `gh pr merge 7` newline `EOF` (quoted delimiter, body runs) | deny | deny (R1, nested) |
 | #139 round 4 | `git commit -m "$(cat <<'EOF'` newline `run gh pr merge 7` newline `EOF` newline `)"` | deny today (R3: the body inside the substitution becomes the message) and after (R7, same hint) | allow today; **new deny** (R7: a heredoc inside a substitution) |
 | amendment | `git commit -m "$(cat <<'EOF'` newline `fix: x` newline `EOF` newline `)"`; `gh pr create --title t --body "$(cat <<'EOF'` newline `text` newline `EOF` newline `)"` | allow today; **new deny** (R7) | allow today; **new deny** (R7). The cost of the fail-closed rule (section 1) |
-| amendment | the 31 probes of `plans/2026-11-22-pr-guard-fail-closed-tokenizer.md`, each as its exact command | the rc that plan states | the rc that plan states |
+| amendment | the 31 probes of `plans/2026-11-22-pr-guard-fail-closed-tokenizer.md`, each as its exact command | rc 2 with `heredoc inside a substitution` | rc 2 with `heredoc inside a substitution` |
 | #139 round 4 | `gh pr comment 5 --body-file - <<'EOF'` newline `@codex review` newline `EOF`; the same with an unquoted `<<EOF`; `gh pr comment 5 --body-file - <<< '@codex review'`; `cat > b.md <<'EOF'` newline `@codex review` newline `EOF` newline `gh pr comment 5 -F b.md`; `gh pr comment 5 --body 'please @codex review'` | allow (merge-guard has no comment rule) | deny, today and after (R10 reads the `Heredoc`; today's `codex_mention_post` stays) |
 | #139 round 4 | `gh pr comment 5 --body "$(cat <<'EOF'` newline `@codex review` newline `EOF` newline `)"` | allow today; **new deny** (R7) | deny, today and after (today's `codex_mention_post`; R7 denies it too) |
 | #139 round 5 | `gh -R o/r pr merge 7 # review-gate-ok: test` (override honored: gate checks waived) | allow (rc 0), in both readers | deny (R1, then the flag rules: `--match-head-commit`; `review-gate-ok` is not pr-guard's marker) |
@@ -252,7 +252,7 @@ The table is the minimum. The implementing PR also feeds every row into the pari
 
 ### Parity corpus: the release differential
 
-The corpus is a list of exact command strings, each with its `tool_name` where the row has one, kept per skill: `pr-merge-flow/tests/fixtures/pr_guard_inputs.txt` (the #127 corpus, extended) and a new `review-gate/tests/fixtures/merge_guard_corpus.txt`. It holds: (1) every command in every deny test of that guard's existing suites; (2) every command in every row and allow row of the table above, spelled exactly; (3) the four round-3 probes of section 0, each as the exact command and payload; (4) the round-5 override and R8 rows; (5) the 31 probes of the fail-closed amendment, each with its stated rc. A corpus line is never edited or dropped to make a test pass; removing one needs a stated reason in the PR.
+The corpus is a list of exact command strings, each with its `tool_name` where the row has one, kept per skill: `pr-merge-flow/tests/fixtures/pr_guard_inputs.txt` (the #127 corpus, extended) and a new `review-gate/tests/fixtures/merge_guard_corpus.txt`. It holds: (1) every command in every deny test of that guard's existing suites; (2) every command in every row and allow row of the table above, spelled exactly; (3) the four round-3 probes of section 0, each as the exact command and payload; (4) the round-5 override and R8 rows; (5) the 31 probes of the fail-closed amendment, each expecting rc 2 after implementation (the amendment's historical today-rc is never asserted). A corpus line is never edited or dropped to make a test pass; removing one needs a stated reason in the PR.
 
 One test uses it:
 
