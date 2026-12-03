@@ -85,6 +85,11 @@ BLOCKED = [
     "npx --offline -yc 'git reset --hard'",
     "npx --offline -c 'echo safe \\' -c 'git reset --hard'",
     "npx -cy 'git reset --hard'",
+    # Codex round 24: npm expands the abbreviation --c (and --ca, --cal) to --call
+    "npx --c 'git reset --hard'",
+    "npx --c='git reset --hard'",
+    "npx --call 'echo safe' --c 'git reset --hard'",
+    "npx --cal 'git reset --hard'",
 ]
 ALLOWED = [
     "env -u GIT_CONFIG git status",  # Codex round 20: an unset is not a config override
