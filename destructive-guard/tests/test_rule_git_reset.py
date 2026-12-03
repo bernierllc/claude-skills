@@ -41,6 +41,22 @@ def test_config_alias_is_checked_as_what_it_runs(aliased, cmd):
     assert "reset --hard" in G.check(cmd, aliased)
 
 
+@pytest.mark.parametrize("cmd", [
+    # Codex round 12 on #188: the alias lookup reads config from before the command runs
+    "git config alias.reviewwipe 'reset --hard' && git reviewwipe",
+    "git config --file .git/config alias.x 'reset --hard'; git x",
+    "echo '[alias] x = reset --hard' >> .git/config; git x",
+    "git config alias.y 'reset --hard' && bash -c 'git y'",
+])
+def test_alias_defined_earlier_in_the_command(aliased, cmd):
+    assert G.check(cmd, aliased)
+
+
+def test_config_change_does_not_block_builtins(aliased):
+    assert G.check("git config user.name x && git status", aliased) is None
+    assert G.check("git st", aliased) is None
+
+
 def test_harmless_alias_and_unknown_dir(aliased):
     assert G.check("git st", aliased) is None
     assert G.check("cd \"$d\"; git st", aliased)  # the alias cannot be looked up without the directory

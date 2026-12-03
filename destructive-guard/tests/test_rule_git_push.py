@@ -63,3 +63,15 @@ def test_repo_config_that_picks_the_refspec(tmp_path, key, value, blocked):
     subprocess.run(["git", "init", "-q", "-b", "feat/x", str(tmp_path)], check=True)
     subprocess.run(["git", "-C", str(tmp_path), "config", key, value], check=True)
     assert bool(G.check("git push origin", str(tmp_path))) is blocked
+
+
+@pytest.mark.parametrize("cmd, blocked", [
+    # Codex round 12 on #188: a config written earlier in the command can choose what a bare push pushes
+    ("git config remote.origin.push +HEAD:main && git push origin", True),
+    ("git config push.default matching; git push", True),
+    ("git config user.name x && git push origin feat/x", False),
+])
+def test_push_config_written_earlier_in_the_command(tmp_path, cmd, blocked):
+    import subprocess
+    subprocess.run(["git", "init", "-q", "-b", "feat/x", str(tmp_path)], check=True)
+    assert bool(G.check(cmd, str(tmp_path))) is blocked

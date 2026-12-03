@@ -44,6 +44,8 @@ BLOCKED = [
     # Codex round 11 on #188: -I puts input anywhere, `--` included; config from the environment
     "printf '%s\\n' -rf | xargs -I{} rm {} -- /Users/x/projects/victim", "ls | xargs -I% git % --hard",
     "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.push GIT_CONFIG_VALUE_0=+HEAD:main git push origin",
+    # Codex round 12 on #188: env -S rebuilds the words, which must not drop the xargs in front
+    "printf '%s\\n' --hard | xargs -I{} env -S 'git reset {}'", "ls | xargs env -S 'rm -r'",
 ]
 ALLOWED = [
     "git commit -m 'never git reset --hard'",

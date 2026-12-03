@@ -265,6 +265,9 @@ def implied_push_blocks(d, opts):
     """With no refspec on the command line, config chooses what `git push` pushes: a block unless it is plain."""
     if any(o.startswith(("-c", "--config-env")) for o in opts):
         return "`git push` with no refspec: a config set on the command line can choose what it pushes: name the refspec"
+    if _config_written:
+        return "`git push` with no refspec: this command also changes git config, which can choose what it " \
+               "pushes: name the refspec"
     if d is None:
         return None  # the HEAD check that follows fails closed on its own
     try:
@@ -374,11 +377,17 @@ def git_commands():
     return frozenset(r.stdout.split()) if r.returncode == 0 else frozenset()
 
 
+# Text that can change git config before a later command in the same invocation runs: a `git ... config`, or a
+# config file named outright. Lookups made now read the config from before the command, so they are not trusted.
+CONFIG_WRITE = re.compile(r"\bgit\b[^;&|\n()]*\sconfig\b|gitconfig|\.git/config|git/config|\.git/modules")
+_config_written = False  # set by check() at depth 0 for the whole command, nested shells and aliases included
+
+
 def git_alias(sub, d):
     """The alias `git <sub>` runs in directory d: '' for none, None when the guard cannot tell."""
     if sub in git_commands() or sub in GIT_DECIDING:
         return ""
-    if d is None or not os.path.isdir(d):
+    if d is None or not os.path.isdir(d) or _config_written:
         return None
     try:
         r = subprocess.run(["git", "config", "--get", f"alias.{sub}"], cwd=d, capture_output=True, text=True,
@@ -845,7 +854,10 @@ def unresolved_blocks(raw, rargv, spec):
     if expands(rargv[0]):
         return f"cannot tell which command `{rargv[0].translate(_unhide)}` runs: name the command literally"
     name = tool_name(rargv[0].translate(_unhide))
-    behind = raw[:len(raw) - len(rargv)] if raw[len(raw) - len(rargv):] == rargv else []
+    # unwrap() rebuilt the words (`env -S '...'`) when they are not a suffix of raw: then every raw word, split
+    # the way -S splits it, counts as context, so an xargs or GIT_CONFIG in front is never lost
+    behind = raw[:len(raw) - len(rargv)] if raw[len(raw) - len(rargv):] == rargv \
+        else [p for w in raw for p in w.split()]
     if name == "git" and any(w.translate(_unhide).startswith("GIT_CONFIG") for w in behind):
         return "`git` with `GIT_CONFIG*` set on the command: config from the environment can change what git runs"
     xargs = [os.path.basename(w.translate(_unhide)) == "xargs" for w in behind]
@@ -1047,6 +1059,9 @@ def check(cmd, cwd, depth=0, waived=None):
     """
     if depth > MAX_DEPTH:
         return "command nests shells/substitutions too deeply to check"
+    if depth == 0:  # shortcut: one flag per top-level command; nested checks see the outer command's text
+        global _config_written
+        _config_written = bool(CONFIG_WRITE.search(cmd))
     # A comment ending in a backslash: where the quoting can't be followed (a quoted heredoc fed to a shell,
     # `bash -c '...'`), whether that backslash joins the next line is unknown, so check both readings.
     unjoined = re.sub(r"(#[^\n]*)\\\n", r"\1\n", cmd)
