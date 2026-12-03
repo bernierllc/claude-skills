@@ -40,6 +40,8 @@ The doctor template only exists from 3.2.14, so a repo on 3.2.11-3.2.13 has no j
 | **Consistency only** (3.2.19 as shipped) | Never red from upstream; also blind to "behind" | Keep as the base, add the floor |
 | **Declared floor + advisory latest** | Red only when the vendored copy is below a floor the repo declares, or is internally inconsistent; a newer release is a printed WARN naming the version and the fix | **Recommended** |
 
+> **Superseded in part (2026-12-02):** Matt ruled "block, don't warn" for a vendored review-gate that is behind upstream (P33 / D-6). The floor with an advisory "newer release" WARN below is replaced by `2026-12-02-review-gate-vendored-behind-blocks.md` (behind upstream is a red `doctor` and a red `Review Gate`, with the exact fix command). This plan's migration step and its vendored-path consistency checks stand.
+
 ### Recommendation: declared minimum-version floor
 
 Incumbent named: `vendored_skill_parity()` already compares `have` (the repo's vendored version) with `want` (the running release's version) and prints the one fix line. Run from claude-skills it is, in effect, a floor equal to the latest release. The change is to let the repo choose the floor instead of the release choosing it.

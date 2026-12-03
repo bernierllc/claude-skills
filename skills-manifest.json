@@ -1,10 +1,10 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-03T13:25:33.658919+00:00",
+  "generatedAt": "2026-12-03T14:15:05.984043+00:00",
   "skills": {
     "adversarial-review": {
-      "version": "2.6.0",
-      "description": "Run the adversarial PR review loop with Codex-first spend and inline line-item PR comments. Use whenever you open or push a PR, say a PR is ready, hand work to a traffic cop, need a code review, or fall through reviewers after Codex/agy quota failures. Prefer this skill over remembering review order from AGENTS.md prose.",
+      "version": "2.7.1",
+      "description": "Run the adversarial PR review loop with Codex-first spend and inline line-item PR comments. Use whenever you open or push a PR, say a PR is ready, hand work to a traffic cop, need a code review, or fall through reviewers after Codex/Cursor quota failures. Prefer this skill over remembering review order from AGENTS.md prose.",
       "author": "Bernier LLC"
     },
     "algorithmic-art": {
@@ -46,8 +46,8 @@
       "author": "Bernier LLC"
     },
     "destructive-guard": {
-      "version": "0.3.0",
-      "description": "Use when installing or changing the PreToolUse guard that blocks destructive shell commands (rm -rf outside scratch dirs, git reset --hard, force pushes, git branch -D, git clean -f, stash drop, database resets, production-mutating platform CLI calls). The guard ships with its own vendored shell parser and one test file per rule, and is deployed as an immutable, root-owned release named directly in managed settings.",
+      "version": "0.4.0",
+      "description": "Use when installing or changing the PreToolUse guard that blocks destructive shell commands (recursive rm outside scratch dirs, git reset --hard, force or all-branch pushes, git branch -D, git clean -f, stash drop, database resets, curl writes, production-mutating platform CLI calls). The guard ships with its own vendored shell parser and one test file per rule, and is deployed as an immutable, root-owned release named directly in managed settings.",
       "author": "Bernier LLC"
     },
     "gslides": {
@@ -119,7 +119,7 @@
       "author": "Bernier LLC"
     },
     "review-gate": {
-      "version": "3.10.3",
+      "version": "4.0.0",
       "description": "Enforce adversarial review before merge via a trusted pull_request_target gate and PreToolUse merge guard. Use when installing review gates on a repo, when merge must wait for unresolved threads or unanswered P2s, or when doctoring whether a repo's ruleset and review-gate.yml are configured. Companion to adversarial-review and pr-merge-flow.",
       "author": "Bernier LLC"
     },
