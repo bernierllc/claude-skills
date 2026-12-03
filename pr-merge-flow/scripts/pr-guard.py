@@ -1123,10 +1123,11 @@ def polls(cmd):
     # (gh_pr, as merge_calls does), never by words inside an argument. The allowance is exactly two commands
     # after the merge, the sleep then the read: any further segment (a pipeline, xargs, watch, a wrapper, a
     # subshell, a loop body) may run the read repeatedly, so it stays a poll.
-    # Only a call that can merge counts: `--disable-auto` (cancels auto-merge) and `--help`/`-h` merge nothing,
-    # so flag_on() on merge_args()'s tokens (true-valued forms included, last wins) rules them out.
+    # Only a call that can merge counts. `--disable-auto` (cancels auto-merge) and `--help`/`-h` may merge nothing,
+    # so any of them among the tokens, in any form or position, rules the call out: no value parsing and no
+    # last-wins (the options are independent, so one's `=false` says nothing about another). Fails closed.
     merged = next((i for i, a in enumerate(segs) if (gh_pr(a) or ("",))[0] == "merge"
-                   and not flag_on(merge_args(a)[1], ("--disable-auto", "--help", "-h"))), None)
+                   and not {t.split("=", 1)[0] for t in merge_args(a)[1]} & {"--disable-auto", "--help", "-h"}), None)
     looped = any(h in ("for", "while", "until", "done") for h in heads)
     if merged is None or looped or heads.count("sleep") != 1:
         return True

@@ -562,10 +562,13 @@ for c in (f"{_m}; sleep 20; seq 1 10 | xargs -I{{}} {_v}", f"{_m}; sleep 20; wat
 # Calls that merge nothing never earn the verify exception: --disable-auto (also true-valued), --help (Codex P2 on #189).
 _dis = "gh pr merge 5 -R bernierllc/x --disable-auto"
 for c in (f"{_dis}; sleep 20; {_v}", f"{_dis}=true; sleep 20; {_v}", f"{_dis}=1 && sleep 20 && {_v}",
-          "gh pr merge 5 -R bernierllc/x --help; sleep 20; " + _v, "gh pr merge -h; sleep 20; " + _v):
+          "gh pr merge 5 -R bernierllc/x --help; sleep 20; " + _v, "gh pr merge -h; sleep 20; " + _v,
+          # Any of the three among the tokens blocks, whatever the others say (no last-wins, Codex P2 on #189).
+          f"{_dis}=false && sleep 20 && {_v}", f"{_dis} --help=false; sleep 20; {_v}",
+          f"gh pr merge 5 -R bernierllc/x --help --disable-auto=false; sleep 20; {_v}"):
     assert "never poll" in (g.check(c, "/r") or ""), c
-# `--disable-auto=false` leaves it off: that call merges, so the verify stays allowed.
-assert "never poll" not in (g.check(f"{_m} --disable-auto=false && sleep 20 && {_v}", "/r") or "")
+# The real merge's verify stays allowed.
+assert "never poll" not in (g.check(f"{_m} && sleep 20 && {_v}", "/r") or "")
 # A comment that follows a continued line is still a comment, and bash ends it at its newline (Codex P1 on #189).
 for c in ("echo hi \\\n# note \\\n" + _adm, "echo hi \\\n# note\n" + _adm):
     assert "--admin" in (g.check(c, "/r") or ""), c

@@ -27,10 +27,6 @@ ALLOWED_FLIPS = {
     ("gh pr merge 5 -R bernierllc/x --squash --match-head-commit " + "a" * 40
      + " && sleep 20 && gh pr view 5 -R bernierllc/x --json state", "/r"):
         ("one sleep and one read after a merge is a verify, not a poll (1.6.6)", "bug brief from Traffic Cop · claude-skills"),
-    # `--disable-auto=false` leaves the option off, so that call really merges: same verify, pinned by test_pr_guard.py.
-    ("gh pr merge 5 -R bernierllc/x --squash --match-head-commit " + "a" * 40
-     + " --disable-auto=false && sleep 20 && gh pr view 5 -R bernierllc/x --json state", "/r"):
-        ("a merge with --disable-auto=false still merges, so its verify is allowed (1.6.6)", "bug brief from Traffic Cop · claude-skills"),
 }
 
 GUARD_FUNCS = ("check", "sync_calls", "merge_calls", "draft_violation", "comment_posts", "codex_mention_post",
