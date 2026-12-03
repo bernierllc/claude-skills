@@ -437,6 +437,8 @@ def user_guard_present(home):
                 continue
             if re.search(r"[;&|`$()<>]", cmd.replace("${HOME}", "").replace("$HOME", "")):
                 continue  # shell operators could skip or override the guard's exit code
+            if re.search(r"['\"\\]", cmd):
+                continue  # quoting decides whether $HOME expands; only an unquoted command is read
             toks = shlex.split(cmd)
             toks = toks[1:] if toks and os.path.basename(toks[0]) == "env" else toks
             # the guard must be what runs: the hook's program, or the script a python interpreter runs

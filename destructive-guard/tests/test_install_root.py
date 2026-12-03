@@ -199,6 +199,9 @@ def test_uninstall_refused_when_user_guard_is_not_under_bash(repo, root):
     # Codex round 3 on #188: these name the guard but python never runs it
     "python3 -V ~/.claude/hooks/destructive-guard.py", "python3 --version ~/.claude/hooks/destructive-guard.py",
     "python3 -c pass ~/.claude/hooks/destructive-guard.py", "python3 ~/.claude/hooks/destructive-guard.py --selftest",
+    # Codex round 4 on #188: single quotes keep $HOME literal, so this path never exists
+    "python3 '${HOME}/.claude/hooks/destructive-guard.py'", 'python3 "$HOME/.claude/hooks/destructive-guard.py"',
+    "python3 \\$HOME/.claude/hooks/destructive-guard.py",
 ])
 def test_uninstall_refused_when_user_hook_does_not_run_the_guard(repo, root, command):
     ok(install(repo, root, "A", repo["A"]))

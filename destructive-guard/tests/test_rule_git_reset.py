@@ -9,6 +9,10 @@ BLOCKED = [
     # git takes unique prefixes of long options; an expansion glued to a word could hide one
     "git reset --har", "git reset --ha", "EMPTY=; git${EMPTY} reset --hard", "git reset --${EMPTY}hard",
     "git reset ${X}--hard",
+    # Codex round 4 on #188: bash rewrites braces and globs, and an alias runs another command
+    "git {reset,--hard}", "/usr/bin/g?t reset --hard", "sudo g?t reset --hard",
+    "git -c alias.wipe='!git reset --hard' wipe", "git -calias.wipe=reset wipe",
+    "git --config-env=alias.wipe=X wipe",
 ]
 ALLOWED = ["git reset --soft HEAD~1", "git reset HEAD file"]
 
@@ -16,6 +20,25 @@ ALLOWED = ["git reset --soft HEAD~1", "git reset HEAD file"]
 @pytest.mark.parametrize("cmd", BLOCKED)
 def test_blocked(cmd):
     assert G.check(cmd, WT)
+
+
+@pytest.fixture
+def aliased(tmp_path):
+    import subprocess
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for k, v in (("wipe", "reset --hard"), ("nuke", "!git reset --hard"), ("st", "status")):
+        subprocess.run(["git", "-C", str(tmp_path), "config", f"alias.{k}", v], check=True)
+    return str(tmp_path)
+
+
+@pytest.mark.parametrize("cmd", ["git wipe", "git nuke", "git -C . wipe HEAD~1"])
+def test_config_alias_is_checked_as_what_it_runs(aliased, cmd):
+    assert "reset --hard" in G.check(cmd, aliased)
+
+
+def test_harmless_alias_and_unknown_dir(aliased):
+    assert G.check("git st", aliased) is None
+    assert G.check("cd \"$d\"; git st", aliased)  # the alias cannot be looked up without the directory
 
 
 @pytest.mark.parametrize("cmd", ALLOWED)

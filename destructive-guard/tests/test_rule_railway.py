@@ -3,6 +3,8 @@ import pytest
 from guardlib import G, WT
 
 BLOCKED = [
+    "EMPTY=; railway up --environment pro${EMPTY}duction",  # Codex round 4 on #188: glued expansion
+    "railway {up,--environment=production}",
     "railway up", "railway redeploy -e production", "railway variables --set A=1 --environment=prod",
     "railway -e production up", "railway run -e production npm run migrate",
     "railway run --environment production -- psql $DATABASE_URL -c 'select 1'",

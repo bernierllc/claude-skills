@@ -22,6 +22,10 @@ BLOCKED = [
     "cd /tmp/nonexistent-destructive-guard-r2; rm -r important",
     # a directory the guard cannot follow makes relative paths unknown
     'cd "$d"; rm -rf .worktrees/x', "pushd /tmp; rm -rf x",
+    # Codex round 4 on #188: braces, a cd option, and a binding another builtin can change
+    "rm -{r,f} src", "rm -r{,f} src", "rm -r -- {a,b}", "cd -@ /tmp; rm -r important", "cd -P /tmp; rm -r x",
+    "d=/tmp/x; eval 'd=/Users/x/projects'; rm -rf \"$d\"", "d=/tmp/x; read d; rm -rf \"$d\"",
+    "d=/tmp/x; . ./env.sh; rm -rf \"$d\"", "d=/tmp/x; source env.sh; rm -rf \"$d\"",
 ]
 ALLOWED = [
     "cd /tmp && rm -rf important",
@@ -35,6 +39,15 @@ ALLOWED = [
 @pytest.mark.parametrize("cmd", BLOCKED)
 def test_blocked(cmd):
     assert G.check(cmd, WT)
+
+
+def test_glob_that_matches_an_option(tmp_path):
+    (tmp_path / "-rf").write_text("")
+    (tmp_path / "keep").write_text("")
+    assert "starts with `-`" in G.check("rm *", str(tmp_path))
+    assert G.check("rm -- *", str(tmp_path)) is None
+    assert G.check("rm k*", str(tmp_path)) is None
+    assert G.check("cd \"$d\"; rm *.log", str(tmp_path))  # unknown directory: matches unknown
 
 
 @pytest.mark.parametrize("cmd", ALLOWED)

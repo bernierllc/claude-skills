@@ -23,6 +23,8 @@ text counts), never under-blocks.
 Self-test: python3 destructive-guard.py --selftest
 """
 import datetime
+import functools
+import glob
 import importlib.util
 import json
 import os
@@ -258,11 +260,16 @@ def git_parts(argv, cwd):
     """(directory after -C, subcommand, its args), or None for a bare `git`."""
     d, i = cwd, 1
     while i < len(argv) and argv[i].startswith("-"):
-        if argv[i] in ("-C", "-c", "--git-dir", "--work-tree") and i + 1 < len(argv):
-            if argv[i] == "-C":
+        a = argv[i]
+        if a.startswith(("--git-dir", "--work-tree")):  # another repository: its branch is not looked up
+            d = None
+        if a in ("-C", "-c", "--git-dir", "--work-tree") and i + 1 < len(argv):
+            if a == "-C":
                 d = join_dir(d, argv[i + 1])
             i += 2
         else:
+            if a.startswith("-C"):  # `-C<path>`
+                d = join_dir(d, a[2:])
             i += 1
     return (d, argv[i], argv[i + 1:]) if i < len(argv) else None
 
@@ -299,12 +306,55 @@ def git_branch_D_blocks(args):
     return None
 
 
-def check_git(argv, cwd):
-    """Dispatch a git command to its rule's predicate."""
+@functools.lru_cache(maxsize=1)
+def git_commands():
+    """git's own and installed commands; git runs these before it looks for an alias of the same name."""
+    try:
+        r = subprocess.run(["git", "--list-cmds=main,others"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError) as e:  # no list: every subcommand gets an alias lookup instead
+        print(f"destructive-guard: could not list git commands ({e})", file=sys.stderr)
+        return frozenset()
+    return frozenset(r.stdout.split()) if r.returncode == 0 else frozenset()
+
+
+def git_alias(sub, d):
+    """The alias `git <sub>` runs in directory d: '' for none, None when the guard cannot tell."""
+    if sub in git_commands() or sub in GIT_DECIDING:
+        return ""
+    if d is None or not os.path.isdir(d):
+        return None
+    try:
+        r = subprocess.run(["git", "config", "--get", f"alias.{sub}"], cwd=d, capture_output=True, text=True,
+                           timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else ("" if r.returncode == 1 else None)
+
+
+def check_git(argv, cwd, depth=0):
+    """Dispatch a git command to its rule's predicate, following aliases."""
     parts = git_parts(argv, cwd)
     if not parts:
         return None
     d, sub, args = parts
+    opts = argv[1:len(argv) - len(args) - 1]
+    for k, o in enumerate(opts):  # `-c alias.x=...` defines a command the guard would have to trust
+        val = opts[k + 1] if o == "-c" and k + 1 < len(opts) else o[2:] if o.startswith("-c") else ""
+        if val.lower().startswith("alias.") or o.startswith("--config-env"):
+            return f"`git {o} {val}`: an alias set on the command line can run anything: run the command itself"
+    alias = git_alias(sub, d)
+    if alias is None:
+        return f"`git {sub}`: cannot tell whether it is an alias, or what it runs: run the command it stands for"
+    if alias:
+        if depth >= MAX_DEPTH:
+            return f"`git {sub}`: aliases nest too deeply to check"
+        if alias.startswith("!"):  # a shell command, run from the repository top level with the args appended
+            return check(" ".join([alias[1:], *map(shlex.quote, args)]), d, depth + 1)
+        try:
+            words = shlex.split(alias)
+        except ValueError:
+            return f"`git {sub}`: cannot parse its alias `{alias}`"
+        return check_git(["git", *opts, *words, *args], cwd, depth + 1)
     if sub == "reset":
         return git_reset_blocks(args)
     if sub == "push":
@@ -646,6 +696,12 @@ def unresolved(w):
     return bool(re.search(r"[$`]", w)) and not EXPANSION.sub("", w).strip("\"'")
 
 
+# builtins that can set a variable by a name the guard does not see (`eval 'd=/x'`, `read d`, `. env.sh`)
+# (any word position, so `sudo eval` and `while read d` count; `.` only as a command, since `jq .` is common)
+STATEFUL = re.compile(r"(?:^|[\s;&|(])(?:eval|source|read|declare|typeset|local|readonly|unset|mapfile|readarray|"
+                      r"let|getopts|printf[ \t]+-v)(?=[\s;&|)]|$)|(?:^|[;&|(\n])[ \t]*\.[ \t]")
+
+
 def resolve(cmd):
     """cmd with the cheap, certain substitutions made: `$(git branch --show-current)` is HEAD, `$(mktemp ...)` a
     temp path, and a variable assigned one literal value once (`d=/tmp/x; rm -r "$d"`) that value.
@@ -658,12 +714,12 @@ def resolve(cmd):
     cmd = re.sub(rf"'[^']*'|{CURRENT_BRANCH.pattern}|{MKTEMP.pattern}",  # single-quoted text is never expanded
                  lambda m: m.group(0) if m.group(0)[0] == "'" else subs[re.match(r"\$\(\s*(\w+)", m.group(0)).group(1)], cmd)
     text = strip_heredocs(cmd)
-    if re.search(r"[()`|&]", re.sub(r"\d*[<>]&\d*-?|&>>?", "", text)):
+    if re.search(r"[()`|&]", re.sub(r"\d*[<>]&\d*-?|&>>?", "", text)) or STATEFUL.search(text):
         return cmd
     for m in re.finditer(rf"""(?:^|[;\n])[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)=({PLAIN_VALUE}|"{PLAIN_VALUE}"|'{PLAIN_VALUE}')[ \t]*(?=[;\n]|$)""", text):
         name, value = m.group(1), m.group(2).strip("\"'")
         use = re.compile(rf"\$(?:{name}|\{{{name}\}})(?!\w)")
-        if (len(re.findall(rf"(?:^|(?<=[\s;&|(])){name}(?!\w)", text)) == 1 and not use.search(text[:m.start()])
+        if (len(re.findall(rf"(?:^|(?<=[\s;&|('\x22])){name}(?!\w)", text)) == 1 and not use.search(text[:m.start()])
                 and not any(use.search(q) for q in re.findall(r"'[^']*'", text))):
             cmd = use.sub(value, cmd)
     return cmd
@@ -683,7 +739,9 @@ def unresolved_blocks(raw, rargv, spec):
         return f"cannot tell which command `{rargv[0].translate(_unhide)}` runs: name the command literally"
     name = os.path.basename(rargv[0].translate(_unhide))
     words = []
-    if name in ("rm", "curl", "railway", "supabase", "eval"):
+    if name in ("railway", "supabase"):  # up to `--`; the command after it is checked on its own
+        words = rargv[1:rargv.index("--")] if "--" in rargv else rargv[1:]
+    elif name in ("rm", "curl", "eval"):
         words = rargv[1:]
     elif name == "git":
         i = 1
@@ -703,12 +761,59 @@ def unresolved_blocks(raw, rargv, spec):
         words = rargv[1:end + 1] if end is not None else []
     # rm and git: any expansion left in a deciding word blocks, even glued inside one (`res${E}et`,
     # `HEAD${X}`), since the guard cannot prove what the word becomes. Others keep the narrower rule.
-    strict = name in ("rm", "git")
+    strict = name in STRICT
     bad = next((w for w in words if (expands(w) if strict else unresolved(w) or (expands(w) and option_like(w)))),
                None)
     if bad is not None:
         return (f"`{name}` with `{bad.translate(_unhide)}`: the guard cannot read what that expands to, so it "
                 "cannot check the command; spell the value out")
+    return None
+
+
+STRICT = ("rm", "git", "railway", "supabase")
+GLOB = re.compile(r"[*?[]")
+BRACE = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
+
+
+def glob_blocks(argv, cwd):
+    """bash expands braces and globs before the command runs (`git {reset,--hard}`, `rm -{r,f}`, `g?t`), so a
+    guarded command's deciding word that has them blocks unless the guard can show what it becomes.
+
+    The parser drops quotes, so a quoted `*` counts too (fail closed). A path glob is allowed when its matches in
+    the known directory cannot become an option (none starts with `-`); after `--` nothing is an option.
+    """
+    first = argv[0]
+    if GLOB.search(first) or BRACE.search(first):
+        return f"cannot tell which command `{first}` runs: name the command literally"
+    name = os.path.basename(first)
+    if name not in STRICT:
+        return None
+    words = argv[1:]
+    if name == "git":
+        i = 0
+        while i < len(words) and words[i].startswith("-"):
+            i += 2 if words[i] in ("-C", "-c", "--git-dir", "--work-tree") else 1
+        sub = words[i] if i < len(words) else ""
+        if any(GLOB.search(w) or BRACE.search(w) for w in words[:i + 1]):
+            return f"`git` with `{' '.join(words[:i + 1])}`: name the subcommand and its options literally"
+        words = words[i + 1:] if sub in GIT_DECIDING else []
+    elif name in ("railway", "supabase"):
+        words = words[:words.index("--")] if "--" in words else words
+    for w in words:
+        if w == "--":
+            break
+        if BRACE.search(w):
+            return f"`{name}` with `{w}`: brace expansion can make several words, options included; spell them out"
+        if not GLOB.search(w):
+            continue
+        if w.startswith("-"):
+            return f"`{name}` with `{w}`: the guard cannot tell which options that glob becomes; spell them out"
+        if os.path.isabs(os.path.expanduser(w)):
+            continue
+        if cwd is None:
+            return f"`{name}` with `{w}`: the directory is unknown, so the guard cannot tell what the glob matches"
+        if any(os.path.relpath(m, cwd).startswith("-") for m in glob.glob(os.path.join(cwd, w))):
+            return f"`{name}` with `{w}`: it matches a file whose name starts with `-`, which {name} reads as an option"
     return None
 
 
@@ -748,7 +853,9 @@ def cds_plain(cmd):
         j = k + 1
         while j < len(toks) and not is_op(toks[j]):
             j += 1
-        args = [a for a in toks[k + 1:j] if a != "--" and not re.fullmatch(r"-[LPe@]+", a)]
+        if any(a.startswith("-") and a not in ("-", "--") for a in toks[k + 1:j]):
+            return False  # `cd -@ /tmp` fails on bash 3.2 and stays put: options are not followed
+        args = [a for a in toks[k + 1:j] if a != "--"]
         if len(args) > 1 or any(re.match(r"^\d*[<>&]", a) for a in args):
             return False
         if (toks[j] if j < len(toks) else None) not in (None, ";", "&&", "\n", ")"):
@@ -758,7 +865,9 @@ def cds_plain(cmd):
 
 def cd_target(argv, cwd, oldcwd):
     """(new cwd, new oldcwd) after `cd`; None for a directory the guard cannot follow."""
-    args = [a for a in argv[1:] if a != "--" and not re.fullmatch(r"-[LPe@]+", a)]
+    if any(a.startswith("-") and a not in ("-", "--") for a in argv[1:]):
+        return None, cwd
+    args = [a for a in argv[1:] if a != "--"]
     if not args:
         return os.path.expanduser("~"), cwd
     if args[0] == "-":
@@ -773,7 +882,7 @@ def cd_target(argv, cwd, oldcwd):
 
 # Every rule's decision, by global name: check() looks each up at call time, so the mutation check
 # (tests/mutation_check.py) can disable one and prove that rule's own test file fails.
-PREDICATES = ("rm_blocks", "git_reset_blocks", "git_push_blocks", "git_clean_blocks", "git_stash_blocks",
+PREDICATES = ("glob_blocks", "rm_blocks", "git_reset_blocks", "git_push_blocks", "git_clean_blocks", "git_stash_blocks",
               "git_branch_D_blocks", "worktree_data_blocks", "supabase_blocks", "railway_blocks", "curl_writes",
               "railway_run_readonly", "nested_blocks", "shell_string_blocks", "curl_blocks", "unresolved_blocks")
 
@@ -814,6 +923,10 @@ def check(cmd, cwd, depth=0, waived=None):
         if why:
             return why
         argv = [w.translate(_unhide) for w in rargv]
+        guess = spec and os.path.basename(raw[0].translate(_unhide)) not in WRAPPERS  # see unresolved_blocks
+        why = None if guess else glob_blocks(argv, cwd)
+        if why:
+            return why
         name = re.sub(r"@.*$", "", os.path.basename(argv[0]))  # npx supabase@latest
         if name == "cd":
             cwd, oldcwd = cd_target(argv, cwd, oldcwd) if plain else (None, cwd)
@@ -828,7 +941,9 @@ def check(cmd, cwd, depth=0, waived=None):
         elif name == "rm":
             why = rm_blocks(argv[1:], cwd) or rm_worktree_data(argv[1:], cwd)
         elif name == "git":
-            why = check_git(argv, cwd) or git_worktree_data(argv, cwd)
+            # GIT_DIR / GIT_WORK_TREE set anywhere in the command point git at a repo the guard does not follow
+            gd = None if re.search(r"\bGIT_(?:DIR|WORK_TREE|COMMON_DIR)\b", resolved) else cwd
+            why = check_git(argv, gd) or git_worktree_data(argv, cwd)
         elif name == "supabase":
             why = supabase_blocks(argv[1:])
         elif name == "railway":

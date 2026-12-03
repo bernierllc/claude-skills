@@ -27,7 +27,7 @@ OWN_FILE = {
     "railway_blocks": "test_rule_railway.py", "curl_writes": "test_rule_curl_writes.py",
     "railway_run_readonly": "test_readonly_exemptions.py", "nested_blocks": "test_rule_recursion.py",
     "shell_string_blocks": "test_rule_recursion.py", "curl_blocks": "test_rule_curl_writes.py",
-    "unresolved_blocks": "test_rule_recursion.py",
+    "unresolved_blocks": "test_rule_recursion.py", "glob_blocks": "test_rule_rm.py",
 }
 
 

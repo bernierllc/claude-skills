@@ -5,6 +5,7 @@ Every predicate's own test file must fail. Regenerate with `python3 destructive-
 
 | predicate | own test file | failing test files |
 |---|---|---|
+| `glob_blocks` | `test_rule_rm.py` | `test_rule_git_reset.py`, `test_rule_railway.py`, `test_rule_rm.py`, `test_rule_supabase.py` |
 | `rm_blocks` | `test_rule_rm.py` | `test_rule_recursion.py`, `test_rule_rm.py` |
 | `git_reset_blocks` | `test_rule_git_reset.py` | `test_no_override.py`, `test_rule_git_reset.py`, `test_rule_recursion.py` |
 | `git_push_blocks` | `test_rule_git_push.py` | `test_no_override.py`, `test_rule_git_push.py`, `test_rule_recursion.py` |
@@ -19,4 +20,4 @@ Every predicate's own test file must fail. Regenerate with `python3 destructive-
 | `nested_blocks` | `test_rule_recursion.py` | `test_rule_recursion.py` |
 | `shell_string_blocks` | `test_rule_recursion.py` | `test_rule_curl_writes.py`, `test_rule_recursion.py` |
 | `curl_blocks` | `test_rule_curl_writes.py` | `test_rule_curl_writes.py` |
-| `unresolved_blocks` | `test_rule_recursion.py` | `test_rule_git_reset.py`, `test_rule_git_stash.py`, `test_rule_recursion.py` |
+| `unresolved_blocks` | `test_rule_recursion.py` | `test_rule_git_reset.py`, `test_rule_git_stash.py`, `test_rule_railway.py`, `test_rule_recursion.py`, `test_rule_supabase.py` |

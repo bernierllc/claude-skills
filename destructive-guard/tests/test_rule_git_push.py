@@ -16,6 +16,9 @@ BLOCKED = [
     "git push --dry-run --no-dry-run origin main", "git push -n --no-dry-run origin main",
     "git push origin 'refs/heads/*:refs/heads/*'", "git push origin ':'", "git push --forc origin x",
     "git push --al origin", "git push --force-with-lea origin x",
+    # Codex round 4 on #188: another repository's branch is not looked up
+    "git --git-dir=/x/.git push origin HEAD",
+    "git --work-tree /x push origin HEAD", "GIT_DIR=/x/.git git push origin HEAD",
 ]
 ALLOWED = [
     "git push origin feat/x", "git push -u origin fix/y", "git push --dry-run origin main",
@@ -27,6 +30,12 @@ ALLOWED = [
 @pytest.mark.parametrize("cmd", BLOCKED)
 def test_blocked(cmd):
     assert G.check(cmd, WT)
+
+
+def test_glued_dash_c_reads_that_repos_branch(tmp_path):
+    import subprocess
+    subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
+    assert "main" in G.check(f"git -C{tmp_path} push origin HEAD", "/tmp")  # Codex round 4 on #188
 
 
 @pytest.mark.parametrize("cmd", ALLOWED)
