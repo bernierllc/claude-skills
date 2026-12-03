@@ -78,11 +78,16 @@ BLOCKED = [
     "watch --interval 1 'git reset --hard'",
     "watch -dx 'git reset --hard'",
     "watch -q 1 git reset --hard",
+    # Codex round 22: an npx option value hides the call, and a later -c call wins
+    "npx --cache /tmp/npm-cache -c 'git reset --hard'",
+    "npx -c 'echo safe' -c 'git reset --hard'",
 ]
 ALLOWED = [
     "env -u GIT_CONFIG git status",  # Codex round 20: an unset is not a config override
     "watch -n 5 git status",
     "npx -c 'ls -l'",
+    "watch --help",  # Codex round 22: help runs no payload
+    "watch -v",
     "git commit -m 'never git reset --hard'",
     "git commit -F - <<'EOF'\ngit push --force\nrm -rf /\nEOF",
     "gh pr create --body-file - <<'EOF'\n`git reset --hard` and $(rm -rf src)\nEOF",

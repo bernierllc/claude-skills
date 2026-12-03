@@ -132,9 +132,10 @@ def opt_words(name, argv):
     return 1
 
 
-WATCH_FLAGS = re.compile(r"-[bceghprtwx]*d?")  # no-value letters; -d's optional value is only ever attached
+WATCH_FLAGS = re.compile(r"-[bceghprtvwx]*d?")  # no-value letters; -d's optional value is only ever attached
 WATCH_LONG = {"--beep", "--color", "--no-color", "--errexit", "--chgexit", "--no-title", "--precise",
-              "--no-wrap", "--no-linewrap", "--differences", "--differences=permanent", "--exec"}
+              "--no-wrap", "--no-linewrap", "--differences", "--differences=permanent", "--exec",
+              "--help", "--version"}
 
 
 def watch_opt(argv, exe):
@@ -152,6 +153,19 @@ def watch_opt(argv, exe):
     raise ValueError(f"`watch {w}`: an option the guard cannot read")
 
 
+def npx_calls(argv):
+    """Every -c / --call value anywhere in npx's words. npm keeps the last one, but the guard cannot tell
+    which words are option values (`--cache DIR`), so it checks them all."""
+    out = []
+    for i, w in enumerate(argv):
+        m = re.fullmatch(r"--call=(.*)|-c=?(.+)", w, re.S)
+        if m:
+            out.append(m.group(1) if m.group(1) is not None else m.group(2))
+        elif w in ("-c", "--call") and i + 1 < len(argv):
+            out.append(argv[i + 1])
+    return out
+
+
 def unwrap(argv):
     """Drop VAR=val prefixes and wrappers (sudo, env, npx, xargs, ...) and their flags."""
     while argv:
@@ -159,6 +173,9 @@ def unwrap(argv):
             argv = argv[1:]
         elif os.path.basename(argv[0]) in WRAPPERS:
             name, argv, exe = os.path.basename(argv[0]), argv[1:], False
+            if name == "npx" and npx_calls(argv):  # npx -c / --call runs its value as a shell script
+                argv = ["sh", "-c", "\n".join(npx_calls(argv))]
+                continue
             while argv and argv[0].startswith("-"):
                 # env -S / --split-string, the value attached (-S'..', --split-string=..) or the next word
                 split = re.match(r"-S(.+)|--split-string=(.*)", argv[0]) if name == "env" else None
@@ -169,11 +186,6 @@ def unwrap(argv):
                     except ValueError:
                         argv = val.split() + rest
                     continue
-                # npx -c / --call runs its value as a shell script
-                call = re.match(r"--call=(.*)|-c=?(.+)", argv[0]) if name == "npx" else None
-                if name == "npx" and (call or argv[0] in ("-c", "--call") and len(argv) > 1):
-                    argv = ["sh", "-c", (call.group(1) or call.group(2) or "") if call else argv[1]]
-                    break
                 if name == "watch":
                     argv, exe = watch_opt(argv, exe)
                     continue
@@ -400,7 +412,8 @@ def git_reset_blocks(args):
 
 def git_clean_blocks(args):
     flags = short_flags(args)
-    if "h" in flags or long_opt(args, "--help"):  # git prints usage and cleans nothing
+    # git prints usage and cleans nothing, unless -h is the value of an exclude (-e -h)
+    if ("h" in flags or long_opt(args, "--help")) and "e" not in flags and not long_opt(args, "--exclude"):
         return None
     if ("f" in flags or long_opt(args, "--force")) and not dry_run(args, *CLEAN_VALUES):
         return "`git clean -f` deletes untracked files"
