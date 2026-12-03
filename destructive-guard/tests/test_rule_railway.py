@@ -11,11 +11,17 @@ BLOCKED = [
     "railway run --environment production -- psql $DATABASE_URL -c 'select 1'",
     "railway run --environment production psql", "railway variables --set X=1 --environment production",
     "railway redeploy -e production", "railway environment delete production", "railway volume delete -e production",
+    # Codex round 29 on #188: only known read-only subcommands pass; aliases and unknown subcommands mutate
+    "bunx @railway/cli up --environment production", "railway env delete production --yes",
+    "railway service source disconnect --service api --environment production",
+    "printf '%s' x | railway variable --set-from-stdin API_KEY --environment production",
+    "railway frobnicate -e production",
 ]
 ALLOWED = [
     "railway logs", "railway status", "railway up -e staging", "railway variables -e production",
     "railway logs -e production", "railway link", "railway service", "railway environment",
     "railway environment list", "railway variables -e production", "railway whoami",
+    "railway up --help", "railway env",  # Codex round 29 on #188: help only prints usage
 ]
 
 

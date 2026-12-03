@@ -54,8 +54,10 @@ DURATION = {"timeout"}  # first positional is a duration, not the command
 SHELLS = {"bash", "sh", "zsh", "dash"}
 REGENERABLE = {"node_modules", ".next", ".turbo", "coverage", ".cache"}
 PROD_ENVS = {"production", "prod"}
-RAILWAY_MUTATING = {"up", "deploy", "redeploy", "down", "delete", "restart", "run", "ssh", "connect",
-                    "volume", "environment", "domain", "add"}
+# railway subcommands that only read or change local link/auth state; every other one counts as mutating (fail closed)
+RAILWAY_READONLY = {"status", "whoami", "list", "logs", "open", "docs", "help", "completion", "login", "logout",
+                    "link", "unlink", "init", "version"}
+RAILWAY_ALIASES = {"env": "environment", "variable": "variables", "vars": "variables"}
 # what a `railway run -- <inner>` may contain and still count as a read-only probe
 READONLY_CMDS = {"jq", "grep", "head", "tail", "cat", "echo", "printf", "mktemp", "test", "wc", "sort"}
 # curl flags that send a body, pick a method, or write files: -d -F -T -X -c -D -K -O, --request/--data*/...
@@ -220,7 +222,7 @@ def unwrap(argv):
             argv = ["npx"] + argv[1:i] + argv[i + 1:]  # npm exec / npm x is npx; npm's options before it count too
         elif os.path.basename(argv[0]) in WRAPPERS:
             name, argv, exe = os.path.basename(argv[0]), argv[1:], False
-            if name == "npx":  # npx/npm exec: check every reading, since option values and the command look alike
+            if name in ("npx", "bunx"):  # npx/npm exec/bunx: check every reading, since option values and the command look alike
                 argv = ["sh", "-c", npx_script(argv)]
                 continue
             while argv and argv[0].startswith("-"):
@@ -757,14 +759,18 @@ def railway_blocks(args):
             pos.append(a)
     if not pos:
         return None
-    if pos[0] == "environment" and pos[1:] in ([], ["list"], ["ls"]):
-        return None  # listing, not switching or deleting
-    if pos[0] == "run" and (inner := railway_inner(args)) and railway_run_readonly(inner):
+    sub = RAILWAY_ALIASES.get(pos[0], pos[0])
+    if sub != "run" and ("-h" in args or "--help" in args):
+        return None  # usage only; `run` is excluded because its inner command's -h is not railway's
+    if sub in RAILWAY_READONLY:
         return None
-    mutating = pos[0] in RAILWAY_MUTATING or (
-        pos[0] in ("variables", "variable", "vars") and (
-            "--set" in args or any(a.startswith("--set=") for a in args) or pos[1:2] in (["set"], ["delete"])))
-    if not mutating:
+    if sub == "environment" and pos[1:] in ([], ["list"], ["ls"]):
+        return None  # listing, not switching or deleting
+    if sub == "service" and pos[1:] in ([], ["status"], ["list"], ["ls"], ["logs"]):
+        return None  # linking or reading; `service source disconnect` and the like mutate
+    if sub == "variables" and not (any(a.startswith("--set") for a in args) or pos[1:2] in (["set"], ["delete"])):
+        return None  # reading; --set, --set=, --set-from-stdin and set/delete write
+    if sub == "run" and (inner := railway_inner(args)) and railway_run_readonly(inner):
         return None
     env = None
     for k, a in enumerate(args):
@@ -772,7 +778,7 @@ def railway_blocks(args):
             env = args[k + 1]
         elif a.startswith("--environment="):
             env = a.split("=", 1)[1]
-    if env is None and pos[0] == "environment" and len(pos) > 2:
+    if env is None and sub == "environment" and len(pos) > 2:
         env = pos[2]  # railway environment delete <name>
     if env is None:
         return (f"`railway {pos[0]}` with no `--environment`: the linked environment may be "
