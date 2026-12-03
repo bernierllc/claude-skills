@@ -15,6 +15,13 @@ def load_guard(path=os.path.join(SCRIPTS, "destructive-guard.py")):
 
 G = load_guard()
 
+# GUARD_MUTATE=<predicate> disables that rule's predicate for this run (tests/mutation_check.py sets it)
+_mutate = os.environ.get("GUARD_MUTATE")
+if _mutate:
+    if _mutate not in G.PREDICATES:
+        raise ValueError(f"GUARD_MUTATE={_mutate!r} is not one of {G.PREDICATES}")
+    setattr(G, _mutate, lambda *a, **k: None)
+
 # a read-only usage probe through `railway run` against production: allowed as written
 SCRAPINGBEE = (
     "env -u RAILWAY_TOKEN railway run --service server --environment production -- bash -c "

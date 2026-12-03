@@ -153,7 +153,7 @@ def rm_target_ok(path, cwd):
     return ".worktrees" in parts and parts.index(".worktrees") < len(parts) - 1
 
 
-def check_rm(args, cwd):
+def rm_blocks(args, cwd):
     flags = short_flags(args)
     recursive = flags & {"r", "R"} or "--recursive" in args
     force = "f" in flags or "--force" in args
@@ -175,17 +175,17 @@ def current_branch(d):
         return ""
 
 
-def check_push(args, d):
+def git_push_blocks(args, d):
     flags = short_flags(args)
     if "n" in flags or "--dry-run" in args:
         return None
     if "f" in flags or any(a == "--force" or a.startswith("--force-with-lease")
                            or a == "--force-if-includes" or a == "--mirror" for a in args):
-        return "force push"
+        return "`git push`: force push"
     pos = [a for a in args if not a.startswith("-")]
     refspecs = pos[1:]
     if any(r.startswith("+") for r in refspecs):
-        return "force push (`+refspec`)"
+        return "`git push`: force push (`+refspec`)"
     branch = None
     for r in refspecs or ["HEAD"]:
         dst = r.split(":")[-1].removeprefix("refs/heads/")
@@ -193,7 +193,7 @@ def check_push(args, d):
             branch = branch if branch is not None else current_branch(d)
             dst = branch
         if dst == "main":
-            return "push to `main` (main is promotion-only)"
+            return "`git push`: push to `main` (main is promotion-only)"
     return None
 
 
@@ -210,25 +210,48 @@ def git_parts(argv, cwd):
     return (d, argv[i], argv[i + 1:]) if i < len(argv) else None
 
 
+def git_reset_blocks(args):
+    if "--hard" in args:
+        return "`git reset --hard` discards uncommitted work"
+    return None
+
+
+def git_clean_blocks(args):
+    flags = short_flags(args)
+    if ("f" in flags or "--force" in args) and not ("n" in flags or "--dry-run" in args):
+        return "`git clean -f` deletes untracked files"
+    return None
+
+
+def git_stash_blocks(args):
+    if args[:1] and args[0] in ("drop", "clear"):
+        return f"`git stash {args[0]}` destroys stashed work"
+    return None
+
+
+def git_branch_D_blocks(args):
+    flags = short_flags(args)
+    if "D" in flags or (("d" in flags or "--delete" in args) and ("f" in flags or "--force" in args)):
+        return "`git branch -D` deletes a branch that may be unmerged"
+    return None
+
+
 def check_git(argv, cwd):
+    """Dispatch a git command to its rule's predicate."""
     parts = git_parts(argv, cwd)
     if not parts:
         return None
     d, sub, args = parts
-    if sub == "reset" and "--hard" in args:
-        return "`git reset --hard` discards uncommitted work"
+    if sub == "reset":
+        return git_reset_blocks(args)
     if sub == "push":
-        why = check_push(args, d)
-        return why and f"`git push`: {why}"
-    if sub == "clean" and ("f" in short_flags(args) or "--force" in args) and not (
-            "n" in short_flags(args) or "--dry-run" in args):
-        return "`git clean -f` deletes untracked files"
-    if sub == "stash" and args[:1] and args[0] in ("drop", "clear"):
-        return f"`git stash {args[0]}` destroys stashed work"
+        return git_push_blocks(args, d)
+    if sub == "clean":
+        return git_clean_blocks(args)
+    if sub == "stash":
+        return git_stash_blocks(args)
     if sub == "branch":
-        flags = short_flags(args)
-        if "D" in flags or (("d" in flags or "--delete" in args) and ("f" in flags or "--force" in args)):
-            return "`git branch -D` deletes a branch that may be unmerged"
+        return git_branch_D_blocks(args)
     return None
 
 
@@ -255,7 +278,7 @@ def tree_size(path, deadline):
     return total
 
 
-def worktree_data(path):
+def worktree_data_blocks(path):
     """DataBlock when the worktree at `path` holds more than 10 MB of git-ignored files; None = no opinion."""
     if not os.path.isdir(path):
         return None
@@ -303,7 +326,7 @@ def rm_worktree_data(args, cwd):
     if not ((flags & {"r", "R"} or "--recursive" in args) and ("f" in flags or "--force" in args)):
         return None
     roots = (worktree_root(t, cwd) for t in args if not t.startswith("-"))
-    return next((w for r in roots if r and (w := worktree_data(r))), None)
+    return next((w for r in roots if r and (w := worktree_data_blocks(r))), None)
 
 
 def git_worktree_data(argv, cwd):
@@ -313,10 +336,10 @@ def git_worktree_data(argv, cwd):
     d, _, args = parts
     paths = (os.path.normpath(os.path.join(d, os.path.expanduser(t))) for t in args[1:]
              if not t.startswith("-") and "$" not in t)
-    return next((w for p in paths if (w := worktree_data(p))), None)
+    return next((w for p in paths if (w := worktree_data_blocks(p))), None)
 
 
-def check_supabase(args):
+def supabase_blocks(args):
     if "--dry-run" in args:
         return None
     linked = any(a == "--linked" or a.startswith("--linked=") and a != "--linked=false"
@@ -350,13 +373,20 @@ def tmp_file_ok(target, tmpvars):
     return target == "/dev/null" or bool(m and m.group(1) in tmpvars)
 
 
+def curl_writes(a, tmpvars):
+    """True when curl args send a body, pick a method, or write a file other than /dev/null or a mktemp file."""
+    outs = [a[k + 1] if k + 1 < len(a) else "" for k, x in enumerate(a)
+            if x == "--output" or re.match(r"^-[A-Za-z]*o$", x)]
+    if (any(CURL_WRITES.match(x) for x in a) or not all(tmp_file_ok(o, tmpvars) for o in outs)
+            or any(re.match(r"^-[A-Za-z]*o\S", x) for x in a)):
+        return True
+    return None
+
+
 def readonly_cmd(argv, tmpvars):
     name, a = os.path.basename(argv[0]), argv[1:]
     if name == "curl":
-        outs = [a[k + 1] if k + 1 < len(a) else "" for k, x in enumerate(a)
-                if x == "--output" or re.match(r"^-[A-Za-z]*o$", x)]
-        return (not any(CURL_WRITES.match(x) for x in a) and all(tmp_file_ok(o, tmpvars) for o in outs)
-                and not any(re.match(r"^-[A-Za-z]*o\S", x) for x in a))
+        return not curl_writes(a, tmpvars)
     if name == "python3":
         return bool(a) and bool(re.match(r"^-[A-Za-z]*c$", a[0]))
     if name == "rm":
@@ -393,16 +423,18 @@ def readonly_script(s):
     return True
 
 
-def readonly_inner(inner):
-    """A `railway run` payload that only reads: curl GETs plus jq/grep/python3 -c/... post-processing."""
+def railway_run_readonly(inner):
+    """True for a `railway run` payload that only reads: curl GETs plus jq/grep/python3 -c/... post-processing."""
     argv = unwrap(inner)
     c = next((k for k, a in enumerate(argv[1:-1], 1) if re.match(r"^-[a-z]*c[a-z]*$", a)), None)
     if argv and os.path.basename(argv[0]) in SHELLS and c:
-        return readonly_script(argv[c + 1])
-    return readonly_script(shlex.join(inner))
+        ok = readonly_script(argv[c + 1])
+    else:
+        ok = readonly_script(shlex.join(inner))
+    return True if ok else None
 
 
-def check_railway(args):
+def railway_blocks(args):
     pos, skip = [], False
     for a in args:
         if skip:
@@ -415,7 +447,7 @@ def check_railway(args):
         return None
     if pos[0] == "environment" and pos[1:] in ([], ["list"], ["ls"]):
         return None  # listing, not switching or deleting
-    if pos[0] == "run" and (inner := railway_inner(args)) and readonly_inner(inner):
+    if pos[0] == "run" and (inner := railway_inner(args)) and railway_run_readonly(inner):
         return None
     mutating = pos[0] in RAILWAY_MUTATING or (
         pos[0] in ("variables", "variable", "vars") and (
@@ -486,13 +518,8 @@ def substitutions(cmd):
     return out + re.findall(r"`([^`]*)`", "".join(rest))
 
 
-def check(cmd, cwd, depth=0, waived=None):
-    """Return a block reason, or None to allow.
-
-    With a `waived` list (data-ok given), DataBlock reasons are appended to it instead of returned.
-    """
-    if depth > MAX_DEPTH:
-        return "command nests shells/substitutions too deeply to check"
+def nested_blocks(cmd, cwd, depth, waived):
+    """Commands run from inside this one: $( ) and backtick bodies, heredocs fed to a shell, `<<<` strings."""
     for body in substitutions(cmd):
         if body.strip() and (why := check(body, cwd, depth + 1, waived)):
             return why
@@ -503,6 +530,36 @@ def check(cmd, cwd, depth=0, waived=None):
         for q in re.findall(r"""<<<[ \t]*(?:'([^']*)'|"([^"]*)"|(\S+))""", line) if SHELL_ON_LINE.search(line) else []:
             if why := check("".join(q), cwd, depth + 1, waived):
                 return why
+    return None
+
+
+def shell_string_blocks(name, argv, cwd, depth, waived):
+    """`bash -c '<cmd>'` and `eval <cmd>` run their argument as a command."""
+    c_flag = next((k for k, a in enumerate(argv[1:-1], 1) if re.match(r"^-[a-z]*c[a-z]*$", a)), None)
+    if name in SHELLS and c_flag:
+        return check(argv[c_flag + 1], cwd, depth + 1, waived)
+    if name == "eval":
+        return check(" ".join(argv[1:]), cwd, depth + 1, waived)
+    return None
+
+
+# Every rule's decision, by global name: check() looks each up at call time, so the mutation check
+# (tests/mutation_check.py) can disable one and prove that rule's own test file fails.
+PREDICATES = ("rm_blocks", "git_reset_blocks", "git_push_blocks", "git_clean_blocks", "git_stash_blocks",
+              "git_branch_D_blocks", "worktree_data_blocks", "supabase_blocks", "railway_blocks", "curl_writes",
+              "railway_run_readonly", "nested_blocks", "shell_string_blocks")
+
+
+def check(cmd, cwd, depth=0, waived=None):
+    """The shared dispatcher: return a block reason, or None to allow.
+
+    With a `waived` list (data-ok given), DataBlock reasons are appended to it instead of returned.
+    """
+    if depth > MAX_DEPTH:
+        return "command nests shells/substitutions too deeply to check"
+    why = nested_blocks(cmd, cwd, depth, waived)
+    if why:
+        return why
     stack = []
     for argv in segments(cmd):
         if argv == ["("]:
@@ -522,19 +579,16 @@ def check(cmd, cwd, depth=0, waived=None):
         if name == "cd" and len(argv) > 1:
             cwd = os.path.join(cwd, os.path.expanduser(argv[1]))
             continue
-        c_flag = next((k for k, a in enumerate(argv[1:-1], 1) if re.match(r"^-[a-z]*c[a-z]*$", a)), None)
-        if name in SHELLS and c_flag:
-            why = check(argv[c_flag + 1], cwd, depth + 1, waived)
-        elif name == "eval":
-            why = check(" ".join(argv[1:]), cwd, depth + 1, waived)
+        if name in SHELLS or name == "eval":
+            why = shell_string_blocks(name, argv, cwd, depth, waived)
         elif name == "rm":
-            why = check_rm(argv[1:], cwd) or rm_worktree_data(argv[1:], cwd)
+            why = rm_blocks(argv[1:], cwd) or rm_worktree_data(argv[1:], cwd)
         elif name == "git":
             why = check_git(argv, cwd) or git_worktree_data(argv, cwd)
         elif name == "supabase":
-            why = check_supabase(argv[1:])
+            why = supabase_blocks(argv[1:])
         elif name == "railway":
-            why = check_railway(argv[1:])
+            why = railway_blocks(argv[1:])
         else:
             why = None
         if isinstance(why, DataBlock) and waived is not None:
