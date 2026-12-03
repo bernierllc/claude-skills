@@ -62,6 +62,10 @@ BLOCKED = [
     "printf 'git\\n' | xargs -I X env --split-string='X reset --hard'",
     # Codex round 18: a wrapper option that looks like an xargs replace option is still rewritten
     "printf 'git\\n' | xargs -I -i env -i reset --hard",
+    # Codex round 19: a value-taking option at the end of a cluster takes the next word (-0P 1, -0R 2, -0S 1000)
+    "printf 'git\\0' | xargs -0P 1 -I -i env -i reset --hard",
+    "printf 'git\\0' | xargs -0R 2 -I -i env -i reset --hard",
+    "printf 'git\\0' | xargs -0S 1000 -I -i env -i reset --hard",
 ]
 ALLOWED = [
     "git commit -m 'never git reset --hard'",
@@ -104,3 +108,5 @@ def test_xargs_replace_string_outside_the_command_name_still_allowed():
     assert G.xargs_replstrs(["--rep=g"]) == {"g"} and G.xargs_replstrs(["--rep"]) == {"{}"}
     assert G.xargs_optwords(["xargs", "-I", "-i", "env", "-i"]) == {0, 1, 2}
     assert G.xargs_optwords(["xargs", "-0", "-n", "1", "-I{}", "echo"]) == {0, 1, 2, 3, 4}
+    assert G.xargs_optwords(["xargs", "-0P", "1", "-I", "-i", "env"]) == {0, 1, 2, 3, 4}
+    assert G.unwrap(["xargs", "-0P", "1", "echo"]) == ["echo"] and G.unwrap(["xargs", "-0P1", "echo"]) == ["echo"]

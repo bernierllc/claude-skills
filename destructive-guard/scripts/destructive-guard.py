@@ -45,7 +45,7 @@ WT_ROOT = re.compile(r"/(?:\.worktrees|\.claude/worktrees)/[^/]+$")
 # wrapper -> its flags that take a value (skipped with the value)
 WRAPPERS = {"sudo": {"-u", "-g", "-C", "-h", "-p"}, "command": set(), "time": set(), "nohup": set(),
             "exec": {"-a"}, "npx": {"-p", "--package"}, "bunx": set(), "nice": {"-n"},
-            "xargs": {"-n", "-I", "-L", "-P", "-s", "-d", "-E", "-a"}, "env": {"-u", "-C", "-S"},
+            "xargs": {"-n", "-I", "-J", "-L", "-P", "-R", "-S", "-s", "-d", "-E", "-a"}, "env": {"-u", "-C", "-S"},
             "timeout": {"-s", "-k", "--signal", "--kill-after"}, "watch": {"-n", "-d"},
             "ionice": {"-c", "-n", "-p"}, "stdbuf": {"-i", "-o", "-e"}, "setsid": set(),
             "caffeinate": {"-t", "-w"}, "doas": {"-u", "-C"}, "builtin": set()}
@@ -113,6 +113,22 @@ ANSI = getattr(_pr_guard, "ANSI", "\uE0FF")  # marks a $'...' word, which the pa
 MAX_DEPTH = 5
 
 
+def opt_words(name, argv):
+    """How many words the option argv[0] of wrapper name takes, read as getopt does: in a short cluster the
+    first letter that takes a value takes the rest of the word (`-0P1`), or else the next word (`-0P 1`); xargs's
+    -e, -i and -l take only the rest of the word."""
+    w = argv[0]
+    if w in WRAPPERS[name]:
+        return 2
+    if not w.startswith("--"):
+        for k, c in enumerate(w[1:], 2):
+            if name == "xargs" and c in "eil":  # GNU optional values: only ever the rest of the word (-iI)
+                return 1
+            if "-" + c in WRAPPERS[name]:
+                return 2 if k == len(w) and len(argv) > 1 else 1
+    return 1
+
+
 def unwrap(argv):
     """Drop VAR=val prefixes and wrappers (sudo, env, npx, xargs, ...) and their flags."""
     while argv:
@@ -130,7 +146,7 @@ def unwrap(argv):
                     except ValueError:
                         argv = val.split() + rest
                     continue
-                argv = argv[2:] if argv[0] in WRAPPERS[name] else argv[1:]
+                argv = argv[opt_words(name, argv):]
             if name in DURATION and argv:
                 argv = argv[1:]
         else:
@@ -841,22 +857,15 @@ def xargs_unsafe(name, rargv, replace=False):
 
 
 def xargs_optwords(words):
-    """Indices of `xargs` (words[0]) and its own option words, up to the first word that is not an option or an
-    option's separate value: the command. A long option's separate value or an unknown value-taking short
-    option ends the run early, which only exempts fewer words, so the error is a block, never an allow."""
+    """Indices of `xargs` (words[0]) and its own option words, read by opt_words as unwrap() reads them, up to
+    the command. An unknown value-taking option ends the run early, which only exempts fewer words: a block."""
     idx, j = {0}, 1
     while j < len(words) and words[j].startswith("-") and words[j] != "-":
-        idx.add(j)
+        n = 1 if words[j] == "--" else opt_words("xargs", words[j:])
+        idx.update(range(j, j + n))
         if words[j] == "--":
             break
-        if not words[j].startswith("--"):
-            for k, c in enumerate(words[j][1:], 2):
-                if c in "adEILJnPRSs":  # takes a value: the rest of the word, or else the next word
-                    if k == len(words[j]) and j + 1 < len(words):
-                        j += 1
-                        idx.add(j)
-                    break
-        j += 1
+        j += n
     return idx
 
 
