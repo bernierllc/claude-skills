@@ -538,6 +538,42 @@ for c in ["while true; do gh pr checks 12 | grep -q pending || break; sleep 30; 
 for c in ["gh pr checks 12 --watch --fail-fast", "sleep 5", "gh pr view 12", "echo gh pr checks; sleep 5",
           "sleep 5 # gh pr checks 12", "cat <<EOF\ngh pr checks 12\nEOF\nsleep 5"]:
     assert g.check(c, "/r") is None, c
+# A comment ending in a backslash is not continued: the merge on the next line is a real command (it was folded into the comment).
+_adm = "gh pr merge 5 -R bernierllc/x --admin"
+assert "--admin" in (g.check(_adm, "/r") or "")
+assert "--admin" in (g.check("# note \\\n" + _adm, "/r") or "")
+assert "--admin" in (g.check("echo hi # note \\\n" + _adm, "/r") or "")
+assert g.join_continuations("# note \\\nls") == "# note \\\nls"
+assert g.join_continuations("echo a\\\nb") == "echo ab"
+# One sleep and one read after a merge is a verify; a loop or a repeated read after it is still a poll.
+_sha = "a" * 40
+_m = f"gh pr merge 5 -R bernierllc/x --squash --match-head-commit {_sha}"
+_v = "gh pr view 5 -R bernierllc/x --json state"
+assert "never poll" not in (g.check(f"{_m} && sleep 20 && {_v}", "/r") or "")
+for c in (f"{_m} && for i in 1 2 3; do sleep 20; {_v}; done", f"{_m} && until {_v}; do sleep 5; done",
+          f"{_m} && sleep 20 && {_v} && sleep 20 && {_v}", f"{_m} && sleep 20 && {_v} && {_v}"):
+    assert "never poll" in (g.check(c, "/r") or ""), c
+# The exemption is exactly merge, one sleep, one read: repeated execution of the read, and words inside an
+# argument that look like a merge, never earn it (Codex on #189).
+for c in (f"{_m}; sleep 20; seq 1 10 | xargs -I{{}} {_v}", f"{_m}; sleep 20; watch -n 5 gh pr view 5; gh pr view 5",
+          "gh help pr merge; sleep 60; gh pr view 12", "gh pr view 5 --json state --jq '\"gh pr merge\"'; sleep 20",
+          "gh api /x -f title=\"pr merge\"; sleep 20; gh pr view 5", f"{_m}; {_v}; sleep 20"):
+    assert "never poll" in (g.check(c, "/r") or ""), c
+# Calls that merge nothing never earn the verify exception: --disable-auto (also true-valued), --help (Codex P2 on #189).
+_dis = "gh pr merge 5 -R bernierllc/x --disable-auto"
+for c in (f"{_dis}; sleep 20; {_v}", f"{_dis}=true; sleep 20; {_v}", f"{_dis}=1 && sleep 20 && {_v}",
+          "gh pr merge 5 -R bernierllc/x --help; sleep 20; " + _v, "gh pr merge -h; sleep 20; " + _v,
+          # Any of the three among the tokens blocks, whatever the others say (no last-wins, Codex P2 on #189).
+          f"{_dis}=false && sleep 20 && {_v}", f"{_dis} --help=false; sleep 20; {_v}",
+          f"gh pr merge 5 -R bernierllc/x --help --disable-auto=false; sleep 20; {_v}"):
+    assert "never poll" in (g.check(c, "/r") or ""), c
+# The real merge's verify stays allowed.
+assert "never poll" not in (g.check(f"{_m} && sleep 20 && {_v}", "/r") or "")
+# A comment that follows a continued line is still a comment, and bash ends it at its newline (Codex P1 on #189).
+for c in ("echo hi \\\n# note \\\n" + _adm, "echo hi \\\n# note\n" + _adm):
+    assert "--admin" in (g.check(c, "/r") or ""), c
+assert g.shell_comments("echo hi \\\n# note \\\nls") == ["# note \\"]
+assert g.shell_comments("echo hi\\\n#x\nls") == []  # no space before the `#` once the continuation is joined: not a comment
 # 1.5.0: a posted comment that mentions the Codex bot is blocked (Matt's quota); `# codex-review-ok: <reason>` allows it
 import tempfile as _tf
 import os
