@@ -435,12 +435,19 @@ def user_guard_present(home):
             cmd = h.get("command") if isinstance(h, dict) else None
             if not isinstance(cmd, str) or GUARD not in cmd:
                 continue
-            for tok in shlex.split(cmd):
-                if tok.endswith(GUARD):
-                    tok = tok.replace("$HOME", home).replace("${HOME}", home)
-                    tok = home + tok[1:] if tok.startswith("~/") else tok
-                    if os.path.isfile(tok):
-                        return True
+            if re.search(r"[;&|`$()<>]", cmd.replace("${HOME}", "").replace("$HOME", "")):
+                continue  # shell operators could skip or override the guard's exit code
+            toks = shlex.split(cmd)
+            toks = toks[1:] if toks and os.path.basename(toks[0]) == "env" else toks
+            # the guard must be what runs: the hook's program, or the script a python interpreter runs
+            i = next((k for k, t in enumerate(toks) if t.endswith(GUARD)), None)
+            if i is None or not (i == 0 or (re.fullmatch(r"python3?(\.\d+)?", os.path.basename(toks[0]))
+                                            and all(t.startswith("-") for t in toks[1:i]))):
+                continue
+            tok = toks[i].replace("$HOME", home).replace("${HOME}", home)
+            tok = home + tok[1:] if tok.startswith("~/") else tok
+            if os.path.isfile(tok):
+                return True
     return False
 
 

@@ -14,6 +14,8 @@ BLOCKED = [
     "rm -r dir", "rm -r /important", "rm -R src",
     # `cd -` and bare `cd` move the directory too, so later relative paths are not the old ones
     "cd /tmp; cd -; rm -rf important", "cd /tmp; cd; rm -rf important",
+    # a failed `cd` leaves the shell where it was, and `;` still runs the rm there
+    "cd /tmp/nonexistent-destructive-guard-r2; rm -r important",
     # a directory the guard cannot follow makes relative paths unknown
     'cd "$d"; rm -rf .worktrees/x', "pushd /tmp; rm -rf x",
 ]

@@ -19,4 +19,4 @@ Every predicate's own test file must fail. Regenerate with `python3 destructive-
 | `nested_blocks` | `test_rule_recursion.py` | `test_rule_recursion.py` |
 | `shell_string_blocks` | `test_rule_recursion.py` | `test_rule_curl_writes.py`, `test_rule_recursion.py` |
 | `curl_blocks` | `test_rule_curl_writes.py` | `test_rule_curl_writes.py` |
-| `unresolved_blocks` | `test_rule_recursion.py` | `test_rule_recursion.py` |
+| `unresolved_blocks` | `test_rule_recursion.py` | `test_rule_git_reset.py`, `test_rule_recursion.py` |

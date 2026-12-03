@@ -2,7 +2,7 @@
 import pytest
 from guardlib import G, WT
 
-BLOCKED = ["git clean -fd", "git clean -xdf"]
+BLOCKED = ["git clean -fd", "git clean -xdf", "git clean -nf --no-dry-run", "git clean --forc"]
 ALLOWED = ["git clean -n", "git clean -nfd"]
 
 

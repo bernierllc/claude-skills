@@ -176,14 +176,39 @@ def current_branch(d):
         return ""
 
 
+def long_opt(args, *names):
+    """True when an argument is one of the long options `names`, spelled out or abbreviated (git takes any
+    unambiguous prefix, `--har` for `--hard`), or extends one (`--force-with-lease=x`). Fails closed: an
+    ambiguous prefix git would reject still counts."""
+    for a in args:
+        if a == "--":
+            return False
+        k = a.split("=", 1)[0]
+        if k.startswith("--") and len(k) > 3 and any(n.startswith(k) or k.startswith(n) for n in names):
+            return True
+    return False
+
+
+def dry_run(args):
+    """True when git would run dry: the last of -n/--dry-run and --no-dry-run wins, as in git."""
+    on = False
+    for a in args:
+        if a == "--":
+            break
+        if a == "--dry-run" or re.match(r"^-[A-Za-z]*n[A-Za-z]*$", a):
+            on = True
+        elif a.startswith("--no-d") and "--no-dry-run".startswith(a):
+            on = False
+    return on
+
+
 def git_push_blocks(args, d):
     flags = short_flags(args)
-    if "n" in flags or "--dry-run" in args:
+    if dry_run(args):
         return None
-    if "f" in flags or any(a == "--force" or a.startswith("--force-with-lease")
-                           or a == "--force-if-includes" or a == "--mirror" for a in args):
+    if "f" in flags or long_opt(args, "--force", "--force-with-lease", "--force-if-includes", "--mirror"):
         return "`git push`: force push"
-    if "--all" in args or "--branches" in args:
+    if long_opt(args, "--all", "--branches"):
         return "`git push --all` pushes every branch, `main` included"
     pos = [a for a in args if not a.startswith("-")]
     refspecs = pos[1:]
@@ -191,6 +216,8 @@ def git_push_blocks(args, d):
         return "`git push`: force push (`+refspec`)"
     branch = None
     for r in refspecs or ["HEAD"]:
+        if "*" in r or r == ":":
+            return f"`git push`: refspec `{r}` pushes every matching branch, `main` included"
         dst = r.split(":")[-1].removeprefix("refs/heads/")
         if "$" in dst or "`" in dst:
             return f"`git push`: cannot tell which branch `{r}` pushes to: name it literally"
@@ -224,14 +251,14 @@ def join_dir(d, path):
 
 
 def git_reset_blocks(args):
-    if "--hard" in args:
+    if long_opt(args, "--hard"):
         return "`git reset --hard` discards uncommitted work"
     return None
 
 
 def git_clean_blocks(args):
     flags = short_flags(args)
-    if ("f" in flags or "--force" in args) and not ("n" in flags or "--dry-run" in args):
+    if ("f" in flags or long_opt(args, "--force")) and not dry_run(args):
         return "`git clean -f` deletes untracked files"
     return None
 
@@ -416,7 +443,7 @@ def readonly_cmd(argv, tmpvars):
         pos = [x for x in a if not x.startswith("-")]
         return set(a) - set(pos) <= {"-f"} and bool(pos) and all(tmp_file_ok(x, tmpvars) and x != "/dev/null" for x in pos)
     if name == "sort":
-        return not any(x == "--output" or re.match(r"^-[A-Za-z]*o", x) for x in a)
+        return not any(x.startswith("--o") or re.match(r"^-[A-Za-z]*o", x) for x in a)
     return name in READONLY_CMDS
 
 
@@ -577,6 +604,17 @@ PLAIN_VALUE = r"[A-Za-z0-9_./+,:@%-][A-Za-z0-9_./+,:@%=-]*"
 GIT_DECIDING = {"reset", "push", "clean", "stash", "branch", "worktree"}
 
 
+def expands(w):
+    """True for a raw word with any expansion the guard did not resolve, even one glued to literal text."""
+    return ANSI in w or bool(re.search(r"[$`]", w))
+
+
+def option_like(w):
+    """True when an expanding word could be (or become) an option: it starts with `-` or with the expansion."""
+    lit = w.translate(_unhide).lstrip("\"'")
+    return lit.startswith(("-", "$", "`"))
+
+
 def unresolved(w):
     """True for a raw word whose value the guard cannot read: an approximate $'...' or only expansions."""
     if ANSI in w:
@@ -618,7 +656,7 @@ def unresolved_blocks(raw, rargv, spec):
     first = raw[0].translate(_unhide) if raw else ""
     if not rargv or (spec and os.path.basename(first) not in WRAPPERS):
         return None
-    if unresolved(rargv[0]):
+    if expands(rargv[0]):
         return f"cannot tell which command `{rargv[0].translate(_unhide)}` runs: name the command literally"
     name = os.path.basename(rargv[0].translate(_unhide))
     words = []
@@ -630,8 +668,8 @@ def unresolved_blocks(raw, rargv, spec):
             i += 2 if rargv[i] in ("-C", "-c", "--git-dir", "--work-tree") else 1
         sub = rargv[i].translate(_unhide) if i < len(rargv) else ""
         rest = rargv[i + 1:]
-        if unresolved(rargv[i] if i < len(rargv) else ""):
-            words = [rargv[i]]
+        if any(expands(w) for w in rargv[1:i + 1]):
+            words = rargv[1:i + 1]
         elif sub in GIT_DECIDING and not (sub == "worktree" and rest[:1] and rest[0] in ("add", "list")):
             words = rargv[1:]
     elif name in SHELLS:
@@ -640,7 +678,7 @@ def unresolved_blocks(raw, rargv, spec):
         op = next((k for k, a in enumerate(rargv[1:], 1) if not a.translate(_unhide).startswith("-")), None)
         end = c + 1 if c is not None else op
         words = rargv[1:end + 1] if end is not None else []
-    bad = next((w for w in words if unresolved(w)), None)
+    bad = next((w for w in words if unresolved(w) or (expands(w) and option_like(w))), None)
     if bad is not None:
         return (f"`{name}` with `{bad.translate(_unhide)}`: the guard cannot read what that expands to, so it "
                 "cannot check the command; spell the value out")
@@ -663,7 +701,10 @@ def cd_target(argv, cwd, oldcwd):
         return oldcwd, cwd
     if re.search(r"[$`]", args[0]) or ANSI in args[0]:
         return None, cwd
-    return join_dir(cwd, args[0].translate(_unhide)), cwd
+    d = join_dir(cwd, args[0].translate(_unhide))
+    # a failed `cd` leaves the shell where it was (`;` still runs the next command), so only an existing
+    # directory is followed
+    return (d if d is not None and os.path.isdir(d) else None), cwd
 
 
 # Every rule's decision, by global name: check() looks each up at call time, so the mutation check

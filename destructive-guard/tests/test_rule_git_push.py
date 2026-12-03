@@ -11,6 +11,10 @@ BLOCKED = [
     "git push --all origin", "git push --branches", "git push origin --all",
     # a destination the guard cannot read could be main
     "git push origin \"HEAD:$B\"", "git push origin \"$B\"",
+    # the last of --dry-run/--no-dry-run wins; wildcard and matching refspecs reach main; abbreviations count
+    "git push --dry-run --no-dry-run origin main", "git push -n --no-dry-run origin main",
+    "git push origin 'refs/heads/*:refs/heads/*'", "git push origin ':'", "git push --forc origin x",
+    "git push --al origin", "git push --force-with-lea origin x",
 ]
 ALLOWED = [
     "git push origin feat/x", "git push -u origin fix/y", "git push --dry-run origin main",

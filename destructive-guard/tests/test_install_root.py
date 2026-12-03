@@ -137,13 +137,13 @@ def test_killed_between_temp_write_and_rename(repo, root):
     assert not os.path.exists(settings_path(root) + ".tmp")
 
 
-def user_hook(root, present=True):
+def user_hook(root, present=True, command="python3 ~/.claude/hooks/destructive-guard.py"):
     home = os.path.join(root, "home")
     os.makedirs(os.path.join(home, ".claude", "hooks"), exist_ok=True)
     script = os.path.join(home, ".claude", "hooks", "destructive-guard.py")
     with open(script, "w") as f:
         f.write("# user copy\n")
-    hooks = [{"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/destructive-guard.py"}]}]
+    hooks = [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}]
     with open(os.path.join(home, ".claude", "settings.json"), "w") as f:
         json.dump({"hooks": {"PreToolUse": hooks if present else []}}, f)
 
@@ -190,6 +190,28 @@ def test_uninstall_refused_when_user_guard_is_not_under_bash(repo, root):
     r = install(repo, root, "--uninstall")
     assert r.returncode == 1 and "unguarded" in r.stderr
     assert raw(root) == before
+
+
+@pytest.mark.parametrize("command", [
+    "echo ~/.claude/hooks/destructive-guard.py",  # names the script but does not run it
+    "python3 ~/.claude/hooks/destructive-guard.py || true",  # runs it but discards its block
+    "cat ~/.claude/hooks/destructive-guard.py",
+])
+def test_uninstall_refused_when_user_hook_does_not_run_the_guard(repo, root, command):
+    ok(install(repo, root, "A", repo["A"]))
+    user_hook(root, command=command)
+    before = raw(root)
+    r = install(repo, root, "--uninstall")
+    assert r.returncode == 1 and "unguarded" in r.stderr
+    assert raw(root) == before
+
+
+@pytest.mark.parametrize("command", ["/usr/bin/env python3 -I $HOME/.claude/hooks/destructive-guard.py",
+                                     "~/.claude/hooks/destructive-guard.py"])
+def test_uninstall_accepts_a_hook_that_runs_the_guard(repo, root, command):
+    ok(install(repo, root, "A", repo["A"]))
+    user_hook(root, command=command)
+    ok(install(repo, root, "--uninstall"))
 
 
 def test_uninstall_refused_when_user_script_missing(repo, root):

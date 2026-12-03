@@ -11,6 +11,9 @@ BLOCKED = [
     "urllib.request.urlopen(\"https://x\", data=b\"delete\")'",
     "railway run -e production -- bash -c 'railway up'",
     "railway run -e production -- bash -c 'cat <<EOF\nx\nEOF'",
+    # sort --output=FILE (or an abbreviation) overwrites FILE
+    "railway run -e production -- bash -c 'sort --output=/important /tmp/x'",
+    "railway run -e production -- bash -c 'sort --out /important /tmp/x'",
 ]
 ALLOWED = [
     SCRAPINGBEE, SCRAPINGBEE.replace("-- bash -c", "-- bash -lc"),
