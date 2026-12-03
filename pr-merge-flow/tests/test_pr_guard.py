@@ -553,6 +553,17 @@ assert "never poll" not in (g.check(f"{_m} && sleep 20 && {_v}", "/r") or "")
 for c in (f"{_m} && for i in 1 2 3; do sleep 20; {_v}; done", f"{_m} && until {_v}; do sleep 5; done",
           f"{_m} && sleep 20 && {_v} && sleep 20 && {_v}", f"{_m} && sleep 20 && {_v} && {_v}"):
     assert "never poll" in (g.check(c, "/r") or ""), c
+# The exemption is exactly merge, one sleep, one read: repeated execution of the read, and words inside an
+# argument that look like a merge, never earn it (Codex on #189).
+for c in (f"{_m}; sleep 20; seq 1 10 | xargs -I{{}} {_v}", f"{_m}; sleep 20; watch -n 5 gh pr view 5; gh pr view 5",
+          "gh help pr merge; sleep 60; gh pr view 12", "gh pr view 5 --json state --jq '\"gh pr merge\"'; sleep 20",
+          "gh api /x -f title=\"pr merge\"; sleep 20; gh pr view 5", f"{_m}; {_v}; sleep 20"):
+    assert "never poll" in (g.check(c, "/r") or ""), c
+# A comment that follows a continued line is still a comment, and bash ends it at its newline (Codex P1 on #189).
+for c in ("echo hi \\\n# note \\\n" + _adm, "echo hi \\\n# note\n" + _adm):
+    assert "--admin" in (g.check(c, "/r") or ""), c
+assert g.shell_comments("echo hi \\\n# note \\\nls") == ["# note \\"]
+assert g.shell_comments("echo hi\\\n#x\nls") == []  # no space before the `#` once the continuation is joined: not a comment
 # 1.5.0: a posted comment that mentions the Codex bot is blocked (Matt's quota); `# codex-review-ok: <reason>` allows it
 import tempfile as _tf
 import os

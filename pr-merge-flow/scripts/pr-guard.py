@@ -69,6 +69,18 @@ UNHIDE = {**{v: k for k, v in HIDE.items()}, ord(ANSI): None}
 PLAIN = re.compile(r"[A-Za-z0-9_./+,:@%-][A-Za-z0-9_./+,:@%=-]*")
 
 
+ESCAPED_NEWLINE = "\\" + chr(0xE000 + 5)  # a backslash-newline as strip_comments_and_heredocs emits it (see HIDE)
+
+
+def word_start(out):
+    """True when a `#` after `out` begins a word. The shell deletes backslash-newline before it reads words,
+    so one before the `#` is skipped: `echo hi \\<nl># c` has a comment, `echo hi\\<nl>#c` does not."""
+    k = len(out)
+    while k and out[k - 1] == ESCAPED_NEWLINE:
+        k -= 1
+    return not k or out[k - 1][-1] in " \t\r\n;&|()"
+
+
 def strip_comments_and_heredocs(cmd, comments=None):
     """Drop `#` comments and heredoc bodies, keeping the newlines that end them.
 
@@ -109,7 +121,7 @@ def strip_comments_and_heredocs(cmd, comments=None):
             quote = c
             out.append(c)
             i += 1
-        elif c == "#" and (not out or out[-1][-1] in " \t\r\n;&|()"):
+        elif c == "#" and word_start(out):
             start = i
             while i < n and cmd[i] != "\n":
                 i += 1
@@ -1107,11 +1119,16 @@ def polls(cmd):
     reads = [a for a in segs if STATUS_QUERY.match(" ".join(a))]
     if "sleep" not in heads or not reads:
         return False
-    # One sleep and one read after a merge is a verify, not a poll; a loop or a repeated read still is.
-    merged = next((i for i, a in enumerate(segs) if re.match(r"gh\b.*\bpr merge\b", " ".join(a))), None)
+    # One sleep and one read after a merge is a verify, not a poll. The merge is found by command tokens
+    # (gh_pr, as merge_calls does), never by words inside an argument. The allowance is exactly two commands
+    # after the merge, the sleep then the read: any further segment (a pipeline, xargs, watch, a wrapper, a
+    # subshell, a loop body) may run the read repeatedly, so it stays a poll.
+    merged = next((i for i, a in enumerate(segs) if (gh_pr(a) or ("",))[0] == "merge"), None)
     looped = any(h in ("for", "while", "until", "done") for h in heads)
-    return not (merged is not None and merged < heads.index("sleep") and not looped
-                and heads.count("sleep") == 1 and len(reads) == 1)
+    if merged is None or looped or heads.count("sleep") != 1:
+        return True
+    tail = segs[merged + 1:]
+    return not (len(tail) == 2 and tail[0][0] == "sleep" and tail[1] in reads)
 
 
 def join_continuations(cmd):
