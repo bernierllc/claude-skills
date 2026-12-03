@@ -69,6 +69,18 @@ UNHIDE = {**{v: k for k, v in HIDE.items()}, ord(ANSI): None}
 PLAIN = re.compile(r"[A-Za-z0-9_./+,:@%-][A-Za-z0-9_./+,:@%=-]*")
 
 
+ESCAPED_NEWLINE = "\\" + chr(0xE000 + 5)  # a backslash-newline as strip_comments_and_heredocs emits it (see HIDE)
+
+
+def word_start(out):
+    """True when a `#` after `out` begins a word. The shell deletes backslash-newline before it reads words,
+    so one before the `#` is skipped: `echo hi \\<nl># c` has a comment, `echo hi\\<nl>#c` does not."""
+    k = len(out)
+    while k and out[k - 1] == ESCAPED_NEWLINE:
+        k -= 1
+    return not k or out[k - 1][-1] in " \t\r\n;&|()"
+
+
 def strip_comments_and_heredocs(cmd, comments=None):
     """Drop `#` comments and heredoc bodies, keeping the newlines that end them.
 
@@ -109,7 +121,7 @@ def strip_comments_and_heredocs(cmd, comments=None):
             quote = c
             out.append(c)
             i += 1
-        elif c == "#" and (not out or out[-1][-1] in " \t\r\n;&|()"):
+        elif c == "#" and word_start(out):
             start = i
             while i < n and cmd[i] != "\n":
                 i += 1
@@ -1103,8 +1115,24 @@ def env_split_string(cmd):
 
 def polls(cmd):
     segs = list(segments(cmd))
-    return (any(a[0] == "sleep" for a in segs)
-            and any(STATUS_QUERY.match(" ".join(a)) for a in segs))
+    heads = [a[0] for a in segs]
+    reads = [a for a in segs if STATUS_QUERY.match(" ".join(a))]
+    if "sleep" not in heads or not reads:
+        return False
+    # One sleep and one read after a merge is a verify, not a poll. The merge is found by command tokens
+    # (gh_pr, as merge_calls does), never by words inside an argument. The allowance is exactly two commands
+    # after the merge, the sleep then the read: any further segment (a pipeline, xargs, watch, a wrapper, a
+    # subshell, a loop body) may run the read repeatedly, so it stays a poll.
+    # Only a call that can merge counts. `--disable-auto` (cancels auto-merge) and `--help`/`-h` may merge nothing,
+    # so any of them among the tokens, in any form or position, rules the call out: no value parsing and no
+    # last-wins (the options are independent, so one's `=false` says nothing about another). Fails closed.
+    merged = next((i for i, a in enumerate(segs) if (gh_pr(a) or ("",))[0] == "merge"
+                   and not {t.split("=", 1)[0] for t in merge_args(a)[1]} & {"--disable-auto", "--help", "-h"}), None)
+    looped = any(h in ("for", "while", "until", "done") for h in heads)
+    if merged is None or looped or heads.count("sleep") != 1:
+        return True
+    tail = segs[merged + 1:]
+    return not (len(tail) == 2 and tail[0][0] == "sleep" and tail[1] in reads)
 
 
 def join_continuations(cmd):
@@ -1112,8 +1140,18 @@ def join_continuations(cmd):
 
     ponytail: a flat quote scan. When it can't follow the quoting (a heredoc, `$(...)`, a backtick, `$'...'`, a
     quote in a comment), every backslash-newline is joined: that only means more is checked.
+
+    Bash does not continue a comment: a comment ending in a backslash ends at its newline, so that newline stays.
     """
-    if re.search(r"<<|`|\$\(|\$'", cmd) or any(re.search(r"['\"]", c) for c in shell_comments(cmd)):
+    comments = shell_comments(cmd)
+    for c in comments:  # \x01 keeps the comment's newline out of the join below, then comes back as a newline
+        if c.endswith("\\"):
+            cmd = cmd.replace(c + "\n", c + "\x01")
+    return _join_continuations(cmd, comments).replace("\x01", "\n")
+
+
+def _join_continuations(cmd, comments):
+    if re.search(r"<<|`|\$\(|\$'", cmd) or any(re.search(r"['\"]", c) for c in comments):
         return cmd.replace("\\\n", "")
     out, i, quote = [], 0, None
     while i < len(cmd):

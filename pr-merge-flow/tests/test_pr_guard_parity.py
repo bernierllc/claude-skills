@@ -23,7 +23,11 @@ TMP = os.path.realpath(tempfile.gettempdir())
 M = "@" + "codex"
 
 # (cmd, cwd) pairs whose block the head may drop, cwd "<tmp>" for a test's temp dir. Each: reason, approval.
-ALLOWED_FLIPS = {}
+ALLOWED_FLIPS = {
+    ("gh pr merge 5 -R bernierllc/x --squash --match-head-commit " + "a" * 40
+     + " && sleep 20 && gh pr view 5 -R bernierllc/x --json state", "/r"):
+        ("one sleep and one read after a merge is a verify, not a poll (1.6.6)", "bug brief from Traffic Cop · claude-skills"),
+}
 
 GUARD_FUNCS = ("check", "sync_calls", "merge_calls", "draft_violation", "comment_posts", "codex_mention_post",
                "body_file_block", "polls", "runs_async", "segments", "pr_create_dirs", "walk", "shell_comments",
