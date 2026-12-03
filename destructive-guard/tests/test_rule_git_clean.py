@@ -1,8 +1,10 @@
-"""Rule: `git clean -f` (without -n) deletes untracked files."""
+"""Rule: `git clean` (without -n) deletes untracked files; -f is not needed when clean.requireForce is false."""
 import pytest
 from guardlib import G, WT
 
 BLOCKED = [
+    "git -c clean.requireForce=false clean -d",  # Codex round 26: no -f needed when so configured
+    "git clean -d",
     "git clean -e -h -f",  # Codex round 22: -h is the exclude value, not help
     "git clean --exclude --help -f",
     "git clean -fd", "git clean -xdf", "git clean -nf --no-dry-run", "git clean --forc",

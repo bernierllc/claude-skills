@@ -161,10 +161,10 @@ def npx_calls(argv):
     out = []
     for i, w in enumerate(argv):
         nxt = argv[i + 1:i + 2]
-        name, eq, val = w.lstrip("-").partition("=") if w.startswith("--") else ("", "", "")
-        name = name.lower()
-        # npm strips extra hyphens (---call) and expands abbreviations (--c, --ca, --cal): read every
-        # long option that could mean --call as one (case folded, so --CALL over-blocks rather than slips)
+        name, eq, val = w.lstrip("-").partition("=") if w.startswith("-") else ("", "", "")
+        name = name.lower() if w.startswith("--") else name
+        # npm strips extra hyphens (---call, and one: -call) and expands abbreviations (--c, --ca, --cal):
+        # read every option word that could mean --call as one (long ones case folded, so --CALL over-blocks)
         if name and "call".startswith(name):
             if eq: out.append(val)
             else: out += nxt
@@ -178,11 +178,20 @@ def npx_calls(argv):
         raise ValueError("npx: more than one -c / --call script; run one at a time")
     return out
 
+def npm_exec_at(argv):
+    """Index of `exec` / `x` in an npm command line (before any `--`), or None."""
+    words = argv[:argv.index("--")] if "--" in argv else argv
+    return next((i for i, w in enumerate(words[1:], 1) if w in ("exec", "x")), None)
+
+
 def unwrap(argv):
     """Drop VAR=val prefixes and wrappers (sudo, env, npx, xargs, ...) and their flags."""
     while argv:
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
             argv = argv[1:]
+        elif os.path.basename(argv[0]) == "npm" and (i := npm_exec_at(argv)):
+            calls = npx_calls(argv[1:])  # npm exec / npm x is npx, and npm's options before it (--call) count too
+            argv = ["sh", "-c", calls[0]] if calls else ["npx"] + argv[i + 1:]
         elif os.path.basename(argv[0]) in WRAPPERS:
             name, argv, exe = os.path.basename(argv[0]), argv[1:], False
             if name == "npx" and npx_calls(argv):  # npx -c / --call runs its value as a shell script
@@ -427,8 +436,9 @@ def git_clean_blocks(args):
     # git prints usage and cleans nothing, unless -h is the value of an exclude (-e -h)
     if ("h" in flags or long_opt(args, "--help")) and "e" not in flags and not long_opt(args, "--exclude"):
         return None
-    if ("f" in flags or long_opt(args, "--force")) and not dry_run(args, *CLEAN_VALUES):
-        return "`git clean -f` deletes untracked files"
+    # no -f needed: clean.requireForce=false (in -c or any gitconfig the guard cannot see) lets plain clean delete
+    if not dry_run(args, *CLEAN_VALUES):
+        return "`git clean` deletes untracked files (use -n to preview)"
     return None
 
 

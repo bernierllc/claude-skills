@@ -94,6 +94,11 @@ BLOCKED = [
     "npx --offline ---call 'git reset --hard'",
     "npx --offline ---call='git reset --hard'",
     "npx --CALL 'git reset --hard'",
+    # Codex round 26: npm reads -call= as --call, and npm exec / npm x is npx
+    "npx --offline -call='git reset --hard'",
+    "npm exec --offline --call 'git reset --hard'",
+    "npm x -c 'git reset --hard'",
+    "npm --offline exec -- git reset --hard",
 ]
 ALLOWED = [
     "env -u GIT_CONFIG git status",  # Codex round 20: an unset is not a config override
@@ -105,6 +110,8 @@ ALLOWED = [
     "npx eslint -c .eslintrc.js src",
     "npx --cache /tmp/npm-cache --color=always eslint .",  # Codex round 25: other --c* options pass
     "npx jest --coverage --config jest.config.js",
+    "npm exec -- tsc --noEmit",  # Codex round 26
+    "npm run build -- -c x",
     "git commit -m 'never git reset --hard'",
     "git commit -F - <<'EOF'\ngit push --force\nrm -rf /\nEOF",
     "gh pr create --body-file - <<'EOF'\n`git reset --hard` and $(rm -rf src)\nEOF",
