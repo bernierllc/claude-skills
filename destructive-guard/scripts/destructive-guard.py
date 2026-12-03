@@ -837,17 +837,18 @@ def xargs_unsafe(name, rargv, replace=False):
     return name in ("curl", "eval", "railway", "supabase") or name in SHELLS
 
 
-def xargs_replstr(words):
-    """The replace string an xargs -I/-J/-i/--replace among words sets ("" when it cannot be read), or None.
-    The last one counts, as in xargs."""
-    rep = None
+def xargs_replstrs(words):
+    """Every string an xargs -I/-J/-i/--replace among words could set as the replace string ("" when one cannot
+    be read). All of them, not only the one xargs uses: which word is an option and which is another option's
+    value is not worked out here, so the guard checks every reading."""
+    reps = set()
     for j, w in enumerate(words):
         m = re.match(r"-[a-zA-Z]*?([IJ])(.*)|-[a-zA-Z]*?i(.*)|--replace(?:=(.*))?$", w)
         if m and m.group(1):
-            rep = m.group(2) or (words[j + 1] if j + 1 < len(words) else "")
+            reps.add(m.group(2) or (words[j + 1] if j + 1 < len(words) else ""))
         elif m:
-            rep = m.group(3) or m.group(4) or "{}"
-    return rep
+            reps.add(m.group(3) or m.group(4) or "{}")
+    return reps
 
 
 def rm_recursive(args):
@@ -876,9 +877,10 @@ def unresolved_blocks(raw, rargv, spec):
     xargs = [os.path.basename(w.translate(_unhide)) == "xargs" for w in behind]
     replace = any(re.match(r"-[a-zA-Z]*[IiJ]|--replace", w.translate(_unhide)) for w in behind[xargs.index(True):]) \
         if any(xargs) else False
-    rep = xargs_replstr([w.translate(_unhide) for w in behind[xargs.index(True):]]) if replace else None
-    # the replace string inside the command word: input words choose the command, so nothing about it is known
-    if any(xargs) and (xargs_unsafe(name, rargv, replace) or replace and (not rep or rep in rargv[0].translate(_unhide))):
+    reps = xargs_replstrs([w.translate(_unhide) for w in behind[xargs.index(True):]]) if replace else set()
+    # a replace string inside the command word: input words choose the command, so nothing about it is known
+    if any(xargs) and (xargs_unsafe(name, rargv, replace) or replace and (not reps or any(
+            not r or r in rargv[0].translate(_unhide) for r in reps))):
         return (f"`xargs {name}`: xargs appends arguments the guard cannot see, so it cannot check the command; "
                 "use `find ... -exec` or name the arguments")
     words = []
