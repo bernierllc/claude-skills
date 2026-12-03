@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-03T16:38:15.272676+00:00",
+  "generatedAt": "2026-12-03T21:58:10.773681+00:00",
   "skills": {
     "adversarial-review": {
       "version": "2.7.1",
@@ -43,6 +43,11 @@
     "commit": {
       "version": "1.1.0",
       "description": "Use when the user wants to commit and optionally push their changes. Standardizes the commit workflow with commitlint validation, gitignore checks, and safe push procedures.",
+      "author": "Bernier LLC"
+    },
+    "destructive-guard": {
+      "version": "0.4.0",
+      "description": "Use when installing or changing the PreToolUse guard that blocks destructive shell commands (recursive rm outside scratch dirs, git reset --hard, force or all-branch pushes, git branch -D, git clean without -n, stash drop, database resets, curl writes, production-mutating platform CLI calls). The guard ships with its own vendored shell parser and one test file per rule, and is deployed as an immutable, root-owned release named directly in managed settings.",
       "author": "Bernier LLC"
     },
     "gslides": {

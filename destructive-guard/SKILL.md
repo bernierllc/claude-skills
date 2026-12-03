@@ -1,0 +1,37 @@
+---
+name: destructive-guard
+description: Use when installing or changing the PreToolUse guard that blocks destructive shell commands (recursive rm outside scratch dirs, git reset --hard, force or all-branch pushes, git branch -D, git clean without -n, stash drop, database resets, curl writes, production-mutating platform CLI calls). The guard ships with its own vendored shell parser and one test file per rule, and is deployed as an immutable, root-owned release named directly in managed settings.
+version: 0.4.0
+author: Bernier LLC
+---
+
+# Destructive guard
+
+A Claude Code `PreToolUse` hook on `Bash`. Exit 2 blocks the call and stderr tells the agent why.
+
+- `scripts/destructive-guard.py`: the guard. `--selftest` runs its built-in cases.
+- `scripts/vendored_pr_guard.py`: a pinned copy of `pr-merge-flow`'s shell parser. The guard loads only this copy, so a change to another skill cannot change what the guard allows.
+- `tests/`: pytest suite, `pytest destructive-guard/tests`.
+
+It fails closed. A command the parser cannot tokenize (unbalanced quotes, an unclosed `$(`), hook input without a string `tool_input.command`, and a command whose command word or deciding argument is an expansion it cannot read (`"$x"`, `"$@"`, `$(...)`, `$'...'`) for `rm`, `git`, `curl`, `railway`, `supabase`, `eval` or a shell's `-c` script are all blocked. It follows only cheap, certain values: `$(git branch --show-current)`, `$(mktemp ...)`, and a variable assigned one literal value once in the same command. After a `cd` it cannot follow (`cd "$d"`, `pushd`, a wrapper such as `sudo`), relative paths count as unknown.
+
+There is no override. Nothing written into a command (a comment, a marker, a timestamp) unblocks it: the block message asks the agent to have the user run the exact command themselves (`! <command>`). The one waiver is `data-ok: <reason>`, which clears only the check on removing a worktree that holds more than 10 MB of git-ignored data, and is logged to `$DESTRUCTIVE_GUARD_LOG` (default `~/.claude/state/destructive-guard.jsonl`).
+
+- `MUTATION.md`: how many tests in each rule's own test file fail when its predicate is disabled (`tests/mutation_check.py --write` regenerates it).
+- CI: `.github/workflows/destructive-guard.yml` on macOS, path-filtered to this directory. Do not make it a required check.
+
+## Install, roll back, uninstall
+
+`install-root.sh` installs a tagged release as root and names it in managed settings. Run it yourself; it needs `sudo`:
+
+```
+sudo destructive-guard/install-root.sh <tag> <sha>   # install, or switch to, the release at <sha>
+sudo destructive-guard/install-root.sh --uninstall   # remove the guard's managed-settings handler
+```
+
+- `<tag>` must resolve to `<sha>` in this checkout. The files come from git objects at `<sha>`, each re-hashed, and land in `/usr/local/libexec/agent-guard/releases/<sha>/` with a `MANIFEST.sha256`. A release is never modified after install; an existing one is reused only if it still matches its manifest and that manifest matches the files fetched for `<sha>`.
+- Managed settings (`/Library/Application Support/ClaudeCode/managed-settings.json`) get exactly one handler, `/usr/bin/python3 -I -S <release>/destructive-guard.py` under the `Bash` matcher with `onFailure: "block"`. Every other key and handler is kept. The new file is written beside the old, validated, then renamed into place.
+- Rerunning is safe: the same `<tag> <sha>` changes nothing. Roll back by installing the older tag.
+- It refuses, before changing anything, when Claude Code is older than 2.1.295, when settings are ambiguous (two guard handlers, a guard under a non-`Bash` matcher, a handler that is not the exact command), or when a directory on the path is writable by anyone but root.
+- `--uninstall` refuses while the user's own `~/.claude/settings.json` has no guard hook, under an exact `Bash` matcher, whose script exists, so the machine is never left unguarded.
+- `tests/test_install_root.py` drives it against a temp root (`AGENT_GUARD_TEST_ROOT`) without sudo.
