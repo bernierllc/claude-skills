@@ -57,7 +57,7 @@ PROD_ENVS = {"production", "prod"}
 # railway subcommands that only read or change local link/auth state; every other one counts as mutating (fail closed)
 RAILWAY_READONLY = {"status", "whoami", "list", "logs", "open", "docs", "help", "completion", "login", "logout",
                     "link", "unlink", "version"}  # not init: it creates a remote project
-RAILWAY_ALIASES = {"env": "environment", "variable": "variables", "vars": "variables"}
+RAILWAY_ALIASES = {"env": "environment", "variable": "variables", "vars": "variables", "local": "run"}
 # what a `railway run -- <inner>` may contain and still count as a read-only probe
 READONLY_CMDS = {"jq", "grep", "head", "tail", "cat", "echo", "printf", "mktemp", "test", "wc", "sort"}
 # curl flags that send a body, pick a method, or write files: -d -F -T -X -c -D -K -O, --request/--data*/...

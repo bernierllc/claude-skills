@@ -26,6 +26,9 @@ BLOCKED = [
     "railway run -e staging -- git reset --hard", "railway run -e staging git reset --hard",
     # Codex round 35 on #188: init creates a remote project
     "railway init --name review-probe --workspace example --json",
+    # Codex round 36 on #188: `local` is an alias of `run`, so the child's --environment is the child's
+    "railway local -e production node migrate.js --environment staging",
+    "npx @railway/cli local -e production node migrate.js --environment staging",
 ]
 ALLOWED = [
     "railway logs", "railway status", "railway up -e staging", "railway variables -e production",
