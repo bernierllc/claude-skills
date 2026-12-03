@@ -48,7 +48,7 @@ WRAPPERS = {"sudo": {"-u", "-g", "-C", "-h", "-p"}, "command": set(), "time": se
             "xargs": {"-n", "-I", "-L", "-P", "-s", "-d", "-E", "-a"}, "env": {"-u", "-C", "-S"},
             "timeout": {"-s", "-k", "--signal", "--kill-after"}, "watch": {"-n", "-d"},
             "ionice": {"-c", "-n", "-p"}, "stdbuf": {"-i", "-o", "-e"}, "setsid": set(),
-            "caffeinate": {"-t", "-w"}, "doas": {"-u", "-C"}}
+            "caffeinate": {"-t", "-w"}, "doas": {"-u", "-C"}, "builtin": set()}
 DURATION = {"timeout"}  # first positional is a duration, not the command
 SHELLS = {"bash", "sh", "zsh", "dash"}
 REGENERABLE = {"node_modules", ".next", ".turbo", "coverage", ".cache"}
@@ -338,10 +338,12 @@ def check_git(argv, cwd, depth=0):
         return None
     d, sub, args = parts
     opts = argv[1:len(argv) - len(args) - 1]
-    for k, o in enumerate(opts):  # `-c alias.x=...` defines a command the guard would have to trust
-        val = opts[k + 1] if o == "-c" and k + 1 < len(opts) else o[2:] if o.startswith("-c") else ""
-        if val.lower().startswith("alias.") or o.startswith("--config-env"):
-            return f"`git {o} {val}`: an alias set on the command line can run anything: run the command itself"
+    # `-c alias.x=...`, `-c include.path=...` or `--config-env` can define an alias the separate lookup
+    # below would not see, so the guard trusts no lookup made under a command-line config override
+    if (sub not in git_commands() and sub not in GIT_DECIDING
+            and any(o.startswith(("-c", "--config-env")) for o in opts)):
+        return f"`git {' '.join(opts)} {sub}`: a config set on the command line can make `{sub}` an alias for " \
+               "anything: run the command it stands for"
     alias = git_alias(sub, d)
     if alias is None:
         return f"`git {sub}`: cannot tell whether it is an alias, or what it runs: run the command it stands for"
@@ -658,11 +660,29 @@ def nested_blocks(cmd, cwd, depth, waived):
     return None
 
 
+def shell_script(argv):
+    """(index of the -c flag, index of the script it runs) for `bash -c [opts] [--] '<cmd>'`; (None, None) without
+    -c. The script index is None when an option after -c might take a value (`-o x`), so the guard cannot tell."""
+    c = next((k for k, a in enumerate(argv[1:], 1) if re.match(r"^-[a-z]*c[a-z]*$", a.translate(_unhide))), None)
+    if c is None:
+        return None, None
+    k = c + 1
+    while k < len(argv) and argv[k].translate(_unhide).startswith(("-", "+")):
+        if argv[k].translate(_unhide) == "--":
+            return c, (k + 1 if k + 1 < len(argv) else None)
+        if re.match(r"^[-+][a-z]*o", argv[k].translate(_unhide)):
+            return c, None
+        k += 1
+    return c, (k if k < len(argv) else None)
+
+
 def shell_string_blocks(name, argv, cwd, depth, waived):
     """`bash -c '<cmd>'` and `eval <cmd>` run their argument as a command."""
-    c_flag = next((k for k, a in enumerate(argv[1:-1], 1) if re.match(r"^-[a-z]*c[a-z]*$", a)), None)
-    if name in SHELLS and c_flag:
-        return check(argv[c_flag + 1], cwd, depth + 1, waived)
+    c_flag, script = shell_script(argv) if name in SHELLS else (None, None)
+    if c_flag is not None:
+        if script is None:
+            return f"`{name} -c`: cannot tell which argument is the script: put it right after `-c`"
+        return check(argv[script], cwd, depth + 1, waived)
     if name == "eval":
         return check(" ".join(argv[1:]), cwd, depth + 1, waived)
     return None
@@ -675,6 +695,11 @@ MKTEMP = re.compile(r"\$\(\s*mktemp\b[^()`$]*\)")
 PLAIN_VALUE = r"[A-Za-z0-9_./+,:@%-][A-Za-z0-9_./+,:@%=-]*"
 # git subcommands whose arguments decide a block (worktree only for remove/prune/move)
 GIT_DECIDING = {"reset", "push", "clean", "stash", "branch", "worktree"}
+
+
+def tool_name(w):
+    """The command a word names, as every rule sees it: `npx supabase@latest` is supabase."""
+    return re.sub(r"@.*$", "", os.path.basename(w))
 
 
 def expands(w):
@@ -714,7 +739,8 @@ def resolve(cmd):
     cmd = re.sub(rf"'[^']*'|{CURRENT_BRANCH.pattern}|{MKTEMP.pattern}",  # single-quoted text is never expanded
                  lambda m: m.group(0) if m.group(0)[0] == "'" else subs[re.match(r"\$\(\s*(\w+)", m.group(0)).group(1)], cmd)
     text = strip_heredocs(cmd)
-    if re.search(r"[()`|&]", re.sub(r"\d*[<>]&\d*-?|&>>?", "", text)) or STATEFUL.search(text):
+    if (re.search(r"[()`|&]", re.sub(r"\d*[<>]&\d*-?|&>>?", "", text)) or STATEFUL.search(text)
+            or STATEFUL.search(re.sub(r"[\\'\"]", "", text))):
         return cmd
     for m in re.finditer(rf"""(?:^|[;\n])[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)=({PLAIN_VALUE}|"{PLAIN_VALUE}"|'{PLAIN_VALUE}')[ \t]*(?=[;\n]|$)""", text):
         name, value = m.group(1), m.group(2).strip("\"'")
@@ -737,7 +763,7 @@ def unresolved_blocks(raw, rargv, spec):
         return None
     if expands(rargv[0]):
         return f"cannot tell which command `{rargv[0].translate(_unhide)}` runs: name the command literally"
-    name = os.path.basename(rargv[0].translate(_unhide))
+    name = tool_name(rargv[0].translate(_unhide))
     words = []
     if name in ("railway", "supabase"):  # up to `--`; the command after it is checked on its own
         words = rargv[1:rargv.index("--")] if "--" in rargv else rargv[1:]
@@ -754,10 +780,9 @@ def unresolved_blocks(raw, rargv, spec):
         elif sub in GIT_DECIDING and not (sub == "worktree" and rest[:1] and rest[0] in ("add", "list")):
             words = rargv[1:]
     elif name in SHELLS:
-        c = next((k for k, a in enumerate(rargv[1:], 1) if re.match(r"^-[a-z]*c[a-z]*$", a.translate(_unhide))),
-                 None)
+        c, script = shell_script(rargv)
         op = next((k for k, a in enumerate(rargv[1:], 1) if not a.translate(_unhide).startswith("-")), None)
-        end = c + 1 if c is not None else op
+        end = (script if script is not None else len(rargv) - 1) if c is not None else op
         words = rargv[1:end + 1] if end is not None else []
     # rm and git: any expansion left in a deciding word blocks, even glued inside one (`res${E}et`,
     # `HEAD${X}`), since the guard cannot prove what the word becomes. Others keep the narrower rule.
@@ -785,7 +810,7 @@ def glob_blocks(argv, cwd):
     first = argv[0]
     if GLOB.search(first) or BRACE.search(first):
         return f"cannot tell which command `{first}` runs: name the command literally"
-    name = os.path.basename(first)
+    name = tool_name(first)
     if name not in STRICT:
         return None
     words = argv[1:]
@@ -799,12 +824,16 @@ def glob_blocks(argv, cwd):
         words = words[i + 1:] if sub in GIT_DECIDING else []
     elif name in ("railway", "supabase"):
         words = words[:words.index("--")] if "--" in words else words
+    options = True
     for w in words:
-        if w == "--":
-            break
+        if w == "--" and options:
+            options = False
+            continue
         if BRACE.search(w):
             return f"`{name}` with `{w}`: brace expansion can make several words, options included; spell them out"
         if not GLOB.search(w):
+            continue
+        if not options:
             continue
         if w.startswith("-"):
             return f"`{name}` with `{w}`: the guard cannot tell which options that glob becomes; spell them out"
@@ -927,7 +956,7 @@ def check(cmd, cwd, depth=0, waived=None):
         why = None if guess else glob_blocks(argv, cwd)
         if why:
             return why
-        name = re.sub(r"@.*$", "", os.path.basename(argv[0]))  # npx supabase@latest
+        name = tool_name(argv[0])
         if name == "cd":
             cwd, oldcwd = cd_target(argv, cwd, oldcwd) if plain else (None, cwd)
             continue
@@ -942,7 +971,7 @@ def check(cmd, cwd, depth=0, waived=None):
             why = rm_blocks(argv[1:], cwd) or rm_worktree_data(argv[1:], cwd)
         elif name == "git":
             # GIT_DIR / GIT_WORK_TREE set anywhere in the command point git at a repo the guard does not follow
-            gd = None if re.search(r"\bGIT_(?:DIR|WORK_TREE|COMMON_DIR)\b", resolved) else cwd
+            gd = None if re.search(r"\bGIT_(?:DIR|WORK_TREE|COMMON_DIR|CONFIG\w*)\b", resolved) else cwd
             why = check_git(argv, gd) or git_worktree_data(argv, cwd)
         elif name == "supabase":
             why = supabase_blocks(argv[1:])

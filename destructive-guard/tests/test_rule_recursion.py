@@ -32,6 +32,9 @@ BLOCKED = [
     # the script's words come from positional parameters the guard cannot read
     "bash -c 'git \"$@\"' -- reset --hard", "eval \"$CMD\"", "\"$GIT\" reset --hard", "sudo \"$X\" reset --hard",
     "git $SUB --hard", "git push origin \"$B\"", "rm -rf \"$DIR\"",
+    # Codex round 5 on #188: options and `--` between -c and the script; `builtin` runs eval
+    "bash -c -- 'git reset --hard'", "bash -c -e 'git reset --hard'", "bash -c -o pipefail 'git reset --hard'",
+    "builtin eval 'git reset --hard'", "command builtin eval 'git reset --hard'",
 ]
 ALLOWED = [
     "git commit -m 'never git reset --hard'",

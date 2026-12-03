@@ -13,6 +13,9 @@ BLOCKED = [
     "git {reset,--hard}", "/usr/bin/g?t reset --hard", "sudo g?t reset --hard",
     "git -c alias.wipe='!git reset --hard' wipe", "git -calias.wipe=reset wipe",
     "git --config-env=alias.wipe=X wipe",
+    # Codex round 5 on #188: an include, or a config in the environment, can define the alias too
+    "git -c include.path=/tmp/guard-git-config wipe", "git -cinclude.path=/tmp/c wipe",
+    "GIT_CONFIG_GLOBAL=/tmp/c git wipe", "GIT_CONFIG_PARAMETERS=x git wipe",
 ]
 ALLOWED = ["git reset --soft HEAD~1", "git reset HEAD file"]
 

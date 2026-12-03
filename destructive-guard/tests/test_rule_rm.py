@@ -26,6 +26,10 @@ BLOCKED = [
     "rm -{r,f} src", "rm -r{,f} src", "rm -r -- {a,b}", "cd -@ /tmp; rm -r important", "cd -P /tmp; rm -r x",
     "d=/tmp/x; eval 'd=/Users/x/projects'; rm -rf \"$d\"", "d=/tmp/x; read d; rm -rf \"$d\"",
     "d=/tmp/x; . ./env.sh; rm -rf \"$d\"", "d=/tmp/x; source env.sh; rm -rf \"$d\"",
+    # Codex round 5 on #188: `--` ends options, not brace expansion; a quoted builtin is still that builtin
+    "rm -rf -- /tmp/{..,..}/Users/x/projects/victim", "rm -r -- /tmp/{a,b}",
+    "v=d; d=/tmp/x; r'ead' \"$v\" <<< /Users/x/projects; rm -r \"$d\"",
+    "d=/tmp/x; \\read d; rm -r \"$d\"", "d=/tmp/x; builtin read d; rm -r \"$d\"",
 ]
 ALLOWED = [
     "cd /tmp && rm -rf important",

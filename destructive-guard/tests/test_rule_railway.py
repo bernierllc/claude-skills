@@ -5,6 +5,7 @@ from guardlib import G, WT
 BLOCKED = [
     "EMPTY=; railway up --environment pro${EMPTY}duction",  # Codex round 4 on #188: glued expansion
     "railway {up,--environment=production}",
+    "EMPTY=; npx railway@latest up --environment pro${EMPTY}duction",  # Codex round 5 on #188: versioned name
     "railway up", "railway redeploy -e production", "railway variables --set A=1 --environment=prod",
     "railway -e production up", "railway run -e production npm run migrate",
     "railway run --environment production -- psql $DATABASE_URL -c 'select 1'",
