@@ -840,29 +840,43 @@ def xargs_unsafe(name, rargv, replace=False):
     return name in ("curl", "eval", "railway", "supabase") or name in SHELLS
 
 
-def xargs_replstrs(words, sources=None):
+def xargs_optwords(words):
+    """Indices of `xargs` (words[0]) and its own option words, up to the first word that is not an option or an
+    option's separate value: the command. A long option's separate value or an unknown value-taking short
+    option ends the run early, which only exempts fewer words, so the error is a block, never an allow."""
+    idx, j = {0}, 1
+    while j < len(words) and words[j].startswith("-") and words[j] != "-":
+        idx.add(j)
+        if words[j] == "--":
+            break
+        if not words[j].startswith("--"):
+            for k, c in enumerate(words[j][1:], 2):
+                if c in "adEILJnPRSs":  # takes a value: the rest of the word, or else the next word
+                    if k == len(words[j]) and j + 1 < len(words):
+                        j += 1
+                        idx.add(j)
+                    break
+        j += 1
+    return idx
+
+
+def xargs_replstrs(words):
     """Every string an xargs -I/-J/-i/--replace among words could set as the replace string ("" when one cannot
     be read). All of them, not only the one xargs uses: which word is an option and which is another option's
     value is not worked out here, so every letter of every short-option cluster is read as a possible -I, -J or
     -i (`-0Ig`, `-iI`), and every `--r...` as --replace (GNU takes any unambiguous prefix; no other xargs long
-    option starts with r). sources, when given, collects the indices of the words those strings came from."""
+    option starts with r)."""
     reps = set()
     for j, w in enumerate(words):
         if w.startswith("--r"):
             name, eq, val = w.partition("=")
             reps.add(val if eq else "{}")
-            if sources is not None:
-                sources.add(j)
         elif w.startswith("-") and not w.startswith("--"):
             for k, c in enumerate(w[1:], 2):
                 if c in "IJ":
                     reps.add(w[k:] or (words[j + 1] if j + 1 < len(words) else ""))
-                    if sources is not None:
-                        sources.update((j,) if w[k:] else (j, j + 1))
                 elif c == "i":
                     reps.add(w[k:] or "{}")
-                    if sources is not None:
-                        sources.add(j)
     return reps
 
 
@@ -891,8 +905,8 @@ def unresolved_blocks(raw, rargv, spec):
         return "`git` with `GIT_CONFIG*` set on the command: config from the environment can change what git runs"
     xargs = [os.path.basename(w.translate(_unhide)) == "xargs" for w in behind]
     after = [w.translate(_unhide) for w in behind[xargs.index(True):]] if any(xargs) else []
-    sources = {0}  # `xargs` itself and the option words that set a replace string
-    reps = xargs_replstrs(after, sources)
+    reps = xargs_replstrs(after)
+    sources = xargs_optwords(after)
     replace = bool(reps)
     # a replace string in any other word before the command (a wrapper, its options, env -S): xargs may rewrite it
     wrapped = any(r and r in w for j, w in enumerate(after) if j not in sources for r in reps)
