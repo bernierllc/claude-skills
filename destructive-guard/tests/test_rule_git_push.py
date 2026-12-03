@@ -21,6 +21,7 @@ BLOCKED = [
     "git --work-tree /x push origin HEAD", "GIT_DIR=/x/.git git push origin HEAD",
     # Codex round 10 on #188: `--repo` names the remote, so every positional is a refspec
     "git push --repo=origin HEAD:main", "git push --repo=origin +HEAD:feat/x", "git push --repo origin HEAD:main",
+    "git -c remote.origin.push=+HEAD:main push origin",  # Codex round 11 on #188: config picks the refspec
 ]
 ALLOWED = [
     "git push origin feat/x", "git push -u origin fix/y", "git push --dry-run origin main",
@@ -46,9 +47,19 @@ def test_branch_lookup_failure_blocks(monkeypatch):
     def timeout(*a, **k):
         raise subprocess.TimeoutExpired(a[0], 5)
     monkeypatch.setattr(G.subprocess, "run", timeout)
-    assert "current branch" in G.check("git push origin", WT)  # Codex round 7 on #188: unknown is not "not main"
+    assert "current branch" in G.check("git push origin HEAD", WT)  # Codex round 7 on #188: unknown is not "not main"
 
 
 @pytest.mark.parametrize("cmd", ALLOWED)
 def test_allowed(cmd):
     assert G.check(cmd, WT) is None
+
+
+@pytest.mark.parametrize("key,value,blocked", [("remote.origin.push", "+HEAD:main", True),
+                                               ("push.default", "matching", True), ("push.default", "simple", False)])
+def test_repo_config_that_picks_the_refspec(tmp_path, key, value, blocked):
+    # Codex round 11 on #188: with no refspec on the command line, git pushes what config says
+    import subprocess
+    subprocess.run(["git", "init", "-q", "-b", "feat/x", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", key, value], check=True)
+    assert bool(G.check("git push origin", str(tmp_path))) is blocked

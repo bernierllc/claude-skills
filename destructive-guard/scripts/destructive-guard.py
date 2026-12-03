@@ -261,7 +261,27 @@ def push_refspecs(args):
     return pos if repo else pos[1:]
 
 
-def git_push_blocks(args, d):
+def implied_push_blocks(d, opts):
+    """With no refspec on the command line, config chooses what `git push` pushes: a block unless it is plain."""
+    if any(o.startswith(("-c", "--config-env")) for o in opts):
+        return "`git push` with no refspec: a config set on the command line can choose what it pushes: name the refspec"
+    if d is None:
+        return None  # the HEAD check that follows fails closed on its own
+    try:
+        r = subprocess.run(["git", "-C", d, "config", "--get-regexp", r"^(remote\..*\.push|push\.default)$"],
+                           capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):  # unknown: fail closed
+        return "`git push` with no refspec: cannot read the config that chooses what it pushes"
+    if r.returncode not in (0, 1):
+        return "`git push` with no refspec: cannot read the config that chooses what it pushes"
+    for line in r.stdout.splitlines():
+        key, _, value = line.partition(" ")
+        if key.endswith(".push") or value not in ("simple", "current", "nothing"):
+            return f"`git push` with no refspec: config `{key}` chooses what it pushes: name the refspec"
+    return None
+
+
+def git_push_blocks(args, d, opts=()):
     flags = short_flags(args)
     if dry_run(args, *PUSH_VALUES):
         return None
@@ -270,6 +290,8 @@ def git_push_blocks(args, d):
     if long_opt(args, "--all", "--branches"):
         return "`git push --all` pushes every branch, `main` included"
     refspecs = push_refspecs(args)
+    if not refspecs and (why := implied_push_blocks(d, opts)):
+        return why
     if any(r.startswith("+") for r in refspecs):
         return "`git push`: force push (`+refspec`)"
     branch = None
@@ -395,7 +417,7 @@ def check_git(argv, cwd, depth=0):
     if sub == "reset":
         return git_reset_blocks(args)
     if sub == "push":
-        return git_push_blocks(args, d)
+        return git_push_blocks(args, d, opts)
     if sub == "clean":
         return git_clean_blocks(args)
     if sub == "stash":
@@ -790,10 +812,12 @@ def resolve(cmd):
     return cmd
 
 
-def xargs_unsafe(name, rargv):
+def xargs_unsafe(name, rargv, replace=False):
     """True when words appended by xargs could make this command one a rule blocks: any guarded tool, except rm
     that cannot recurse (no -r before a `--`, after which appended words are only paths) and git subcommands
     no rule decides."""
+    if replace:  # -I/-J put input words anywhere, `--` and the subcommand included
+        return name in ("rm", "git", "curl", "eval", "railway", "supabase") or name in SHELLS
     if name == "rm":
         return "--" not in rargv or rm_recursive(rargv[1:rargv.index("--")])
     if name == "git":
@@ -822,7 +846,12 @@ def unresolved_blocks(raw, rargv, spec):
         return f"cannot tell which command `{rargv[0].translate(_unhide)}` runs: name the command literally"
     name = tool_name(rargv[0].translate(_unhide))
     behind = raw[:len(raw) - len(rargv)] if raw[len(raw) - len(rargv):] == rargv else []
-    if any(os.path.basename(w.translate(_unhide)) == "xargs" for w in behind) and xargs_unsafe(name, rargv):
+    if name == "git" and any(w.translate(_unhide).startswith("GIT_CONFIG") for w in behind):
+        return "`git` with `GIT_CONFIG*` set on the command: config from the environment can change what git runs"
+    xargs = [os.path.basename(w.translate(_unhide)) == "xargs" for w in behind]
+    replace = any(re.match(r"-[a-zA-Z]*[IiJ]|--replace", w.translate(_unhide)) for w in behind[xargs.index(True):]) \
+        if any(xargs) else False
+    if any(xargs) and xargs_unsafe(name, rargv, replace):
         return (f"`xargs {name}`: xargs appends arguments the guard cannot see, so it cannot check the command; "
                 "use `find ... -exec` or name the arguments")
     words = []

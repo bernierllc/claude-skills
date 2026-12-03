@@ -41,6 +41,9 @@ BLOCKED = [
     # Codex round 10 on #188: xargs appends arguments the guard cannot see
     "printf '%s\\n' --hard | xargs git reset", "printf '%s\\n' -rf /Users/x/projects/victim | xargs rm",
     "ls | xargs git -C /x reset", "ls | xargs -0 rm -r --",
+    # Codex round 11 on #188: -I puts input anywhere, `--` included; config from the environment
+    "printf '%s\\n' -rf | xargs -I{} rm {} -- /Users/x/projects/victim", "ls | xargs -I% git % --hard",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.push GIT_CONFIG_VALUE_0=+HEAD:main git push origin",
 ]
 ALLOWED = [
     "git commit -m 'never git reset --hard'",
