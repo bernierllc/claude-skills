@@ -645,21 +645,22 @@ SUPABASE_RESET_LOCAL_FLAGS = {"--local", "--no-seed", "--last", "--version", "--
 
 # supabase's boolean flags; any other flag written without `=` may take the next word as its value
 SUPABASE_BOOL_FLAGS = {"--local", "--linked", "--dry-run", "--yes", "--debug", "--no-seed", "--experimental",
-                       "--include-all", "--include-roles", "--include-seed", "--create-ticket"}
+                       "--include-all", "--include-roles", "--include-seed", "--create-ticket", "--skip-vault"}
 
 
 def supabase_flag_on(own, name):
-    """True when the last effective `name` / `name=<bool>` in supabase's own words turns it on. A word that may be
-    the previous flag's value does not count (fail closed: `--workdir --local` is a workdir, not --local)."""
+    """True only when `name` is surely on in supabase's own words (fail closed): some occurrence turns it on and is
+    not possibly the previous flag's value (`--workdir --local` is a workdir), and no occurrence anywhere, possible
+    value or not, turns it off (`--dry-run=false` after an unknown flag still disables)."""
     on = False
     for k, w in enumerate(own):
-        prev = own[k - 1] if k else ""
-        if prev.startswith("-") and "=" not in prev and prev not in SUPABASE_BOOL_FLAGS:
+        if w != name and not w.startswith(name + "="):
             continue
-        if w == name:
+        if w != name and w.split("=", 1)[1].lower() not in ("true", "t", "1"):
+            return False
+        prev = own[k - 1] if k else ""
+        if not (prev.startswith("-") and "=" not in prev and prev not in SUPABASE_BOOL_FLAGS):
             on = True
-        elif w.startswith(name + "="):
-            on = w.split("=", 1)[1].lower() in ("true", "t", "1")
     return on
 
 
@@ -667,15 +668,18 @@ def supabase_blocks(args):
     own = args[:args.index("--")] if "--" in args else args  # after `--` the words are positionals, not flags
     if supabase_flag_on(own, "--dry-run"):
         return None
-    for k, a in enumerate(own[:-1]):
-        if a != "db" or own[k + 1] not in ("reset", "push"):
+    # the command path is supabase's words without flags, so global flags between them (`db --debug push`) are
+    # skipped; a flag's value may land in it too, which can only add a block
+    path = [w for w in own if not w.startswith("-")]
+    for k, a in enumerate(path[:-1]):
+        if a != "db" or path[k + 1] not in ("reset", "push"):
             continue
         if supabase_flag_on(own, "--local"):
             return None
         flags = {x.split("=", 1)[0] for x in args if x.startswith("-") and x != "--"}
-        if args[k + 1] == "reset" and flags <= SUPABASE_RESET_LOCAL_FLAGS:
+        if path[k + 1] == "reset" and flags <= SUPABASE_RESET_LOCAL_FLAGS:
             return None  # reset defaults to the local database
-        return (f"`supabase db {args[k + 1]}` may target a remote database (push defaults to the linked project). "
+        return (f"`supabase db {path[k + 1]}` may target a remote database (push defaults to the linked project). "
                 "Pass --local or --dry-run")
     return None
 

@@ -16,11 +16,15 @@ BLOCKED = [
     # flags, and a word that may be the previous flag's value is not a flag
     "supabase db push --dry-run --dry-run=false --linked --yes", "supabase db reset --linked --yes -- --local",
     "supabase db push --workdir --local --linked",
+    # Codex round 33 on #188: a disabling form anywhere wins; global flags between db and push/reset are skipped
+    "supabase db push --dry-run --skip-vault --dry-run=false", "supabase db --debug push",
+    "supabase db --debug reset --linked",
 ]
 ALLOWED = [
     "supabase db reset", "supabase db push --local", "supabase db push --dry-run --linked",
     "supabase db reset --no-seed --yes", "supabase status",  # round 31: local-only reset flags
     "supabase db push --dry-run=true",  # round 32
+    "supabase db --debug reset", "supabase db push --skip-vault --dry-run",  # round 33
 ]
 
 
