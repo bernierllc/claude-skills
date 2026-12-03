@@ -823,8 +823,10 @@ def railway_blocks(args):
             env = own[k + 1]
         elif a.startswith("--environment="):
             env = a.split("=", 1)[1]
-    if env is None and sub == "environment" and len(pos) > 2:
-        env = pos[2]  # railway environment delete <name>
+    # the environment deleted is a positional the guard cannot tell from an option's value (`--2fa-code 123456
+    # production`), and -e does not name it, so deleting any environment blocks (fail closed)
+    if sub == "environment" and pos[1:2] and pos[1] in ("delete", "remove", "rm"):
+        return "`railway environment delete` may name production. Delete environments by hand"
     if env is None:
         return (f"`railway {pos[0]}` with no `--environment`: the linked environment may be "
                 "production. Name the environment explicitly")

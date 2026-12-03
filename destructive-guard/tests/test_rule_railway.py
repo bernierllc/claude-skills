@@ -29,6 +29,10 @@ BLOCKED = [
     # Codex round 36 on #188: `local` is an alias of `run`, so the child's --environment is the child's
     "railway local -e production node migrate.js --environment staging",
     "npx @railway/cli local -e production node migrate.js --environment staging",
+    # Codex round 38 on #188: a positional is never read as the environment; deleting any environment blocks
+    "railway environment delete --2fa-code 123456 production --yes",
+    "railway environment edit --service-config api deploy.numReplicas 0 --json",
+    "railway environment delete production -e staging --yes", "railway env delete staging --yes",
 ]
 ALLOWED = [
     "railway logs", "railway status", "railway up -e staging", "railway variables -e production",
@@ -38,6 +42,7 @@ ALLOWED = [
     "railway environment config --environment production --json", "railway service link api",  # round 30
     "railway run -e staging -- npm test -- --watch=false",  # round 31: the child's own `--`
     "railway run -e staging -- git status",  # round 32: a harmless child passes
+    "railway environment edit -e staging --service-config api deploy.numReplicas 0",  # round 38
     "railway ssh -e staging -- git reset --hard",  # round 32: ssh runs its child in the staging container
 ]
 
