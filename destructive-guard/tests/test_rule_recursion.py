@@ -99,6 +99,10 @@ BLOCKED = [
     "npm exec --offline --call 'git reset --hard'",
     "npm x -c 'git reset --hard'",
     "npm --offline exec -- git reset --hard",
+    # Codex round 27: a -c inside the command, and an option value read as the command, hid git
+    "npm exec -- git -c color.ui=false reset --hard",
+    "npx --offline --cache /dev/null git reset --hard",
+    "npx -p foo git reset --hard",
 ]
 ALLOWED = [
     "env -u GIT_CONFIG git status",  # Codex round 20: an unset is not a config override
@@ -112,6 +116,7 @@ ALLOWED = [
     "npx jest --coverage --config jest.config.js",
     "npm exec -- tsc --noEmit",  # Codex round 26
     "npm run build -- -c x",
+    "npx prettier --write src",  # Codex round 27: every word read as the command, still allowed
     "git commit -m 'never git reset --hard'",
     "git commit -F - <<'EOF'\ngit push --force\nrm -rf /\nEOF",
     "gh pr create --body-file - <<'EOF'\n`git reset --hard` and $(rm -rf src)\nEOF",
@@ -154,7 +159,11 @@ def test_xargs_replace_string_outside_the_command_name_still_allowed():
     assert G.xargs_optwords(["xargs", "-0", "-n", "1", "-I{}", "echo"]) == {0, 1, 2, 3, 4}
     assert G.unwrap(["xargs", "-P", "4", "echo"]) == ["echo"] and G.unwrap(["xargs", "-P4", "-0", "echo"]) == ["echo"]
     assert G.unwrap(["watch", "-n", "1", "ls", "-l"]) == ["sh", "-c", "ls -l"]
-    assert G.unwrap(["watch", "-x", "ls", "-l"]) == ["ls", "-l"] and G.unwrap(["npx", "-c", "ls"]) == ["sh", "-c", "ls"]
+    assert G.unwrap(["watch", "-x", "ls", "-l"]) == ["ls", "-l"]
+    # npx: every word not starting with - is read as the command (Codex round 27), the call script last
+    assert G.unwrap(["npx", "-c", "ls"]) == ["sh", "-c", "ls\nls"]
+    assert G.npx_script(["--cache", "/dev/null", "git", "reset"]) == "/dev/null git reset\ngit reset\nreset"
+    assert G.unwrap(["npm", "--offline", "exec", "--", "tsc"]) == ["sh", "-c", "tsc"]
     assert G.unwrap(["watch", "--interval", "1", "ls"]) == ["sh", "-c", "ls"]
     assert G.unwrap(["watch", "-tx", "ls", "-l"]) == ["ls", "-l"] and G.unwrap(["watch", "-d", "ls"]) == ["sh", "-c", "ls"]
     for bad in (["xargs", "-0P", "1", "echo"], ["env", "-iS", "x"], ["watch", "-tn", "1", "ls"],

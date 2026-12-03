@@ -44,7 +44,7 @@ WALK_CAP = 200_000
 WT_ROOT = re.compile(r"/(?:\.worktrees|\.claude/worktrees)/[^/]+$")
 # wrapper -> its flags that take a value (skipped with the value)
 WRAPPERS = {"sudo": {"-u", "-g", "-C", "-h", "-p"}, "command": set(), "time": set(), "nohup": set(),
-            "exec": {"-a"}, "npx": {"-p", "--package"}, "bunx": set(), "nice": {"-n"},
+            "exec": {"-a"}, "npx": set(), "bunx": set(), "nice": {"-n"},
             "xargs": {"-n", "-I", "-J", "-L", "-P", "-R", "-S", "-s", "-d", "-E", "-a"}, "env": {"-u", "-C", "-S"},
             "timeout": {"-s", "-k", "--signal", "--kill-after"}, "watch": set(),
             "ionice": {"-c", "-n", "-p"}, "stdbuf": {"-i", "-o", "-e"}, "setsid": set(),
@@ -178,6 +178,15 @@ def npx_calls(argv):
         raise ValueError("npx: more than one -c / --call script; run one at a time")
     return out
 
+def npx_script(argv):
+    """One script holding every way npx could read its words: each word not starting with - as the command with
+    the rest as its arguments (`--cache DIR git reset` may run `DIR` or `git`), then the -c / --call script.
+    Over-reading is the fail-closed choice. The commands are shlex-quoted, and the call script goes last, so an
+    unclosed quote or trailing backslash in it cannot swallow a command line."""
+    lines = [shlex.join(argv[k:]) for k, w in enumerate(argv) if not w.startswith("-")]
+    return "\n".join(lines + npx_calls(argv))
+
+
 def npm_exec_at(argv):
     """Index of `exec` / `x` in an npm command line (before any `--`), or None."""
     words = argv[:argv.index("--")] if "--" in argv else argv
@@ -190,12 +199,11 @@ def unwrap(argv):
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
             argv = argv[1:]
         elif os.path.basename(argv[0]) == "npm" and (i := npm_exec_at(argv)):
-            calls = npx_calls(argv[1:])  # npm exec / npm x is npx, and npm's options before it (--call) count too
-            argv = ["sh", "-c", calls[0]] if calls else ["npx"] + argv[i + 1:]
+            argv = ["npx"] + argv[1:i] + argv[i + 1:]  # npm exec / npm x is npx; npm's options before it count too
         elif os.path.basename(argv[0]) in WRAPPERS:
             name, argv, exe = os.path.basename(argv[0]), argv[1:], False
-            if name == "npx" and npx_calls(argv):  # npx -c / --call runs its value as a shell script
-                argv = ["sh", "-c", npx_calls(argv)[0]]
+            if name == "npx":  # npx/npm exec: check every reading, since option values and the command look alike
+                argv = ["sh", "-c", npx_script(argv)]
                 continue
             while argv and argv[0].startswith("-"):
                 # env -S / --split-string, the value attached (-S'..', --split-string=..) or the next word
