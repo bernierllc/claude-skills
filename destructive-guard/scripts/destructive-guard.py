@@ -23,6 +23,7 @@ text counts), never under-blocks.
 Self-test: python3 destructive-guard.py --selftest
 """
 import datetime
+import fnmatch
 import functools
 import glob
 import importlib.util
@@ -178,12 +179,29 @@ def npx_calls(argv):
         raise ValueError("npx: more than one -c / --call script; run one at a time")
     return out
 
+def npx_bin(w):
+    """The command an npx package word runs. A scoped package (`@railway/cli@latest`) runs a binary whose name is
+    unknowable here, so it counts as its scope (fail closed); left as is, the parser would cut it to `cli`."""
+    scoped = re.fullmatch(r"@([^/@]+)/.*", w)
+    return scoped.group(1) if scoped else w
+
+
+def may_name_strict(w):
+    """False only for a glob or brace word that cannot expand to a guarded command's name (`src/**/*.ts`), so it
+    is no command to read; `g?t` and `{x,g}it` still can. Braces become `*` first, which over-matches (fail closed)."""
+    if not (GLOB.search(w) or BRACE.search(w)):
+        return True
+    pat = tool_name(npx_bin(BRACE.sub("*", w)))
+    return any(fnmatch.fnmatchcase(t, pat) for t in STRICT)
+
+
 def npx_script(argv):
     """One script holding every way npx could read its words: each word not starting with - as the command with
     the rest as its arguments (`--cache DIR git reset` may run `DIR` or `git`), then the -c / --call script.
     Over-reading is the fail-closed choice. The commands are shlex-quoted, and the call script goes last, so an
     unclosed quote or trailing backslash in it cannot swallow a command line."""
-    lines = [shlex.join(argv[k:]) for k, w in enumerate(argv) if not w.startswith("-")]
+    lines = [shlex.join([npx_bin(w)] + argv[k + 1:])
+             for k, w in enumerate(argv) if not w.startswith("-") and may_name_strict(w)]
     return "\n".join(lines + npx_calls(argv))
 
 

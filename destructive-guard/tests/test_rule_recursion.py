@@ -103,6 +103,10 @@ BLOCKED = [
     "npm exec -- git -c color.ui=false reset --hard",
     "npx --offline --cache /dev/null git reset --hard",
     "npx -p foo git reset --hard",
+    "npx @railway/cli@latest up --environment production",  # Codex round 28: a scoped package runs as its scope
+    "npm exec -- @railway/cli up --environment production",
+    "npx --cache /dev/null g?t reset --hard",  # a glob that can still name git
+    "npx --cache /dev/null {x,g}it reset --hard",
 ]
 ALLOWED = [
     "env -u GIT_CONFIG git status",  # Codex round 20: an unset is not a config override
@@ -117,6 +121,9 @@ ALLOWED = [
     "npm exec -- tsc --noEmit",  # Codex round 26
     "npm run build -- -c x",
     "npx prettier --write src",  # Codex round 27: every word read as the command, still allowed
+    "npx eslint 'src/**/*.ts'",  # Codex round 28: a glob that cannot name a guarded command is no command
+    "npx prettier --write 'src/**/*.{ts,tsx}'",
+    "npx @railway/cli@latest up --environment staging",
     "git commit -m 'never git reset --hard'",
     "git commit -F - <<'EOF'\ngit push --force\nrm -rf /\nEOF",
     "gh pr create --body-file - <<'EOF'\n`git reset --hard` and $(rm -rf src)\nEOF",
@@ -163,6 +170,8 @@ def test_xargs_replace_string_outside_the_command_name_still_allowed():
     # npx: every word not starting with - is read as the command (Codex round 27), the call script last
     assert G.unwrap(["npx", "-c", "ls"]) == ["sh", "-c", "ls\nls"]
     assert G.npx_script(["--cache", "/dev/null", "git", "reset"]) == "/dev/null git reset\ngit reset\nreset"
+    assert G.npx_bin("@railway/cli@latest") == "railway" and G.npx_bin("eslint@9") == "eslint@9"
+    assert not G.may_name_strict("src/**/*.ts") and G.may_name_strict("g?t") and G.may_name_strict("{x,g}it")
     assert G.unwrap(["npm", "--offline", "exec", "--", "tsc"]) == ["sh", "-c", "tsc"]
     assert G.unwrap(["watch", "--interval", "1", "ls"]) == ["sh", "-c", "ls"]
     assert G.unwrap(["watch", "-tx", "ls", "-l"]) == ["ls", "-l"] and G.unwrap(["watch", "-d", "ls"]) == ["sh", "-c", "ls"]
