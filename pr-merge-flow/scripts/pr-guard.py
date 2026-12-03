@@ -1103,8 +1103,15 @@ def env_split_string(cmd):
 
 def polls(cmd):
     segs = list(segments(cmd))
-    return (any(a[0] == "sleep" for a in segs)
-            and any(STATUS_QUERY.match(" ".join(a)) for a in segs))
+    heads = [a[0] for a in segs]
+    reads = [a for a in segs if STATUS_QUERY.match(" ".join(a))]
+    if "sleep" not in heads or not reads:
+        return False
+    # One sleep and one read after a merge is a verify, not a poll; a loop or a repeated read still is.
+    merged = next((i for i, a in enumerate(segs) if re.match(r"gh\b.*\bpr merge\b", " ".join(a))), None)
+    looped = any(h in ("for", "while", "until", "done") for h in heads)
+    return not (merged is not None and merged < heads.index("sleep") and not looped
+                and heads.count("sleep") == 1 and len(reads) == 1)
 
 
 def join_continuations(cmd):
@@ -1112,8 +1119,18 @@ def join_continuations(cmd):
 
     ponytail: a flat quote scan. When it can't follow the quoting (a heredoc, `$(...)`, a backtick, `$'...'`, a
     quote in a comment), every backslash-newline is joined: that only means more is checked.
+
+    Bash does not continue a comment: a comment ending in a backslash ends at its newline, so that newline stays.
     """
-    if re.search(r"<<|`|\$\(|\$'", cmd) or any(re.search(r"['\"]", c) for c in shell_comments(cmd)):
+    comments = shell_comments(cmd)
+    for c in comments:  # \x01 keeps the comment's newline out of the join below, then comes back as a newline
+        if c.endswith("\\"):
+            cmd = cmd.replace(c + "\n", c + "\x01")
+    return _join_continuations(cmd, comments).replace("\x01", "\n")
+
+
+def _join_continuations(cmd, comments):
+    if re.search(r"<<|`|\$\(|\$'", cmd) or any(re.search(r"['\"]", c) for c in comments):
         return cmd.replace("\\\n", "")
     out, i, quote = [], 0, None
     while i < len(cmd):

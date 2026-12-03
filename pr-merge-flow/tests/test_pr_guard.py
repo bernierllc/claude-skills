@@ -538,6 +538,21 @@ for c in ["while true; do gh pr checks 12 | grep -q pending || break; sleep 30; 
 for c in ["gh pr checks 12 --watch --fail-fast", "sleep 5", "gh pr view 12", "echo gh pr checks; sleep 5",
           "sleep 5 # gh pr checks 12", "cat <<EOF\ngh pr checks 12\nEOF\nsleep 5"]:
     assert g.check(c, "/r") is None, c
+# A comment ending in a backslash is not continued: the merge on the next line is a real command (it was folded into the comment).
+_adm = "gh pr merge 5 -R bernierllc/x --admin"
+assert "--admin" in (g.check(_adm, "/r") or "")
+assert "--admin" in (g.check("# note \\\n" + _adm, "/r") or "")
+assert "--admin" in (g.check("echo hi # note \\\n" + _adm, "/r") or "")
+assert g.join_continuations("# note \\\nls") == "# note \\\nls"
+assert g.join_continuations("echo a\\\nb") == "echo ab"
+# One sleep and one read after a merge is a verify; a loop or a repeated read after it is still a poll.
+_sha = "a" * 40
+_m = f"gh pr merge 5 -R bernierllc/x --squash --match-head-commit {_sha}"
+_v = "gh pr view 5 -R bernierllc/x --json state"
+assert "never poll" not in (g.check(f"{_m} && sleep 20 && {_v}", "/r") or "")
+for c in (f"{_m} && for i in 1 2 3; do sleep 20; {_v}; done", f"{_m} && until {_v}; do sleep 5; done",
+          f"{_m} && sleep 20 && {_v} && sleep 20 && {_v}", f"{_m} && sleep 20 && {_v} && {_v}"):
+    assert "never poll" in (g.check(c, "/r") or ""), c
 # 1.5.0: a posted comment that mentions the Codex bot is blocked (Matt's quota); `# codex-review-ok: <reason>` allows it
 import tempfile as _tf
 import os
