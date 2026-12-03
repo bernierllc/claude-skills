@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""PreToolUse guard against destructive shell commands, user-global (Claude Code + Codex).
+"""PreToolUse guard against destructive shell commands (Claude Code Bash hook).
 
 Exit 2 blocks the call; stderr is what the agent sees. Blocks, per simple command:
   rm -r -f outside a .worktrees/ dir or a temp/scratchpad dir; git reset --hard;
   git push --force/-f/--force-with-lease/+refspec, or any push to main; git clean -f;
   git stash drop/clear; git branch -D; supabase db reset/push --linked;
   mutating railway commands against production (or with no explicit environment).
-Override: put `destructive-ok: <reason>` in the command; the override is logged to
-<repo>/.otto/activity.jsonl. Production-mutating commands (railway/supabase against prod) need
-`destructive-ok: approved <ISO-8601 timestamp within 2h> <reason>`. Removing a worktree that holds
->10 MB of git-ignored data needs `data-ok: <where it went or why it is disposable>`.
+There is no override: nothing written into a command approves it. The block message tells the
+agent to ask the user to run the command themselves (`! <command>` in Claude Code).
+The one waiver is `data-ok: <where the data went or why it is disposable>`, which clears only the
+check on removing a worktree that holds >10 MB of git-ignored data; the waiver is logged.
 Read-only `railway run -- <curl/jq/...>` probes are allowed outright.
 
 Shell parsing is pr-merge-flow's `segments()` (heredocs, comments, quoting), vendored beside
@@ -28,14 +28,11 @@ import shlex
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 
+RELEASE = os.path.basename(os.path.dirname(os.path.abspath(__file__)))  # releases/<sha>/ when installed
 PR_GUARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendored_pr_guard.py")  # copy installed beside the guard, never loaded from another skill
-OVERRIDE = re.compile(r"destructive-ok:\s*(\S[^\n'\"]*)")
 DATA_OK = re.compile(r"data-ok:\s*(\S[^\n'\"]*)")
-APPROVED = re.compile(r"approved\s+(\S+)\s+\S")
-APPROVAL_MAX_AGE = datetime.timedelta(hours=2)
 IGNORED_LIMIT = 10 * 2**20  # bytes of git-ignored data a worktree may hold when removed
 SIZE_BUDGET = 3.0  # seconds to size it before failing closed
 WALK_CAP = 200_000
@@ -62,10 +59,6 @@ REDIRECT = re.compile(r"""("(?:\\.|[^"\\])*"|'[^']*')|(<<)|\d*>>?(&?)([^\s;&|()<
 RAILWAY_VALUE_FLAGS = {"-e", "--environment", "-s", "--service", "-p", "--project"}
 
 
-class ProdBlock(str):
-    """A block reason for a production-mutating command: the override needs a fresh approval."""
-
-
 class DataBlock(str):
     """A block reason for removing a worktree that holds ignored data: the override is `data-ok:`."""
 
@@ -76,7 +69,7 @@ def _load_pr_guard():
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod
-    except Exception:
+    except Exception:  # fall back to the crude split: it over-blocks, and decide()/--selftest report it
         return None
 
 
@@ -171,7 +164,7 @@ def current_branch(d):
     try:
         return subprocess.run(["git", "-C", d, "branch", "--show-current"],
                               capture_output=True, text=True, timeout=5).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError):  # git cannot run here, so the push cannot either
         return ""
 
 
@@ -259,7 +252,7 @@ def tree_size(path, deadline):
     """Bytes under `path` (symlinks not followed), or None past the deadline / file cap."""
     try:
         st = os.lstat(path)
-    except OSError:
+    except FileNotFoundError:  # nothing there, so nothing to lose
         return 0
     if not stat.S_ISDIR(st.st_mode):
         return st.st_size
@@ -273,8 +266,8 @@ def tree_size(path, deadline):
                 return None
             try:
                 total += os.lstat(os.path.join(root, f)).st_size
-            except OSError:
-                pass
+            except FileNotFoundError:  # removed mid-walk: it holds no data any more
+                continue
     return total
 
 
@@ -292,10 +285,8 @@ def worktree_data_blocks(path):
             return None  # not a git worktree root
         st = subprocess.run(["git", "-C", path, "status", "--ignored", "--porcelain", "-z"],
                             capture_output=True, text=True, timeout=SIZE_BUDGET)
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, OSError):  # cannot size it: fail closed
         return cant
-    except OSError:
-        return None
     if st.returncode:
         return None
     sizes = []
@@ -346,7 +337,7 @@ def supabase_blocks(args):
                  or a == "--db-url" or a.startswith("--db-url=") for a in args)
     for k, a in enumerate(args[:-1]):
         if a == "db" and args[k + 1] in ("reset", "push") and linked:
-            return ProdBlock(f"`supabase db {args[k + 1]} --linked` changes the linked (remote) database")
+            return f"`supabase db {args[k + 1]} --linked` changes the linked (remote) database"
     return None
 
 
@@ -463,10 +454,10 @@ def railway_blocks(args):
     if env is None and pos[0] == "environment" and len(pos) > 2:
         env = pos[2]  # railway environment delete <name>
     if env is None:
-        return ProdBlock(f"`railway {pos[0]}` with no `--environment`: the linked environment may be "
-                         "production. Name the environment explicitly")
+        return (f"`railway {pos[0]}` with no `--environment`: the linked environment may be "
+                "production. Name the environment explicitly")
     if env.lower() in PROD_ENVS:
-        return ProdBlock(f"`railway {pos[0]}` against production")
+        return f"`railway {pos[0]}` against production"
     return None
 
 
@@ -598,7 +589,8 @@ def check(cmd, cwd, depth=0, waived=None):
     return None
 
 
-def log_override(entry, cmd, cwd):
+def log_event(entry, cmd, cwd):
+    """Append a guard event (a data-ok waiver) to <repo>/.otto/activity.jsonl, or ~/.claude/state outside a repo."""
     try:
         root = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"],
                               capture_output=True, text=True, timeout=5).stdout.strip()
@@ -607,26 +599,12 @@ def log_override(entry, cmd, cwd):
         with open(os.path.join(base, "activity.jsonl"), "a") as f:
             f.write(json.dumps({"ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
                                 "command": cmd[:500], "cwd": cwd, **entry}) + "\n")
-    except (OSError, subprocess.SubprocessError):
-        pass
+    except (OSError, subprocess.SubprocessError) as e:  # a failed log never changes the decision; it is reported
+        print(f"destructive-guard: could not log the {entry.get('event')} event: {e}", file=sys.stderr)
 
 
-def approved_ts(reason, now=None):
-    """The timestamp of `approved <ISO-8601> <reason>` when it is within the last 2 hours, else None."""
-    m = APPROVED.match(reason.strip())
-    if not m:
-        return None
-    try:
-        t = datetime.datetime.fromisoformat(re.sub(r"Z$", "+00:00", m.group(1)))
-    except ValueError:
-        return None
-    t = t if t.tzinfo else t.astimezone()  # a naive time is local
-    age = (now or datetime.datetime.now().astimezone()) - t
-    return m.group(1) if -datetime.timedelta(minutes=5) <= age <= APPROVAL_MAX_AGE else None
-
-
-def decide(cmd, cwd, now=None):
-    """-> (exit code, stderr message, log entries)."""
+def decide(cmd, cwd):
+    """-> (exit code, stderr message, log entries). Nothing written into the command can approve a block."""
     data_ok = DATA_OK.search(cmd)
     waived = [] if data_ok else None
     try:
@@ -639,29 +617,22 @@ def decide(cmd, cwd, now=None):
     note = "" if segments is not _crude_segments else (
         " (vendored parser missing, so quoted/heredoc text was checked too: "
         "vendored_pr_guard.py is missing beside the guard: reinstall the destructive-guard release)")
-    m = OVERRIDE.search(cmd)
-    if isinstance(why, DataBlock):
-        return 2, f"Blocked by destructive-guard: {why}.{note}", logs
-    if isinstance(why, ProdBlock):
-        ts = m and approved_ts(m.group(1), now)
-        if not ts:
-            stamp = (now or datetime.datetime.now().astimezone()).isoformat(timespec="seconds")
-            return 2, (f"Blocked by destructive-guard: {why}.{note} Production changes need a fresh approval from "
-                       f"the user: add `# destructive-ok: approved {stamp} <reason>` (the timestamp must be within "
-                       "the last 2 hours; it is logged), or ask them to run it with `! <command>`."), logs
-        return 0, "", logs + [{"event": "destructive_override", "reason": m.group(1).strip(), "approved": ts}]
-    if m:
-        return 0, "", logs + [{"event": "destructive_override", "reason": m.group(1).strip()}]
-    return 2, (f"Blocked by destructive-guard: {why}.{note} If the user explicitly asked for this, "
-               "add `# destructive-ok: <reason>` to the command (it is logged), or ask them to run it "
-               "with `! <command>`."), logs
+    return 2, (f"Blocked by destructive-guard (release {RELEASE}): {why}.{note} "
+               f"Ask the user to run it themselves: `! {cmd}`. "
+               "Merged branches go through `prune-merged-worktrees.sh`."), logs
 
 
 def main():
     try:
         data = json.load(sys.stdin)
-    except ValueError:
-        return 0
+    except ValueError as e:
+        print(f"Blocked by destructive-guard (release {RELEASE}): the hook input is not JSON ({e}), "
+              "so the command cannot be checked.", file=sys.stderr)
+        return 2
+    if not isinstance(data, dict):
+        print(f"Blocked by destructive-guard (release {RELEASE}): the hook input is not a JSON object, "
+              "so the command cannot be checked.", file=sys.stderr)
+        return 2
     if data.get("tool_name") != "Bash":
         return 0
     cmd = (data.get("tool_input") or {}).get("command")
@@ -669,165 +640,41 @@ def main():
     cwd = data.get("cwd") or os.getcwd()
     code, msg, logs = decide(cmd, cwd)
     for entry in logs:
-        log_override(entry, cmd, cwd)
+        log_event(entry, cmd, cwd)
     if msg:
         print(msg, file=sys.stderr)
     return code
 
 
-SCRAPINGBEE = (
-    "env -u RAILWAY_TOKEN railway run --service server --environment production -- bash -c "
-    "'f=$(mktemp); curl -s -o \"$f\" -w \"usage http %{http_code}\\n\" "
-    "\"https://app.scrapingbee.com/api/v1/usage?api_key=$SCRAPINGBEE_API_KEY\"; "
-    "python3 -c \"import json,sys; print(json.load(open(sys.argv[1])))\" \"$f\"; rm -f \"$f\"'")
-
-
-def selftest_gates(wt, fails):
-    """Timestamped prod approval and the worktree ignored-data gate, through decide()."""
-    now = datetime.datetime.now().astimezone()
-    iso = lambda h=0: (now - datetime.timedelta(hours=h)).isoformat(timespec="seconds")
-    rw = "railway variables --set X=1 --environment production"
-    cases = [
-        (f"{rw} # destructive-ok: because", 2), (f"{rw} # destructive-ok: approved {iso()} because", 0),
-        (f"{rw} # destructive-ok: approved {iso(3)} because", 2), (f"{rw} # destructive-ok: approved {iso()}", 2),
-        (f"{rw} # destructive-ok: approved {iso(-1)} because", 2),
-        (f"{rw} # destructive-ok: approved {now.astimezone(datetime.timezone.utc):%Y-%m-%dT%H:%M:%SZ} because", 0),
-        (f"{rw} # destructive-ok: approved garbage because", 2),
-        ("supabase db push --linked # destructive-ok: because", 2),
-        (f"supabase db push --linked # destructive-ok: approved {iso()} because", 0),
-        ("railway up # destructive-ok: approved " + iso() + " because", 0),
-        ("git reset --hard # destructive-ok: because", 0), ("git push -f # destructive-ok: because", 0),
-        (SCRAPINGBEE, 0), (SCRAPINGBEE.replace("curl -s", "curl -s -X POST"), 2),
-    ]
-    with tempfile.TemporaryDirectory() as td:
-        def repo(name, size):
-            d = os.path.join(td, ".worktrees", name)
-            os.makedirs(os.path.join(d, "data"))
-            subprocess.run(["git", "init", "-q", d], check=True)
-            open(os.path.join(d, ".gitignore"), "w").write("data/\n")
-            with open(os.path.join(d, "data", "blob"), "wb") as f:
-                f.truncate(size)
-            return d
-        big, small = repo("big", 11 * 2**20), repo("small", 10)
-        cases += [
-            (f"git worktree remove {big}", 2), (f"git worktree remove {big} # data-ok: disposable", 0),
-            (f"git worktree remove {big} # destructive-ok: x", 2), (f"git -C {td} worktree remove .worktrees/big", 2),
-            (f"git worktree remove --force {big}", 2), (f"rm -rf {big}", 2), (f"rm -rf {big} # data-ok: disposable", 0),
-            (f"git worktree remove {small}", 0), (f"rm -rf {small}", 0), ("git worktree remove /nonexistent", 0),
-            (f"git worktree remove {td}", 0),  # a non-worktree-root directory: no opinion
-            (f"rm -rf {big}/data", 0),  # a path inside a worktree: no opinion
-        ]
-        for c, want in cases:
-            if (got := decide(c, wt, now)[0]) != want:
-                fails.append(f"decide({c!r}) -> {got}, want {want}")
-        if not any(l.get("event") == "worktree_data_ok" for l in decide(cases[-12][0] + " # data-ok: x", wt, now)[2]):
-            fails.append("worktree_data_ok not logged")
-        logs = decide(f"{rw} # destructive-ok: approved {iso()} because", wt, now)[2]
-        if logs[-1].get("approved") != iso():
-            fails.append(f"approved timestamp not logged: {logs}")
-
-
 def selftest():
+    """Smoke test with no dependencies beyond the vendored parser: one case per rule, through decide().
+
+    The installer runs it under `/usr/bin/python3 -I -S` before switching releases; the full per-rule
+    suite is tests/ (pytest).
+    """
     wt = os.path.expanduser("~/projects/x")
     blocked = [
-        "rm -rf src", "rm -fr ~/projects", "rm -r -f build", "sudo rm --recursive --force /",
-        "rm -rf .worktrees", "rm -rf $HOME/x", "cd /tmp && cd ~/p && rm -rf lib",
-        "git reset --hard", "git -C ../a reset --hard origin/main",
-        "git push --force", "git push -f origin x", "git push --force-with-lease origin x",
-        "git push origin +x", "git push origin main", "git push origin HEAD:main",
-        "git push origin x:refs/heads/main", "git push --mirror",
-        "git clean -fd", "git clean -xdf", "git stash drop", "git stash clear",
-        "git branch -D x", "git branch -d -f x", "git branch --delete --force x",
-        "supabase db reset --linked", "npx supabase db push --linked",
-        "railway up", "railway redeploy -e production", "railway variables --set A=1 --environment=prod",
-        "echo ok; bash -c 'git reset --hard'", "ls | xargs rm -rf",
-        "FOO=1 git push -f", "ls | xargs -n 1 rm -rf", "xargs -I {} rm -rf {}", "env -u X git push -f",
-        "sudo -u root rm -rf src", "timeout 5 git push -f", "nice -n 5 git reset --hard",
-        "bash -lc 'git reset --hard'", "zsh -ic 'git push -f'", "eval 'git reset --hard'",
-        "echo \"$(git reset --hard)\"", "echo `git stash clear`", "git push origin $B:main",
-        "railway -e production up", "railway run -e production npm run migrate",
-        SCRAPINGBEE.replace("curl -s", "curl -s -X POST"), SCRAPINGBEE.replace("curl -s", "curl -s -d x=1"),
-        SCRAPINGBEE.replace("curl -s", "curl -s --request DELETE"), SCRAPINGBEE.replace("curl -s", "curl -s -F a=@b"),
-        SCRAPINGBEE.replace('-o "$f"', "-o /etc/x"), SCRAPINGBEE.replace("rm -f", "rm -rf"),
-        SCRAPINGBEE.replace("rm -f", "psql -c 'drop table x'; rm -f"), SCRAPINGBEE.replace("rm -f", "echo x > /tmp/out; rm -f"),
-        SCRAPINGBEE.replace("'f=", "'$(psql -c x); f="), SCRAPINGBEE.replace("python3 -c", "python3 x.py; python3 -c"),
-        "railway run --environment production -- psql $DATABASE_URL -c 'select 1'",
-        "railway run --environment production psql", "railway run -e production -- bash -c 'railway up'",
-        "railway run -e production -- bash -c 'cat <<EOF\nx\nEOF'",
-        "railway variables --set X=1 --environment production", "railway redeploy -e production",
-        "railway environment delete production", "railway volume delete -e production",
-        "supabase --workdir x db reset --linked", "supabase db reset --linked=true",
-        "npx supabase@latest db push --linked", "find . -name x -exec rm -rf {} +",
-        "rm -rf .worktrees/*", "rm -rf ~/p/.worktrees/*", r"find . -execdir rm -rf x \;",
-        "env -S 'git reset --hard'", "stdbuf -o0 git push -f", "doas rm -rf /",
-        "supabase db push --db-url postgres://x", 'echo "use `git push -f`"',
-        "eval eval eval eval eval eval eval git reset --hard", "echo " + "$(" * 30,
-        "git commit -m \"don't $(rm -rf /) won't\"", "cat <<EOF\n$(rm -rf src)\nEOF",
-        "git commit -F - <<EOF\nfix `git reset --hard` handling\nEOF", "bash <<'EOF'\ngit reset --hard\nEOF",
-        "ssh x bash <<EOF\ngit push -f\nEOF",
-        'bash<<EOF\ngit reset --hard\nEOF',
-        "bash <<< 'git reset --hard'",
-        'sh <<< "git reset --hard"',
-        "ssh h 'bash -s' <<EOF\ngit reset --hard\nEOF",
-        "echo '<<X'\nbash <<EOF\ngit reset --hard\nEOF",
-        'bash -s <<EOF\ngit reset --hard\nEOF',
-        'sh - <<EOF\ngit reset --hard\nEOF',
-        'true;bash <<EOF\ngit reset --hard\nEOF',
-        'cat <<EOF | bash\ngit reset --hard\nEOF',
-        'source /dev/stdin <<EOF\ngit reset --hard\nEOF',
-        "bash <<'END-1'\ngit reset --hard\nEND-1",
-        'cat <<A <<B\nx\nA\n$(git reset --hard)\nB',
-        'echo $(bash <<EOF\ngit reset --hard\nEOF\n)',
+        "rm -rf src", "git reset --hard", "git push -f", "git push origin main", "git clean -fd", "git stash drop",
+        "git branch -D x", "supabase db reset --linked", "railway up", "railway variables --set A=1 -e production",
+        "railway run -e production -- curl -s -X POST https://x.test", "bash -c 'git reset --hard'",
+        "echo $(git reset --hard)", "bash <<EOF\ngit reset --hard\nEOF",
+        "git reset --hard # destructive-ok: asked", "git branch -D x # data-ok: disposable",
     ]
     allowed = [
-        "rm -rf .worktrees/x", "rm -rf ~/projects/a/.worktrees/x", "rm -rf /tmp/foo",
-        f"rm -rf {os.environ.get('CLAUDE_JOB_DIR', '/tmp')}/y", "rm -f file", "rm -r dir",
-        "git reset --soft HEAD~1", "git reset HEAD file", "git push origin feat/x",
-        "git push -u origin fix/y", "git clean -n", "git stash pop", "git stash list",
-        "git branch -d merged", "git worktree remove .worktrees/x",
-        "supabase db reset", "supabase db push --local", "railway logs", "railway status",
-        "railway up -e staging", "railway variables -e production",
+        "rm -rf .worktrees/x", "rm -rf /tmp/foo", "git status", "git push origin feat/x", "git clean -n",
+        "supabase db reset", "railway logs", "railway run -e production -- curl -s https://x.test/health | jq .",
         "git commit -m 'never git reset --hard'",
-        "git commit -F - <<'EOF'\ngit push --force\nrm -rf /\nEOF",
-        "gh pr create --body-file - <<'EOF'\n`git reset --hard` and $(rm -rf src)\nEOF",
-        "cat <<\\EOF\n$(rm -rf src)\nEOF", "cat <<EOF\ndon't run git reset --hard\nEOF",
-        "cat <<< 'x' && echo 'a <<EOF b'",
-        "grep -c reset <<< 'git reset --hard'",
-        'cat > f.md <<EOF\nprice \\$(rm -rf x)\nEOF',
-        'psql <<SQL\nselect 1;\nSQL',
-        'echo $((1<<3))',
-        "cat <<A <<'B'\nx\nA\n$(rm -rf src)\nB",
-        "git commit -F - <<'EOF'\nexample: bash <<EOF2\ngit reset --hard\nEOF2\nEOF",
-        "grep -n 'git push -f' file  # mention only",
-        "rm -rf node_modules", "rm -rf .next", "rm -rf .worktrees/x/*", "git clean -nfd",
-        "git push --dry-run origin main", "railway logs -e production", "supabase db push --linked=false",
-        "railway link", "railway service", "railway environment", "railway environment list",
-        "git log --oneline", "git status", "git diff", "git show HEAD", "git branch --list", "railway whoami",
-        "railway variables -e production", SCRAPINGBEE, SCRAPINGBEE.replace("-- bash -c", "-- bash -lc"),
-        "railway run -e production -- curl -s https://x.test/health | jq .",
-        "railway run -e production -- bash -c 'curl -s \"https://x.test\" | head -c 100 2>/dev/null'", "git push -n -f origin main", "supabase db push --dry-run --linked",
-        "gh pr create --title x --body 'use `git push -f` carefully'",
-        "gh pr create --body \"$(cat <<'EOF'\nnever `git push -f` here\nEOF\n)\"",
-        "echo $(", "env -S \"x", "echo \"it's fine\" 'a $(git push -f) b'",
-        "git reset --hard  # destructive-ok: user asked",
     ]
-    fails = []
-    for c in blocked:
-        if not check(c, wt):
-            fails.append(f"not blocked: {c!r}")
-    for c in allowed:
-        if "destructive-ok:" in c:
-            if not (check(c, wt) and OVERRIDE.search(c)):
-                fails.append(f"override not recognised: {c!r}")
-        elif check(c, wt):
-            fails.append(f"blocked: {c!r} -> {check(c, wt)}")
+    fails = [f"not blocked: {c!r}" for c in blocked if decide(c, wt)[0] != 2]
+    fails += [f"blocked: {c!r}: {decide(c, wt)[1]}" for c in allowed if decide(c, wt)[0] != 0]
+    if "destructive-ok" in decide("git branch -D x", wt)[1]:
+        fails.append("block message mentions a marker")
     t = time.time()
     check("echo " + "$(" * 30 + "x" + ")" * 30, wt)
     if time.time() - t > 0.5:
         fails.append(f"nested $( took {time.time() - t:.1f}s")
     if segments is _crude_segments:
-        fails.append("pr-merge-flow parser not loaded")
-    selftest_gates(wt, fails)
+        fails.append("vendored parser not loaded")
     print("\n".join(fails) or f"ok: {len(blocked)} blocked, {len(allowed)} allowed")
     return 1 if fails else 0
 

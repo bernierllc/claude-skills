@@ -52,3 +52,11 @@ def test_gate(repos, template, want):
 def test_data_ok_is_logged(repos):
     logs = G.decide("git worktree remove {big} # data-ok: x".format(**repos), WT)[2]
     assert any(entry.get("event") == "worktree_data_ok" for entry in logs), logs
+
+
+def test_data_block_message_offers_data_ok_and_the_user_command(repos):
+    cmd = "git worktree remove {big}".format(**repos)
+    code, msg, _ = G.decide(cmd, WT)
+    assert code == 2
+    assert "data-ok" in msg and f"`! {cmd}`" in msg
+    assert "destructive-ok" not in msg
