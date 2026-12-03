@@ -19,6 +19,8 @@ BLOCKED = [
     # Codex round 4 on #188: another repository's branch is not looked up
     "git --git-dir=/x/.git push origin HEAD",
     "git --work-tree /x push origin HEAD", "GIT_DIR=/x/.git git push origin HEAD",
+    # Codex round 10 on #188: `--repo` names the remote, so every positional is a refspec
+    "git push --repo=origin HEAD:main", "git push --repo=origin +HEAD:feat/x", "git push --repo origin HEAD:main",
 ]
 ALLOWED = [
     "git push origin feat/x", "git push -u origin fix/y", "git push --dry-run origin main",

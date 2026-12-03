@@ -172,10 +172,10 @@ def rm_target_ok(path, cwd):
 
 
 def rm_blocks(args, cwd):
-    flags = short_flags(args)
-    if not (flags & {"r", "R"} or "--recursive" in args):  # -r deletes writable files without -f too
+    if not rm_recursive(args):  # -r deletes writable files without -f too
         return None
-    targets = [a for a in args if not a.startswith("-")]
+    end = args.index("--") if "--" in args else len(args)
+    targets = [a for a in args[:end] if not a.startswith("-")] + args[end + 1:]  # after `--`, `-x` is a path
     bad = [t for t in targets if not rm_target_ok(t, cwd)] or ([] if targets else ["(none)"])
     if bad:
         return (f"`rm -r` on {', '.join(bad)}: only paths inside a .worktrees/ directory or a "
@@ -240,6 +240,27 @@ PUSH_VALUES = ("o", ("--push-option", "--repo", "--receive-pack", "--exec"))
 CLEAN_VALUES = ("e", ("--exclude",))
 
 
+def push_refspecs(args):
+    """The refspecs of a push: positionals after the remote, with option values skipped. `--repo` names the remote
+    itself, so then every positional is a refspec (an ambiguous `--re` counts, failing closed)."""
+    pos, repo, i = [], False, 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            pos += args[i + 1:]
+            break
+        if a.startswith("--"):
+            name, eq, _ = a.partition("=")
+            repo = repo or long_opt([name], "--repo")
+            i += 2 if long_opt([name], *PUSH_VALUES[1]) and not eq else 1
+        elif a.startswith("-") and len(a) > 1:
+            i += 2 if PUSH_VALUES[0] in a[1:] and a.index(PUSH_VALUES[0], 1) == len(a) - 1 else 1
+        else:
+            pos.append(a)
+            i += 1
+    return pos if repo else pos[1:]
+
+
 def git_push_blocks(args, d):
     flags = short_flags(args)
     if dry_run(args, *PUSH_VALUES):
@@ -248,8 +269,7 @@ def git_push_blocks(args, d):
         return "`git push`: force push"
     if long_opt(args, "--all", "--branches"):
         return "`git push --all` pushes every branch, `main` included"
-    pos = [a for a in args if not a.startswith("-")]
-    refspecs = pos[1:]
+    refspecs = push_refspecs(args)
     if any(r.startswith("+") for r in refspecs):
         return "`git push`: force push (`+refspec`)"
     branch = None
@@ -770,6 +790,24 @@ def resolve(cmd):
     return cmd
 
 
+def xargs_unsafe(name, rargv):
+    """True when words appended by xargs could make this command one a rule blocks: any guarded tool, except rm
+    that cannot recurse (no -r before a `--`, after which appended words are only paths) and git subcommands
+    no rule decides."""
+    if name == "rm":
+        return "--" not in rargv or rm_recursive(rargv[1:rargv.index("--")])
+    if name == "git":
+        i = 1
+        while i < len(rargv) and rargv[i].startswith("-"):  # git's own options, as unresolved_blocks reads them
+            i += 2 if rargv[i] in ("-C", "-c", "--git-dir", "--work-tree") else 1
+        return i >= len(rargv) or rargv[i].translate(_unhide) in GIT_DECIDING
+    return name in ("curl", "eval", "railway", "supabase") or name in SHELLS
+
+
+def rm_recursive(args):
+    return bool(short_flags(args) & {"r", "R"}) or "--recursive" in args
+
+
 def unresolved_blocks(raw, rargv, spec):
     """A block when a command word, or a word that decides one of the rules, is an expansion the guard cannot read.
 
@@ -783,6 +821,10 @@ def unresolved_blocks(raw, rargv, spec):
     if expands(rargv[0]):
         return f"cannot tell which command `{rargv[0].translate(_unhide)}` runs: name the command literally"
     name = tool_name(rargv[0].translate(_unhide))
+    behind = raw[:len(raw) - len(rargv)] if raw[len(raw) - len(rargv):] == rargv else []
+    if any(os.path.basename(w.translate(_unhide)) == "xargs" for w in behind) and xargs_unsafe(name, rargv):
+        return (f"`xargs {name}`: xargs appends arguments the guard cannot see, so it cannot check the command; "
+                "use `find ... -exec` or name the arguments")
     words = []
     if name in ("railway", "supabase"):  # up to `--`; the command after it is checked on its own
         words = rargv[1:rargv.index("--")] if "--" in rargv else rargv[1:]

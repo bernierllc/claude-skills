@@ -38,6 +38,9 @@ BLOCKED = [
     # Codex round 6 on #188: upper-case options in the -c cluster; -O takes a value like -o
     "bash -Eec 'git reset --hard'", "bash -Ec 'git reset --hard'", "bash -cO extglob 'git reset --hard'",
     "bash -c -O extglob 'git reset --hard'",
+    # Codex round 10 on #188: xargs appends arguments the guard cannot see
+    "printf '%s\\n' --hard | xargs git reset", "printf '%s\\n' -rf /Users/x/projects/victim | xargs rm",
+    "ls | xargs git -C /x reset", "ls | xargs -0 rm -r --",
 ]
 ALLOWED = [
     "git commit -m 'never git reset --hard'",
@@ -58,6 +61,7 @@ ALLOWED = [
     # unreadable words outside a rule's deciding positions are fine
     "echo \"$HOME\"", "git log \"$REF\"", "git commit -m \"$(date)\"", "ls \"$d\"",
     "git push origin \"$(git branch --show-current)\"",
+    "find . -name '*.pyc' | xargs rm --", "git ls-files -m | xargs git add", "ls | xargs echo",  # xargs with nothing it can turn destructive
 ]
 
 

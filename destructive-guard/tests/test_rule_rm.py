@@ -46,6 +46,7 @@ BLOCKED = [
     r"find /Users/x/projects -type d -name old -execdir rm -rf ./cache \;",
     "bash <<'EOF'\n# cleanup \\\nrm -rf /Users/x/projects/victim\nEOF",
     "echo $(date); bash -c '# c \\\nrm -rf /Users/x/projects/victim'",
+    "rm -rf -- -important /Users/x/projects/y",  # Codex round 10 on #188: after `--`, `-x` is a path
 ]
 ALLOWED = [
     "# tidy up \\\necho done", r"find . -name x -exec echo {} \; -exec ls {} +",
