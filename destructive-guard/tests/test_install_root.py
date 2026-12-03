@@ -177,6 +177,21 @@ def test_uninstall_refused_after_migration(repo, root):
     assert raw(root) == before
 
 
+def test_uninstall_refused_when_user_guard_is_not_under_bash(repo, root):
+    ok(install(repo, root, "A", repo["A"]))
+    user_hook(root)
+    path = os.path.join(root, "home", ".claude", "settings.json")
+    with open(path) as f:
+        data = json.load(f)
+    data["hooks"]["PreToolUse"][0]["matcher"] = "Write"
+    with open(path, "w") as f:
+        json.dump(data, f)
+    before = raw(root)
+    r = install(repo, root, "--uninstall")
+    assert r.returncode == 1 and "unguarded" in r.stderr
+    assert raw(root) == before
+
+
 def test_uninstall_refused_when_user_script_missing(repo, root):
     ok(install(repo, root, "A", repo["A"]))
     user_hook(root)
@@ -266,3 +281,12 @@ def test_altered_git_object_refused(repo, root, tmp_path):
     r = install({"dir": d}, root, "A", repo["A"])
     assert r.returncode == 1 and "does not hash to its id" in r.stderr
     assert not os.path.exists(os.path.join(root, RELEASES, repo["A"]))
+
+
+def test_reused_release_must_hold_the_fetched_files(repo, root):
+    # release A's directory holding release B's files under B's own (self-consistent) manifest
+    ok(install(repo, root, "B", repo["B"]))
+    rel = os.path.join(root, RELEASES)
+    os.rename(os.path.join(rel, repo["B"]), os.path.join(rel, repo["A"]))
+    r = install(repo, root, "A", repo["A"])
+    assert r.returncode == 1 and "differ from release" in r.stderr

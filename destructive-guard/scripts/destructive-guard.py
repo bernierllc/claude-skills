@@ -2,15 +2,18 @@
 """PreToolUse guard against destructive shell commands (Claude Code Bash hook).
 
 Exit 2 blocks the call; stderr is what the agent sees. Blocks, per simple command:
-  rm -r -f outside a .worktrees/ dir or a temp/scratchpad dir; git reset --hard;
-  git push --force/-f/--force-with-lease/+refspec, or any push to main; git clean -f;
-  git stash drop/clear; git branch -D; supabase db reset/push --linked;
-  mutating railway commands against production (or with no explicit environment).
+  rm -r (with or without -f) outside a .worktrees/ dir or a temp/scratchpad dir; git reset --hard;
+  git push --force/-f/--force-with-lease/+refspec/--all/--branches, or any push to main; git clean -f;
+  git stash drop/clear; git branch -D; supabase db reset/push --linked; curl requests that send a body
+  or a method other than GET/HEAD; mutating railway commands against production (or with no explicit
+  environment). It fails closed: a command it cannot parse, or one of those commands whose command
+  word or a deciding argument is an expansion it cannot read (`$x`, `"$@"`, `$(...)`, `$'...'`), is
+  blocked too. A directory it cannot follow (`cd "$d"`, a wrapper) makes relative paths unknown.
 There is no override: nothing written into a command approves it. The block message tells the
 agent to ask the user to run the command themselves (`! <command>` in Claude Code).
 The one waiver is `data-ok: <where the data went or why it is disposable>`, which clears only the
 check on removing a worktree that holds >10 MB of git-ignored data; the waiver is logged.
-Read-only `railway run -- <curl/jq/...>` probes are allowed outright.
+Read-only `railway run -- <curl GET/jq/grep/...>` probes are allowed outright.
 
 Shell parsing is pr-merge-flow's `segments()` (heredocs, comments, quoting), vendored beside
 this file as `vendored_pr_guard.py` so a change to another skill cannot change what this guard
@@ -73,7 +76,7 @@ def _load_pr_guard():
         return None
 
 
-def _crude_segments(cmd):
+def _crude_segments(cmd, raw=False):
     for part in re.split(r"[;&|\n()]", cmd):
         try:
             argv = shlex.split(part)
@@ -88,6 +91,10 @@ segments = getattr(_pr_guard, "segments", None) or _crude_segments
 _strip = getattr(_pr_guard, "strip_comments_and_heredocs", None)
 _unhide = getattr(_pr_guard, "UNHIDE", {})
 strip_heredocs = (lambda c: _strip(c).translate(_unhide)) if _strip else (lambda c: c)
+_shell_tokens = getattr(_pr_guard, "shell_tokens", None)
+# scope markers segments() yields, compared by identity; the crude split yields none
+OPEN, CLOSE, CD_WRAPPED = (getattr(_pr_guard, k, object()) for k in ("OPEN", "CLOSE", "CD_WRAPPED"))
+ANSI = getattr(_pr_guard, "ANSI", "\uE0FF")  # marks a $'...' word, which the parser decodes only approximately
 MAX_DEPTH = 5
 
 
@@ -129,6 +136,9 @@ def rm_target_ok(path, cwd):
         return False
     if os.path.basename(path.rstrip("/")) in REGENERABLE:
         return True
+    if cwd is None and not os.path.isabs(os.path.expanduser(path)):
+        return False  # relative to a directory the guard could not follow
+    cwd = cwd or "/"  # only absolute paths get here with an unknown cwd
     if "*" in path or "?" in path:
         # a glob is fine only below a named worktree: .worktrees/* would wipe them all
         head = path.split("*")[0].split("?")[0]
@@ -148,14 +158,12 @@ def rm_target_ok(path, cwd):
 
 def rm_blocks(args, cwd):
     flags = short_flags(args)
-    recursive = flags & {"r", "R"} or "--recursive" in args
-    force = "f" in flags or "--force" in args
-    if not (recursive and force):
+    if not (flags & {"r", "R"} or "--recursive" in args):  # -r deletes writable files without -f too
         return None
     targets = [a for a in args if not a.startswith("-")]
     bad = [t for t in targets if not rm_target_ok(t, cwd)] or ([] if targets else ["(none)"])
     if bad:
-        return (f"`rm -rf` on {', '.join(bad)}: only paths inside a .worktrees/ directory or a "
+        return (f"`rm -r` on {', '.join(bad)}: only paths inside a .worktrees/ directory or a "
                 "temp/scratchpad directory are allowed")
     return None
 
@@ -175,6 +183,8 @@ def git_push_blocks(args, d):
     if "f" in flags or any(a == "--force" or a.startswith("--force-with-lease")
                            or a == "--force-if-includes" or a == "--mirror" for a in args):
         return "`git push`: force push"
+    if "--all" in args or "--branches" in args:
+        return "`git push --all` pushes every branch, `main` included"
     pos = [a for a in args if not a.startswith("-")]
     refspecs = pos[1:]
     if any(r.startswith("+") for r in refspecs):
@@ -182,7 +192,11 @@ def git_push_blocks(args, d):
     branch = None
     for r in refspecs or ["HEAD"]:
         dst = r.split(":")[-1].removeprefix("refs/heads/")
-        if dst == "HEAD" or "$" in dst or "`" in dst:  # unresolvable: assume the current branch
+        if "$" in dst or "`" in dst:
+            return f"`git push`: cannot tell which branch `{r}` pushes to: name it literally"
+        if dst == "HEAD":
+            if d is None:
+                return "`git push`: cannot tell the current branch after a `cd` the guard could not follow"
             branch = branch if branch is not None else current_branch(d)
             dst = branch
         if dst == "main":
@@ -196,11 +210,17 @@ def git_parts(argv, cwd):
     while i < len(argv) and argv[i].startswith("-"):
         if argv[i] in ("-C", "-c", "--git-dir", "--work-tree") and i + 1 < len(argv):
             if argv[i] == "-C":
-                d = os.path.join(d, os.path.expanduser(argv[i + 1]))
+                d = join_dir(d, argv[i + 1])
             i += 2
         else:
             i += 1
     return (d, argv[i], argv[i + 1:]) if i < len(argv) else None
+
+
+def join_dir(d, path):
+    """`path` resolved against directory `d`; None (unknown) when d is unknown and path is relative."""
+    path = os.path.expanduser(path)
+    return os.path.join(d, path) if d is not None or os.path.isabs(path) else None
 
 
 def git_reset_blocks(args):
@@ -287,8 +307,8 @@ def worktree_data_blocks(path):
                             capture_output=True, text=True, timeout=SIZE_BUDGET)
     except (subprocess.TimeoutExpired, OSError):  # cannot size it: fail closed
         return cant
-    if st.returncode:
-        return None
+    if st.returncode:  # rev-parse saw a worktree but status cannot read it (a corrupt index): fail closed
+        return cant
     sizes = []
     for e in st.stdout.split("\0"):
         rel = e[3:]
@@ -306,15 +326,15 @@ def worktree_data_blocks(path):
 
 
 def worktree_root(path, cwd):
-    if re.search(r"[$`*?]", path):
+    if re.search(r"[$`*?]", path) or (p := join_dir(cwd, path)) is None:
         return None
-    p = os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
+    p = os.path.normpath(p)
     return p if WT_ROOT.search(p) else None
 
 
 def rm_worktree_data(args, cwd):
     flags = short_flags(args)
-    if not ((flags & {"r", "R"} or "--recursive" in args) and ("f" in flags or "--force" in args)):
+    if not (flags & {"r", "R"} or "--recursive" in args):
         return None
     roots = (worktree_root(t, cwd) for t in args if not t.startswith("-"))
     return next((w for r in roots if r and (w := worktree_data_blocks(r))), None)
@@ -325,9 +345,11 @@ def git_worktree_data(argv, cwd):
     if not parts or parts[1] != "worktree" or parts[2][:1] != ["remove"]:
         return None
     d, _, args = parts
-    paths = (os.path.normpath(os.path.join(d, os.path.expanduser(t))) for t in args[1:]
-             if not t.startswith("-") and "$" not in t)
-    return next((w for p in paths if (w := worktree_data_blocks(p))), None)
+    paths = [join_dir(d, t) if not re.search(r"[$`]", t) else None for t in args[1:] if not t.startswith("-")]
+    if None in paths:
+        return DataBlock("cannot tell which worktree `git worktree remove` removes (a variable, or a relative path "
+                         "after a `cd` the guard could not follow): name it literally")
+    return next((w for p in paths if (w := worktree_data_blocks(os.path.normpath(p)))), None)
 
 
 def supabase_blocks(args):
@@ -374,12 +396,22 @@ def curl_writes(a, tmpvars):
     return None
 
 
+def curl_blocks(args):
+    """A block when a curl call sends a body or a method other than GET/HEAD, or reads options from a file."""
+    for k, a in enumerate(args):
+        m = re.fullmatch(r"-[A-WYZa-z]*X(.*)|--request(?:=(.*))?", a)
+        method = (m.group(1) or m.group(2) or (args[k + 1] if k + 1 < len(args) else "")) if m else None
+        if method is not None and method.upper() not in ("GET", "HEAD"):
+            return f"`curl -X {method}` changes the remote resource"
+        if re.match(r"^-[A-Za-z]*[dFTK]|^--(data|form|upload-file|json|config)", a):
+            return f"`curl {a}` sends a body (or reads options from a file the guard cannot check)"
+    return None
+
+
 def readonly_cmd(argv, tmpvars):
     name, a = os.path.basename(argv[0]), argv[1:]
     if name == "curl":
         return not curl_writes(a, tmpvars)
-    if name == "python3":
-        return bool(a) and bool(re.match(r"^-[A-Za-z]*c$", a[0]))
     if name == "rm":
         pos = [x for x in a if not x.startswith("-")]
         return set(a) - set(pos) <= {"-f"} and bool(pos) and all(tmp_file_ok(x, tmpvars) and x != "/dev/null" for x in pos)
@@ -415,7 +447,7 @@ def readonly_script(s):
 
 
 def railway_run_readonly(inner):
-    """True for a `railway run` payload that only reads: curl GETs plus jq/grep/python3 -c/... post-processing."""
+    """True for a `railway run` payload that only reads: curl GETs plus jq/grep/... post-processing."""
     argv = unwrap(inner)
     c = next((k for k, a in enumerate(argv[1:-1], 1) if re.match(r"^-[a-z]*c[a-z]*$", a)), None)
     if argv and os.path.basename(argv[0]) in SHELLS and c:
@@ -501,7 +533,9 @@ def substitutions(cmd):
         while j < len(cmd) and depth:
             depth += {"(": 1, ")": -1}.get(cmd[j], 0)
             j += 1
-        out.append(cmd[k + 2:j - 1] if not depth else cmd[k + 2:])
+        if depth:
+            raise ValueError("unclosed `$(`")
+        out.append(cmd[k + 2:j - 1])
         rest.append(cmd[i:k])
         i = j
     rest.append(cmd[i:])
@@ -534,11 +568,109 @@ def shell_string_blocks(name, argv, cwd, depth, waived):
     return None
 
 
+# An expansion the guard does not evaluate. A word that is nothing but these (`"$x"`, `$(f)`, `"$@"`) is unresolved.
+EXPANSION = re.compile(r"\$\{[^}]*\}|\$\(.*\)|\$\w+|\$[@*#?$!-]|`[^`]*`|\$", re.S)
+CURRENT_BRANCH = re.compile(r"\$\(\s*git\s+(?:branch\s+--show-current|rev-parse\s+--abbrev-ref\s+HEAD)\s*\)")
+MKTEMP = re.compile(r"\$\(\s*mktemp\b[^()`$]*\)")
+PLAIN_VALUE = r"[A-Za-z0-9_./+,:@%-][A-Za-z0-9_./+,:@%=-]*"
+# git subcommands whose arguments decide a block (worktree only for remove/prune/move)
+GIT_DECIDING = {"reset", "push", "clean", "stash", "branch", "worktree"}
+
+
+def unresolved(w):
+    """True for a raw word whose value the guard cannot read: an approximate $'...' or only expansions."""
+    if ANSI in w:
+        return True
+    w = w.translate(_unhide)
+    return bool(re.search(r"[$`]", w)) and not EXPANSION.sub("", w).strip("\"'")
+
+
+def resolve(cmd):
+    """cmd with the cheap, certain substitutions made: `$(git branch --show-current)` is HEAD, `$(mktemp ...)` a
+    temp path, and a variable assigned one literal value once (`d=/tmp/x; rm -r "$d"`) that value.
+
+    shortcut: only a single top-level literal assignment with no pipes, subshells or `&` anywhere is followed;
+    loops, `read`, functions and conditionals stay unresolved (and so block). Upgrade to a real evaluator if that
+    blocks a common safe pattern.
+    """
+    subs = {"git": "HEAD", "mktemp": "/tmp/mktemp.XXXXXX"}
+    cmd = re.sub(rf"'[^']*'|{CURRENT_BRANCH.pattern}|{MKTEMP.pattern}",  # single-quoted text is never expanded
+                 lambda m: m.group(0) if m.group(0)[0] == "'" else subs[re.match(r"\$\(\s*(\w+)", m.group(0)).group(1)], cmd)
+    text = strip_heredocs(cmd)
+    if re.search(r"[()`|&]", re.sub(r"\d*[<>]&\d*-?|&>>?", "", text)):
+        return cmd
+    for m in re.finditer(rf"""(?:^|[;\n])[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)=({PLAIN_VALUE}|"{PLAIN_VALUE}"|'{PLAIN_VALUE}')[ \t]*(?=[;\n]|$)""", text):
+        name, value = m.group(1), m.group(2).strip("\"'")
+        use = re.compile(rf"\$(?:{name}|\{{{name}\}})(?!\w)")
+        if (len(re.findall(rf"(?:^|(?<=[\s;&|(])){name}(?!\w)", text)) == 1 and not use.search(text[:m.start()])
+                and not any(use.search(q) for q in re.findall(r"'[^']*'", text))):
+            cmd = use.sub(value, cmd)
+    return cmd
+
+
+def unresolved_blocks(raw, rargv, spec):
+    """A block when a command word, or a word that decides one of the rules, is an expansion the guard cannot read.
+
+    raw is the segment as parsed, rargv the same words after unwrap(); spec marks a segment behind a wrapper. There
+    the parser also yields every later word as a possible command (`sudo a b` gives `a b` and `b`); those guesses
+    are skipped here, since unwrap() already found the real command in the segment that starts with the wrapper.
+    """
+    first = raw[0].translate(_unhide) if raw else ""
+    if not rargv or (spec and os.path.basename(first) not in WRAPPERS):
+        return None
+    if unresolved(rargv[0]):
+        return f"cannot tell which command `{rargv[0].translate(_unhide)}` runs: name the command literally"
+    name = os.path.basename(rargv[0].translate(_unhide))
+    words = []
+    if name in ("rm", "curl", "railway", "supabase", "eval"):
+        words = rargv[1:]
+    elif name == "git":
+        i = 1
+        while i < len(rargv) and rargv[i].startswith("-"):
+            i += 2 if rargv[i] in ("-C", "-c", "--git-dir", "--work-tree") else 1
+        sub = rargv[i].translate(_unhide) if i < len(rargv) else ""
+        rest = rargv[i + 1:]
+        if unresolved(rargv[i] if i < len(rargv) else ""):
+            words = [rargv[i]]
+        elif sub in GIT_DECIDING and not (sub == "worktree" and rest[:1] and rest[0] in ("add", "list")):
+            words = rargv[1:]
+    elif name in SHELLS:
+        c = next((k for k, a in enumerate(rargv[1:], 1) if re.match(r"^-[a-z]*c[a-z]*$", a.translate(_unhide))),
+                 None)
+        op = next((k for k, a in enumerate(rargv[1:], 1) if not a.translate(_unhide).startswith("-")), None)
+        end = c + 1 if c is not None else op
+        words = rargv[1:end + 1] if end is not None else []
+    bad = next((w for w in words if unresolved(w)), None)
+    if bad is not None:
+        return (f"`{name}` with `{bad.translate(_unhide)}`: the guard cannot read what that expands to, so it "
+                "cannot check the command; spell the value out")
+    return None
+
+
+def parse_failure(cmd):
+    """A block reason when the shell parser cannot tokenize cmd (unbalanced quotes)."""
+    if _shell_tokens and _strip and _shell_tokens(_strip(cmd)) is None:
+        return "the command has unbalanced quotes, so the guard cannot tell what it runs"
+    return None
+
+
+def cd_target(argv, cwd, oldcwd):
+    """(new cwd, new oldcwd) after `cd`; None for a directory the guard cannot follow."""
+    args = [a for a in argv[1:] if a != "--" and not re.fullmatch(r"-[LPe@]+", a)]
+    if not args:
+        return os.path.expanduser("~"), cwd
+    if args[0] == "-":
+        return oldcwd, cwd
+    if re.search(r"[$`]", args[0]) or ANSI in args[0]:
+        return None, cwd
+    return join_dir(cwd, args[0].translate(_unhide)), cwd
+
+
 # Every rule's decision, by global name: check() looks each up at call time, so the mutation check
 # (tests/mutation_check.py) can disable one and prove that rule's own test file fails.
 PREDICATES = ("rm_blocks", "git_reset_blocks", "git_push_blocks", "git_clean_blocks", "git_stash_blocks",
               "git_branch_D_blocks", "worktree_data_blocks", "supabase_blocks", "railway_blocks", "curl_writes",
-              "railway_run_readonly", "nested_blocks", "shell_string_blocks")
+              "railway_run_readonly", "nested_blocks", "shell_string_blocks", "curl_blocks", "unresolved_blocks")
 
 
 def check(cmd, cwd, depth=0, waived=None):
@@ -548,29 +680,43 @@ def check(cmd, cwd, depth=0, waived=None):
     """
     if depth > MAX_DEPTH:
         return "command nests shells/substitutions too deeply to check"
-    why = nested_blocks(cmd, cwd, depth, waived)
+    try:
+        why = parse_failure(cmd) or nested_blocks(cmd, cwd, depth, waived)
+    except ValueError as e:  # an unclosed `$(`: the guard cannot tell what runs
+        return f"cannot parse the command ({e})"
     if why:
         return why
-    stack = []
-    for argv in segments(cmd):
-        if argv == ["("]:
-            stack.append(cwd)
+    stack, oldcwd, spec = [], None, False
+    for raw in segments(resolve(cmd), raw=True):
+        if raw is OPEN:
+            stack.append((cwd, oldcwd, spec))
             continue
-        if argv == [")"]:
-            cwd = stack.pop() if stack else cwd
+        if raw is CLOSE:
+            cwd, oldcwd, spec = stack.pop() if stack else (cwd, oldcwd, spec)
             continue
-        argv = unwrap(argv)
-        if not argv:
+        if raw is CD_WRAPPED:  # a command behind a wrapper: its directory is unknown, any word may be the command
+            cwd, spec = None, True
             continue
+        rargv = unwrap(raw)
+        ex = next((a for a in rargv if a in ("-exec", "-execdir", "-ok", "-okdir")), None)
+        if rargv and os.path.basename(rargv[0]) == "find" and ex:
+            rargv = unwrap(rargv[rargv.index(ex) + 1:])
+        if not rargv:
+            continue
+        why = unresolved_blocks(raw, rargv, spec)
+        if why:
+            return why
+        argv = [w.translate(_unhide) for w in rargv]
         name = re.sub(r"@.*$", "", os.path.basename(argv[0]))  # npx supabase@latest
-        ex = next((a for a in argv if a in ("-exec", "-execdir", "-ok", "-okdir")), None)
-        if name == "find" and ex:
-            argv = unwrap(argv[argv.index(ex) + 1:])
-            name = os.path.basename(argv[0]) if argv else ""
-        if name == "cd" and len(argv) > 1:
-            cwd = os.path.join(cwd, os.path.expanduser(argv[1]))
+        if name == "cd":
+            cwd, oldcwd = cd_target(argv, cwd, oldcwd)
             continue
-        if name in SHELLS or name == "eval":
+        if name in ("pushd", "popd"):  # shortcut: the directory stack (and CDPATH) is not modeled
+            cwd = None
+            continue
+        if name == "curl":
+            why = curl_blocks(argv[1:])
+        elif name in SHELLS or name == "eval":
             why = shell_string_blocks(name, argv, cwd, depth, waived)
         elif name == "rm":
             why = rm_blocks(argv[1:], cwd) or rm_worktree_data(argv[1:], cwd)
@@ -617,8 +763,7 @@ def decide(cmd, cwd):
         " (vendored parser missing, so quoted/heredoc text was checked too: "
         "vendored_pr_guard.py is missing beside the guard: reinstall the destructive-guard release)")
     return 2, (f"Blocked by destructive-guard (release {RELEASE}): {why}.{note} "
-               f"Ask the user to run it themselves: `! {cmd}`. "
-               "Merged branches go through `prune-merged-worktrees.sh`."), logs
+               f"Ask the user to run it themselves: `! {cmd}`."), logs
 
 
 def main():
@@ -634,8 +779,12 @@ def main():
         return 2
     if data.get("tool_name") != "Bash":
         return 0
-    cmd = (data.get("tool_input") or {}).get("command")
-    cmd = cmd if isinstance(cmd, str) else ""
+    ti = data.get("tool_input")
+    cmd = ti.get("command") if isinstance(ti, dict) else None
+    if not isinstance(cmd, str):
+        print(f"Blocked by destructive-guard (release {RELEASE}): the hook input has no string "
+              "`tool_input.command`, so the command cannot be checked.", file=sys.stderr)
+        return 2
     cwd = data.get("cwd") or os.getcwd()
     code, msg, logs = decide(cmd, cwd)
     for entry in logs:
@@ -658,11 +807,13 @@ def selftest():
         "railway run -e production -- curl -s -X POST https://x.test", "bash -c 'git reset --hard'",
         "echo $(git reset --hard)", "bash <<EOF\ngit reset --hard\nEOF",
         "git reset --hard # destructive-ok: asked", "git branch -D x # data-ok: disposable",
+        "rm -r src", "git push --all", "curl -X DELETE https://x.test", "echo $(", "git \"$SUB\" --hard",
+        "railway run -e production -- python3 -c 'print(1)'",
     ]
     allowed = [
         "rm -rf .worktrees/x", "rm -rf /tmp/foo", "git status", "git push origin feat/x", "git clean -n",
         "supabase db reset", "railway logs", "railway run -e production -- curl -s https://x.test/health | jq .",
-        "git commit -m 'never git reset --hard'",
+        "git commit -m 'never git reset --hard'", "curl -s https://x.test", "d=$(mktemp -d); rm -rf \"$d\"",
     ]
     fails = [f"not blocked: {c!r}" for c in blocked if decide(c, wt)[0] != 2]
     fails += [f"blocked: {c!r}: {decide(c, wt)[1]}" for c in allowed if decide(c, wt)[0] != 0]

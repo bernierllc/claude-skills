@@ -25,6 +25,13 @@ BLOCKED = [
     "bash <<'END-1'\ngit reset --hard\nEND-1",
     'cat <<A <<B\nx\nA\n$(git reset --hard)\nB',
     'echo $(bash <<EOF\ngit reset --hard\nEOF\n)',
+    # malformed shell: the guard cannot tell what runs, so it blocks
+    "echo $(", "env -S \"x", "echo 'unterminated",
+    # $'...' is decoded only approximately: \x61 is `a`
+    "bash -c $'git reset --h\\x61rd'",
+    # the script's words come from positional parameters the guard cannot read
+    "bash -c 'git \"$@\"' -- reset --hard", "eval \"$CMD\"", "\"$GIT\" reset --hard", "sudo \"$X\" reset --hard",
+    "git $SUB --hard", "git push origin \"$B\"", "rm -rf \"$DIR\"",
 ]
 ALLOWED = [
     "git commit -m 'never git reset --hard'",
@@ -41,7 +48,10 @@ ALLOWED = [
     "grep -n 'git push -f' file  # mention only",
     "gh pr create --title x --body 'use `git push -f` carefully'",
     "gh pr create --body \"$(cat <<'EOF'\nnever `git push -f` here\nEOF\n)\"",
-    "echo $(", "env -S \"x", "echo \"it's fine\" 'a $(git push -f) b'",
+    "echo \"it's fine\" 'a $(git push -f) b'",
+    # unreadable words outside a rule's deciding positions are fine
+    "echo \"$HOME\"", "git log \"$REF\"", "git commit -m \"$(date)\"", "ls \"$d\"",
+    "git push origin \"$(git branch --show-current)\"",
 ]
 
 

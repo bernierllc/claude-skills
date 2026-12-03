@@ -1,6 +1,8 @@
 """Guard-level checks that belong to no single rule: speed on pathological input and the case totals."""
 import time
 
+import pytest
+
 import test_readonly_exemptions
 import test_rule_curl_writes
 import test_rule_git_branch_D
@@ -30,8 +32,8 @@ def test_nested_substitution_is_fast():
 
 def test_flat_case_totals():
     # the plan's flat totals: the per-rule split must not drop or duplicate a case
-    assert sum(len(m.BLOCKED) for m in RULE_MODULES) == 96
-    assert sum(len(m.ALLOWED) for m in RULE_MODULES) == 63
+    assert sum(len(m.BLOCKED) for m in RULE_MODULES) == 131
+    assert sum(len(m.ALLOWED) for m in RULE_MODULES) == 76
 
 
 def run_main(stdin):
@@ -50,6 +52,21 @@ def test_main_blocks_malformed_input():
 def test_main_blocks_non_object_input():
     r = run_main("[1, 2]")
     assert r.returncode == 2 and "not a JSON object" in r.stderr
+
+
+@pytest.mark.parametrize("stdin", [
+    '{"tool_name": "Bash", "tool_input": {}}', '{"tool_name": "Bash", "tool_input": {"command": 42}}',
+    '{"tool_name": "Bash", "tool_input": "git reset --hard"}', '{"tool_name": "Bash"}',
+])
+def test_main_blocks_bash_input_without_a_string_command(stdin):
+    r = run_main(stdin)
+    assert r.returncode == 2 and "tool_input.command" in r.stderr
+
+
+def test_block_message_names_no_maintainer_script():
+    msg = G.decide("git branch -D x", WT)[1]
+    # the advice is the user's own command, not a script this repo does not ship
+    assert ".sh" not in msg and "scripts/" not in msg and "! git branch -D x" in msg
 
 
 def test_main_ignores_other_tools():

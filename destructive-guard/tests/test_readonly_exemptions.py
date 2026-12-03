@@ -5,7 +5,10 @@ from guardlib import G, SCRAPINGBEE, WT
 BLOCKED = [
     SCRAPINGBEE.replace("rm -f", "rm -rf"), SCRAPINGBEE.replace("rm -f", "psql -c 'drop table x'; rm -f"),
     SCRAPINGBEE.replace("rm -f", "echo x > /tmp/out; rm -f"), SCRAPINGBEE.replace("'f=", "'$(psql -c x); f="),
-    SCRAPINGBEE.replace("python3 -c", "python3 x.py; python3 -c"),
+    SCRAPINGBEE.replace("jq .", "python3 x.py; jq ."),
+    # python3 -c runs arbitrary code: a payload that writes is not a read-only probe
+    "railway run -e production -- python3 -c 'import urllib.request; "
+    "urllib.request.urlopen(\"https://x\", data=b\"delete\")'",
     "railway run -e production -- bash -c 'railway up'",
     "railway run -e production -- bash -c 'cat <<EOF\nx\nEOF'",
 ]

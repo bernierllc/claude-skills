@@ -243,6 +243,9 @@ def stage_release(root, owners, user, files, sha):
     final = P(root, f"{RELEASES}/{sha}")
     if os.path.lexists(final):
         verify_release(final, owners)
+        with open(os.path.join(final, MANIFEST)) as f:
+            if f.read() != manifest_text(files):  # self-consistent, but not the bytes fetched for this sha
+                raise Refuse(f"{final} holds files that differ from release {sha}: remove that directory, then rerun")
         print(f"release {sha} already installed and verified: reusing it")
         return
     tmp = final + ".tmp"
@@ -426,7 +429,9 @@ def user_guard_present(home):
         raise Refuse(f"{home}/.claude/settings.json is not valid JSON ({e})") from None
     pre = data.get("hooks", {}).get("PreToolUse", []) if isinstance(data, dict) else []
     for block in pre if isinstance(pre, list) else []:
-        for h in block.get("hooks", []) if isinstance(block, dict) else []:
+        if not isinstance(block, dict) or block.get("matcher") != "Bash":  # only an exact Bash matcher guards Bash
+            continue
+        for h in block.get("hooks", []):
             cmd = h.get("command") if isinstance(h, dict) else None
             if not isinstance(cmd, str) or GUARD not in cmd:
                 continue

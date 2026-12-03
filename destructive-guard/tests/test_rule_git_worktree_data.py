@@ -19,6 +19,10 @@ GATE_CASES = [
     ("git worktree remove {small}", 0), ("rm -rf {small}", 0), ("git worktree remove /nonexistent", 0),
     ("git worktree remove {td}", 0),  # a non-worktree-root directory: no opinion
     ("rm -rf {big}/data", 0),  # a path inside a worktree: no opinion
+    ("rm -r {big}", 2),  # -r without -f deletes the same data
+    ("wt={big}; git worktree remove --force \"$wt\"", 2),  # a literal assignment is followed
+    ("git worktree remove \"$wt\"", 2), ("git worktree remove \"$base/big\"", 2),  # unknown target: fail closed
+    ("cd \"$d\"; git worktree remove .worktrees/big", 2),  # relative to a directory the guard could not follow
 ]
 
 
@@ -48,6 +52,13 @@ def test_allowed(cmd):
 def test_gate(repos, template, want):
     cmd = template.format(**repos)
     assert G.decide(cmd, WT)[0] == want, cmd
+
+
+def test_unreadable_worktree_fails_closed(tmp_path):
+    d = tmp_path / ".worktrees" / "corrupt"
+    subprocess.run(["git", "init", "-q", str(d)], check=True)
+    (d / ".git" / "index").write_bytes(b"not an index")  # git status fails; the data is still on disk
+    assert G.worktree_data_blocks(str(d))
 
 
 def test_data_ok_is_logged(repos):

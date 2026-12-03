@@ -27,4 +27,4 @@ SCRAPINGBEE = (
     "env -u RAILWAY_TOKEN railway run --service server --environment production -- bash -c "
     "'f=$(mktemp); curl -s -o \"$f\" -w \"usage http %{http_code}\\n\" "
     "\"https://app.scrapingbee.com/api/v1/usage?api_key=$SCRAPINGBEE_API_KEY\"; "
-    "python3 -c \"import json,sys; print(json.load(open(sys.argv[1])))\" \"$f\"; rm -f \"$f\"'")
+    "jq . \"$f\"; rm -f \"$f\"'")

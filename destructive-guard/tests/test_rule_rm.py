@@ -1,4 +1,4 @@
-"""Rule: `rm -r -f` only inside a .worktrees/ entry, a temp/scratchpad dir, or a regenerable dir."""
+"""Rule: `rm -r` (with or without -f) only inside a .worktrees/ entry, a temp/scratchpad dir, or a regenerable dir."""
 import os
 
 import pytest
@@ -10,11 +10,18 @@ BLOCKED = [
     "ls | xargs rm -rf", "ls | xargs -n 1 rm -rf", "xargs -I {} rm -rf {}", "sudo -u root rm -rf src",
     "find . -name x -exec rm -rf {} +", "rm -rf .worktrees/*", "rm -rf ~/p/.worktrees/*",
     r"find . -execdir rm -rf x \;", "doas rm -rf /",
+    # -r alone deletes every writable file; -f only adds the read-only ones
+    "rm -r dir", "rm -r /important", "rm -R src",
+    # `cd -` and bare `cd` move the directory too, so later relative paths are not the old ones
+    "cd /tmp; cd -; rm -rf important", "cd /tmp; cd; rm -rf important",
+    # a directory the guard cannot follow makes relative paths unknown
+    'cd "$d"; rm -rf .worktrees/x', "pushd /tmp; rm -rf x",
 ]
 ALLOWED = [
     "rm -rf .worktrees/x", "rm -rf ~/projects/a/.worktrees/x", "rm -rf /tmp/foo",
-    f"rm -rf {os.environ.get('CLAUDE_JOB_DIR', '/tmp')}/y", "rm -f file", "rm -r dir",
-    "rm -rf node_modules", "rm -rf .next", "rm -rf .worktrees/x/*",
+    f"rm -rf {os.environ.get('CLAUDE_JOB_DIR', '/tmp')}/y", "rm -f file",
+    "rm -rf node_modules", "rm -rf .next", "rm -rf .worktrees/x/*", "cd /tmp; rm -rf important",
+    "d=$(mktemp -d); rm -rf \"$d\"", "d=/tmp/x; rm -rf \"$d\"",
 ]
 
 
