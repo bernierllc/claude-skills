@@ -46,7 +46,7 @@ WT_ROOT = re.compile(r"/(?:\.worktrees|\.claude/worktrees)/[^/]+$")
 WRAPPERS = {"sudo": {"-u", "-g", "-C", "-h", "-p"}, "command": set(), "time": set(), "nohup": set(),
             "exec": {"-a"}, "npx": {"-p", "--package"}, "bunx": set(), "nice": {"-n"},
             "xargs": {"-n", "-I", "-J", "-L", "-P", "-R", "-S", "-s", "-d", "-E", "-a"}, "env": {"-u", "-C", "-S"},
-            "timeout": {"-s", "-k", "--signal", "--kill-after"}, "watch": {"-n"},
+            "timeout": {"-s", "-k", "--signal", "--kill-after"}, "watch": set(),
             "ionice": {"-c", "-n", "-p"}, "stdbuf": {"-i", "-o", "-e"}, "setsid": set(),
             "caffeinate": {"-t", "-w"}, "doas": {"-u", "-C"}, "builtin": set()}
 DURATION = {"timeout"}  # first positional is a duration, not the command
@@ -132,6 +132,26 @@ def opt_words(name, argv):
     return 1
 
 
+WATCH_FLAGS = re.compile(r"-[bceghprtwx]*d?")  # no-value letters; -d's optional value is only ever attached
+WATCH_LONG = {"--beep", "--color", "--no-color", "--errexit", "--chgexit", "--no-title", "--precise",
+              "--no-wrap", "--no-linewrap", "--differences", "--differences=permanent", "--exec"}
+
+
+def watch_opt(argv, exe):
+    """Consume one watch option. Only spellings the guard can read are taken; any other option
+    (an unknown flag, -d with an attached value, -q/-s with theirs) raises ValueError so check() blocks."""
+    w = argv[0]
+    if w == "--":
+        return argv[1:], exe
+    if w in ("-n", "--interval") and len(argv) > 1:
+        return argv[2:], exe
+    if re.fullmatch(r"-n\d[\d.]*|--interval=\d[\d.]*", w) or w in WATCH_LONG:
+        return argv[1:], exe or w == "--exec"
+    if WATCH_FLAGS.fullmatch(w) and w != "-":
+        return argv[1:], exe or "x" in w
+    raise ValueError(f"`watch {w}`: an option the guard cannot read")
+
+
 def unwrap(argv):
     """Drop VAR=val prefixes and wrappers (sudo, env, npx, xargs, ...) and their flags."""
     while argv:
@@ -150,12 +170,13 @@ def unwrap(argv):
                         argv = val.split() + rest
                     continue
                 # npx -c / --call runs its value as a shell script
-                call = re.match(r"--call=(.*)", argv[0]) if name == "npx" else None
+                call = re.match(r"--call=(.*)|-c=?(.+)", argv[0]) if name == "npx" else None
                 if name == "npx" and (call or argv[0] in ("-c", "--call") and len(argv) > 1):
-                    argv = ["sh", "-c", call.group(1) if call else argv[1]]
+                    argv = ["sh", "-c", (call.group(1) or call.group(2) or "") if call else argv[1]]
                     break
-                if name == "watch" and (argv[0] in ("-x", "--exec") or re.match(r"-[a-z]*x", argv[0])):
-                    exe = True
+                if name == "watch":
+                    argv, exe = watch_opt(argv, exe)
+                    continue
                 argv = argv[opt_words(name, argv):]
             if name in DURATION and argv:
                 argv = argv[1:]
@@ -379,6 +400,8 @@ def git_reset_blocks(args):
 
 def git_clean_blocks(args):
     flags = short_flags(args)
+    if "h" in flags or long_opt(args, "--help"):  # git prints usage and cleans nothing
+        return None
     if ("f" in flags or long_opt(args, "--force")) and not dry_run(args, *CLEAN_VALUES):
         return "`git clean -f` deletes untracked files"
     return None

@@ -72,6 +72,12 @@ BLOCKED = [
     "watch -td git push --force",
     "npx --offline -c 'git reset --hard'",
     "watch -n 1 'git reset --hard'",
+    # Codex round 21: npx -c=/-c<val>, watch --interval value, watch -d's attached value, unknown watch options
+    "npx --offline -c='git reset --hard'",
+    "npx -c'git reset --hard'",
+    "watch --interval 1 'git reset --hard'",
+    "watch -dx 'git reset --hard'",
+    "watch -q 1 git reset --hard",
 ]
 ALLOWED = [
     "env -u GIT_CONFIG git status",  # Codex round 20: an unset is not a config override
@@ -120,6 +126,9 @@ def test_xargs_replace_string_outside_the_command_name_still_allowed():
     assert G.unwrap(["xargs", "-P", "4", "echo"]) == ["echo"] and G.unwrap(["xargs", "-P4", "-0", "echo"]) == ["echo"]
     assert G.unwrap(["watch", "-n", "1", "ls", "-l"]) == ["sh", "-c", "ls -l"]
     assert G.unwrap(["watch", "-x", "ls", "-l"]) == ["ls", "-l"] and G.unwrap(["npx", "-c", "ls"]) == ["sh", "-c", "ls"]
-    for bad in (["xargs", "-0P", "1", "echo"], ["env", "-iS", "x"], ["watch", "-tn", "1", "ls"]):
+    assert G.unwrap(["watch", "--interval", "1", "ls"]) == ["sh", "-c", "ls"]
+    assert G.unwrap(["watch", "-tx", "ls", "-l"]) == ["ls", "-l"] and G.unwrap(["watch", "-d", "ls"]) == ["sh", "-c", "ls"]
+    for bad in (["xargs", "-0P", "1", "echo"], ["env", "-iS", "x"], ["watch", "-tn", "1", "ls"],
+                ["watch", "-dx", "ls"], ["watch", "-q", "1", "ls"]):
         with pytest.raises(ValueError):
             G.unwrap(bad)
