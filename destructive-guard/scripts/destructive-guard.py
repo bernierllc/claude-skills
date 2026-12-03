@@ -121,11 +121,14 @@ def unwrap(argv):
         elif os.path.basename(argv[0]) in WRAPPERS:
             name, argv = os.path.basename(argv[0]), argv[1:]
             while argv and argv[0].startswith("-"):
-                if name == "env" and argv[0] == "-S" and len(argv) > 1:
+                # env -S / --split-string, the value attached (-S'..', --split-string=..) or the next word
+                split = re.match(r"-S(.+)|--split-string=(.*)", argv[0]) if name == "env" else None
+                if name == "env" and (split or argv[0] in ("-S", "--split-string") and len(argv) > 1):
+                    val, rest = (split.group(1) or split.group(2) or "", argv[1:]) if split else (argv[1], argv[2:])
                     try:
-                        argv = shlex.split(argv[1]) + argv[2:]
+                        argv = shlex.split(val) + rest
                     except ValueError:
-                        argv = argv[1].split() + argv[2:]
+                        argv = val.split() + rest
                     continue
                 argv = argv[2:] if argv[0] in WRAPPERS[name] else argv[1:]
             if name in DURATION and argv:
@@ -837,23 +840,29 @@ def xargs_unsafe(name, rargv, replace=False):
     return name in ("curl", "eval", "railway", "supabase") or name in SHELLS
 
 
-def xargs_replstrs(words):
+def xargs_replstrs(words, sources=None):
     """Every string an xargs -I/-J/-i/--replace among words could set as the replace string ("" when one cannot
     be read). All of them, not only the one xargs uses: which word is an option and which is another option's
     value is not worked out here, so every letter of every short-option cluster is read as a possible -I, -J or
     -i (`-0Ig`, `-iI`), and every `--r...` as --replace (GNU takes any unambiguous prefix; no other xargs long
-    option starts with r)."""
+    option starts with r). sources, when given, collects the indices of the words those strings came from."""
     reps = set()
     for j, w in enumerate(words):
         if w.startswith("--r"):
             name, eq, val = w.partition("=")
             reps.add(val if eq else "{}")
+            if sources is not None:
+                sources.add(j)
         elif w.startswith("-") and not w.startswith("--"):
             for k, c in enumerate(w[1:], 2):
                 if c in "IJ":
                     reps.add(w[k:] or (words[j + 1] if j + 1 < len(words) else ""))
+                    if sources is not None:
+                        sources.update((j,) if w[k:] else (j, j + 1))
                 elif c == "i":
                     reps.add(w[k:] or "{}")
+                    if sources is not None:
+                        sources.add(j)
     return reps
 
 
@@ -881,10 +890,14 @@ def unresolved_blocks(raw, rargv, spec):
     if name == "git" and any(w.translate(_unhide).startswith("GIT_CONFIG") for w in behind):
         return "`git` with `GIT_CONFIG*` set on the command: config from the environment can change what git runs"
     xargs = [os.path.basename(w.translate(_unhide)) == "xargs" for w in behind]
-    reps = xargs_replstrs([w.translate(_unhide) for w in behind[xargs.index(True):]]) if any(xargs) else set()
+    after = [w.translate(_unhide) for w in behind[xargs.index(True):]] if any(xargs) else []
+    sources = {0}  # `xargs` itself and the option words that set a replace string
+    reps = xargs_replstrs(after, sources)
     replace = bool(reps)
+    # a replace string in any other word before the command (a wrapper, its options, env -S): xargs may rewrite it
+    wrapped = any(r and r in w for j, w in enumerate(after) if j not in sources for r in reps)
     # a replace string inside the command word: input words choose the command, so nothing about it is known
-    if any(xargs) and (xargs_unsafe(name, rargv, replace) or replace and (not reps or any(
+    if any(xargs) and (xargs_unsafe(name, rargv, replace) or wrapped or replace and (not reps or any(
             not r or r in rargv[0].translate(_unhide) for r in reps))):
         return (f"`xargs {name}`: xargs appends arguments the guard cannot see, so it cannot check the command; "
                 "use `find ... -exec` or name the arguments")

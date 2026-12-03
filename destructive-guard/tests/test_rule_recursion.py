@@ -56,6 +56,10 @@ BLOCKED = [
     "printf 'git\\0' | xargs -0Ig env -S 'g reset --hard'",
     "printf 'git\\n' | xargs -iI env -S 'I reset --hard'",
     "printf 'git\\n' | xargs --rep=g env -S 'g reset --hard'",
+    # Codex round 17: xargs replaces a wrapper word, and env's attached -S / --split-string= forms
+    "printf 'git\\n' | xargs -I env env reset --hard",
+    "printf 'git\\n' | xargs -I X env -S'X reset --hard'",
+    "printf 'git\\n' | xargs -I X env --split-string='X reset --hard'",
 ]
 ALLOWED = [
     "git commit -m 'never git reset --hard'",
