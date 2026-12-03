@@ -8,10 +8,14 @@ BLOCKED = [
     "supabase db reset --linked", "npx supabase db push --linked", "supabase --workdir x db reset --linked",
     "supabase db reset --linked=true", "npx supabase@latest db push --linked", "supabase db push --db-url postgres://x",
     "supabase db reset --remote --yes",  # Codex round 30 on #188: the documented remote selector
+    # Codex round 31 on #188: fail closed. push needs --local or --dry-run (it defaults to the linked project);
+    # reset passes only with local-only flags
+    "supabase db reset --project-ref abcdefghijklmnopqrst --yes", "npx supabase@2 db push",
+    "supabase db push --linked=false",
 ]
 ALLOWED = [
-    "supabase db reset", "supabase db push --local", "supabase db push --linked=false",
-    "supabase db push --dry-run --linked",
+    "supabase db reset", "supabase db push --local", "supabase db push --dry-run --linked",
+    "supabase db reset --no-seed --yes", "supabase status",  # round 31: local-only reset flags
 ]
 
 

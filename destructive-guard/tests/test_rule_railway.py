@@ -20,6 +20,8 @@ BLOCKED = [
     "railway variable rm API_KEY -e production", "railway variable edit -e production --yes",
     "railway ssh -e production -- bash -c 'psql \"$DATABASE_URL\" -c \"DROP TABLE users\"' --help",
     "railway run -e production -- bash -c 'psql \"$DATABASE_URL\" -c \"DROP TABLE users\"' --environment=staging",
+    # Codex round 31 on #188: a `--` after the child command is the child's, not railway's separator
+    "railway run -e production node migrate.js --environment staging -- --verbose",
 ]
 ALLOWED = [
     "railway logs", "railway status", "railway up -e staging", "railway variables -e production",
@@ -27,6 +29,7 @@ ALLOWED = [
     "railway environment list", "railway variables -e production", "railway whoami",
     "railway up --help", "railway env",  # Codex round 29 on #188: help only prints usage
     "railway environment config --environment production --json", "railway service link api",  # round 30
+    "railway run -e staging -- npm test -- --watch=false",  # round 31: the child's own `--`
 ]
 
 

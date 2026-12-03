@@ -637,25 +637,37 @@ def git_worktree_data(argv, cwd):
     return next((w for p in paths if (w := worktree_data_blocks(os.path.normpath(p)))), None)
 
 
+# flags that leave `supabase db reset` on the local database; any other flag (--linked, --remote, --db-url,
+# --project-ref, or one added later) may pick a remote target, so it blocks (fail closed)
+SUPABASE_RESET_LOCAL_FLAGS = {"--local", "--no-seed", "--last", "--version", "--debug", "--yes", "--workdir",
+                              "--experimental", "--network-id", "--output", "-o"}
+
+
 def supabase_blocks(args):
     if "--dry-run" in args:
         return None
-    linked = any(a in ("--linked", "--remote") or a.startswith(("--linked=", "--remote=")) and not a.endswith("=false")
-                 or a == "--db-url" or a.startswith("--db-url=") for a in args)
     for k, a in enumerate(args[:-1]):
-        if a == "db" and args[k + 1] in ("reset", "push") and linked:
-            return f"`supabase db {args[k + 1]} --linked` changes the linked (remote) database"
+        if a != "db" or args[k + 1] not in ("reset", "push"):
+            continue
+        if "--local" in args or "--local=true" in args:
+            return None
+        flags = {x.split("=", 1)[0] for x in args if x.startswith("-")}
+        if args[k + 1] == "reset" and flags <= SUPABASE_RESET_LOCAL_FLAGS:
+            return None  # reset defaults to the local database
+        return (f"`supabase db {args[k + 1]}` may target a remote database (push defaults to the linked project). "
+                "Pass --local or --dry-run")
     return None
 
 
 def railway_inner(args):
-    """argv of the command after `railway run [flags] [--]`."""
-    if "--" in args:
-        return args[args.index("--") + 1:]
+    """argv of the command after `railway run [flags] [--]`. The first `--` or the first word after `run`,
+    whichever comes first, starts the child; a later `--` belongs to the child."""
     skip, seen = False, False
     for k, a in enumerate(args):
         if skip:
             skip = False
+        elif a == "--":
+            return args[k + 1:]
         elif a in RAILWAY_VALUE_FLAGS:
             skip = True
         elif not a.startswith("-"):
