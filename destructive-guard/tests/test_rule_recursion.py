@@ -81,6 +81,10 @@ BLOCKED = [
     # Codex round 22: an npx option value hides the call, and a later -c call wins
     "npx --cache /tmp/npm-cache -c 'git reset --hard'",
     "npx -c 'echo safe' -c 'git reset --hard'",
+    # Codex round 23: npm expands -yc to --yes --call; two calls joined could hide the last one
+    "npx --offline -yc 'git reset --hard'",
+    "npx --offline -c 'echo safe \\' -c 'git reset --hard'",
+    "npx -cy 'git reset --hard'",
 ]
 ALLOWED = [
     "env -u GIT_CONFIG git status",  # Codex round 20: an unset is not a config override
@@ -88,6 +92,8 @@ ALLOWED = [
     "npx -c 'ls -l'",
     "watch --help",  # Codex round 22: help runs no payload
     "watch -v",
+    "npx -yc 'ls'",  # Codex round 23: a readable cluster ending in c
+    "npx eslint -c .eslintrc.js src",
     "git commit -m 'never git reset --hard'",
     "git commit -F - <<'EOF'\ngit push --force\nrm -rf /\nEOF",
     "gh pr create --body-file - <<'EOF'\n`git reset --hard` and $(rm -rf src)\nEOF",
@@ -134,6 +140,7 @@ def test_xargs_replace_string_outside_the_command_name_still_allowed():
     assert G.unwrap(["watch", "--interval", "1", "ls"]) == ["sh", "-c", "ls"]
     assert G.unwrap(["watch", "-tx", "ls", "-l"]) == ["ls", "-l"] and G.unwrap(["watch", "-d", "ls"]) == ["sh", "-c", "ls"]
     for bad in (["xargs", "-0P", "1", "echo"], ["env", "-iS", "x"], ["watch", "-tn", "1", "ls"],
-                ["watch", "-dx", "ls"], ["watch", "-q", "1", "ls"]):
+                ["watch", "-dx", "ls"], ["watch", "-q", "1", "ls"], ["npx", "-cy", "ls"],
+                ["npx", "-c", "ls", "-c", "pwd"]):
         with pytest.raises(ValueError):
             G.unwrap(bad)

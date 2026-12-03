@@ -154,17 +154,24 @@ def watch_opt(argv, exe):
 
 
 def npx_calls(argv):
-    """Every -c / --call value anywhere in npx's words. npm keeps the last one, but the guard cannot tell
-    which words are option values (`--cache DIR`), so it checks them all."""
+    """The -c / --call script anywhere in npx's words, as a one-item list (empty when there is none).
+    npm expands clusters (-yc V is --yes --call V) and keeps the last call, and the guard cannot tell which
+    words are option values (`--cache DIR`), so it reads every candidate and fails closed: two candidates,
+    or a short-option word holding c that it cannot read (-cy, -ycx), raise ValueError and check() blocks."""
     out = []
     for i, w in enumerate(argv):
-        m = re.fullmatch(r"--call=(.*)|-c=?(.+)", w, re.S)
-        if m:
-            out.append(m.group(1) if m.group(1) is not None else m.group(2))
-        elif w in ("-c", "--call") and i + 1 < len(argv):
-            out.append(argv[i + 1])
+        nxt = argv[i + 1:i + 2]
+        if m := re.fullmatch(r"--call=(.*)", w, re.S):
+            out.append(m.group(1))
+        elif w == "--call" or re.fullmatch(r"-[A-Za-z]*c", w):
+            out += nxt
+        elif w.startswith("-c") and not re.fullmatch(r"-c[A-Za-z]+", w):
+            out.append(w[3:] if w.startswith("-c=") else w[2:])  # attached script: -c'git ...', -c=...
+        elif re.match(r"-[^-]", w) and "c" in w:
+            raise ValueError(f"`npx {w}`: an option cluster holding -c that the guard cannot read")
+    if len(out) > 1:
+        raise ValueError("npx: more than one -c / --call script; run one at a time")
     return out
-
 
 def unwrap(argv):
     """Drop VAR=val prefixes and wrappers (sudo, env, npx, xargs, ...) and their flags."""
@@ -174,7 +181,7 @@ def unwrap(argv):
         elif os.path.basename(argv[0]) in WRAPPERS:
             name, argv, exe = os.path.basename(argv[0]), argv[1:], False
             if name == "npx" and npx_calls(argv):  # npx -c / --call runs its value as a shell script
-                argv = ["sh", "-c", "\n".join(npx_calls(argv))]
+                argv = ["sh", "-c", npx_calls(argv)[0]]
                 continue
             while argv and argv[0].startswith("-"):
                 # env -S / --split-string, the value attached (-S'..', --split-string=..) or the next word
