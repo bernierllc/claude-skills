@@ -17,7 +17,7 @@ It fails closed. A command the parser cannot tokenize (unbalanced quotes, an unc
 
 There is no override. Nothing written into a command (a comment, a marker, a timestamp) unblocks it: the block message asks the agent to have the user run the exact command themselves (`! <command>`). The one waiver is `data-ok: <reason>`, which clears only the check on removing a worktree that holds more than 10 MB of git-ignored data, and is logged to `$DESTRUCTIVE_GUARD_LOG` (default `~/.claude/state/destructive-guard.jsonl`).
 
-- `MUTATION.md`: which test files fail when each rule's predicate is disabled (`tests/mutation_check.py --write` regenerates it).
+- `MUTATION.md`: how many tests in each rule's own test file fail when its predicate is disabled (`tests/mutation_check.py --write` regenerates it).
 - CI: `.github/workflows/destructive-guard.yml` on macOS, path-filtered to this directory. Do not make it a required check.
 
 ## Install, roll back, uninstall

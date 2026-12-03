@@ -31,20 +31,24 @@ OWN_FILE = {
 }
 
 
-def failing_files(predicate):
+def failed_count(predicate):
+    """Run only the predicate's own test file with the predicate disabled; return how many tests fail.
+
+    Only the own file is run: the requirement is that it fails, and running the whole suite 16 times
+    outgrew the CI job's time budget."""
     env = dict(os.environ, GUARD_MUTATE=predicate)
-    out = subprocess.run([os.environ.get("PYTEST", "pytest"), "-q", "--tb=no", "-rf", "-p", "no:cacheprovider", HERE],
-                         capture_output=True, text=True, env=env).stdout
-    return sorted({os.path.basename(m) for m in re.findall(r"^FAILED (\S+?)::", out, re.M)})
+    out = subprocess.run([os.environ.get("PYTEST", "pytest"), "-q", "--tb=no", "-rf", "-p", "no:cacheprovider",
+                          os.path.join(HERE, OWN_FILE[predicate])], capture_output=True, text=True, env=env).stdout
+    return len(re.findall(r"^FAILED ", out, re.M))
 
 
 def table(rows):
     lines = ["# Mutation check", "",
-             "Each rule's predicate is disabled in turn (replaced by one that returns None) and the suite is run.",
+             "Each rule's predicate is disabled in turn (replaced by one that returns None) and its own test file is run.",
              "Every predicate's own test file must fail. Regenerate with "
              "`python3 destructive-guard/tests/mutation_check.py --write`.", "",
-             "| predicate | own test file | failing test files |", "|---|---|---|"]
-    lines += [f"| `{p}` | `{own}` | {', '.join(f'`{f}`' for f in files) or '(none)'} |" for p, own, files in rows]
+             "| predicate | own test file | failing tests |", "|---|---|---|"]
+    lines += [f"| `{p}` | `{own}` | {n} |" for p, own, n in rows]
     return "\n".join(lines) + "\n"
 
 
@@ -54,10 +58,10 @@ def main(argv):
         return 1
     rows, bad = [], []
     for p in G.PREDICATES:
-        files = failing_files(p)
-        rows.append((p, OWN_FILE[p], files))
-        if OWN_FILE[p] not in files:
-            bad.append(f"disabling {p} did not fail {OWN_FILE[p]} (failed: {files or 'nothing'})")
+        n = failed_count(p)
+        rows.append((p, OWN_FILE[p], n))
+        if not n:
+            bad.append(f"disabling {p} did not fail {OWN_FILE[p]}")
     md = table(rows)
     if "--write" in argv:
         with open(MUTATION_MD, "w") as f:
