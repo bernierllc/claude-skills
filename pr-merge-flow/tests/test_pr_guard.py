@@ -559,6 +559,13 @@ for c in (f"{_m}; sleep 20; seq 1 10 | xargs -I{{}} {_v}", f"{_m}; sleep 20; wat
           "gh help pr merge; sleep 60; gh pr view 12", "gh pr view 5 --json state --jq '\"gh pr merge\"'; sleep 20",
           "gh api /x -f title=\"pr merge\"; sleep 20; gh pr view 5", f"{_m}; {_v}; sleep 20"):
     assert "never poll" in (g.check(c, "/r") or ""), c
+# Calls that merge nothing never earn the verify exception: --disable-auto (also true-valued), --help (Codex P2 on #189).
+_dis = "gh pr merge 5 -R bernierllc/x --disable-auto"
+for c in (f"{_dis}; sleep 20; {_v}", f"{_dis}=true; sleep 20; {_v}", f"{_dis}=1 && sleep 20 && {_v}",
+          "gh pr merge 5 -R bernierllc/x --help; sleep 20; " + _v, "gh pr merge -h; sleep 20; " + _v):
+    assert "never poll" in (g.check(c, "/r") or ""), c
+# `--disable-auto=false` leaves it off: that call merges, so the verify stays allowed.
+assert "never poll" not in (g.check(f"{_m} --disable-auto=false && sleep 20 && {_v}", "/r") or "")
 # A comment that follows a continued line is still a comment, and bash ends it at its newline (Codex P1 on #189).
 for c in ("echo hi \\\n# note \\\n" + _adm, "echo hi \\\n# note\n" + _adm):
     assert "--admin" in (g.check(c, "/r") or ""), c
