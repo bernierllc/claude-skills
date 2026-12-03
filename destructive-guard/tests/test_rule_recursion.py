@@ -66,8 +66,17 @@ BLOCKED = [
     "printf 'git\\0' | xargs -0P 1 -I -i env -i reset --hard",
     "printf 'git\\0' | xargs -0R 2 -I -i env -i reset --hard",
     "printf 'git\\0' | xargs -0S 1000 -I -i env -i reset --hard",
+    # Codex round 20: env -iS and watch -td clusters, shell-string wrappers (npx -c, watch's sh -c)
+    "CMD=git env -iS '${CMD} reset --hard'",
+    "watch -td git reset --hard",
+    "watch -td git push --force",
+    "npx --offline -c 'git reset --hard'",
+    "watch -n 1 'git reset --hard'",
 ]
 ALLOWED = [
+    "env -u GIT_CONFIG git status",  # Codex round 20: an unset is not a config override
+    "watch -n 5 git status",
+    "npx -c 'ls -l'",
     "git commit -m 'never git reset --hard'",
     "git commit -F - <<'EOF'\ngit push --force\nrm -rf /\nEOF",
     "gh pr create --body-file - <<'EOF'\n`git reset --hard` and $(rm -rf src)\nEOF",
@@ -108,5 +117,9 @@ def test_xargs_replace_string_outside_the_command_name_still_allowed():
     assert G.xargs_replstrs(["--rep=g"]) == {"g"} and G.xargs_replstrs(["--rep"]) == {"{}"}
     assert G.xargs_optwords(["xargs", "-I", "-i", "env", "-i"]) == {0, 1, 2}
     assert G.xargs_optwords(["xargs", "-0", "-n", "1", "-I{}", "echo"]) == {0, 1, 2, 3, 4}
-    assert G.xargs_optwords(["xargs", "-0P", "1", "-I", "-i", "env"]) == {0, 1, 2, 3, 4}
-    assert G.unwrap(["xargs", "-0P", "1", "echo"]) == ["echo"] and G.unwrap(["xargs", "-0P1", "echo"]) == ["echo"]
+    assert G.unwrap(["xargs", "-P", "4", "echo"]) == ["echo"] and G.unwrap(["xargs", "-P4", "-0", "echo"]) == ["echo"]
+    assert G.unwrap(["watch", "-n", "1", "ls", "-l"]) == ["sh", "-c", "ls -l"]
+    assert G.unwrap(["watch", "-x", "ls", "-l"]) == ["ls", "-l"] and G.unwrap(["npx", "-c", "ls"]) == ["sh", "-c", "ls"]
+    for bad in (["xargs", "-0P", "1", "echo"], ["env", "-iS", "x"], ["watch", "-tn", "1", "ls"]):
+        with pytest.raises(ValueError):
+            G.unwrap(bad)

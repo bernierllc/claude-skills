@@ -46,7 +46,7 @@ WT_ROOT = re.compile(r"/(?:\.worktrees|\.claude/worktrees)/[^/]+$")
 WRAPPERS = {"sudo": {"-u", "-g", "-C", "-h", "-p"}, "command": set(), "time": set(), "nohup": set(),
             "exec": {"-a"}, "npx": {"-p", "--package"}, "bunx": set(), "nice": {"-n"},
             "xargs": {"-n", "-I", "-J", "-L", "-P", "-R", "-S", "-s", "-d", "-E", "-a"}, "env": {"-u", "-C", "-S"},
-            "timeout": {"-s", "-k", "--signal", "--kill-after"}, "watch": {"-n", "-d"},
+            "timeout": {"-s", "-k", "--signal", "--kill-after"}, "watch": {"-n"},
             "ionice": {"-c", "-n", "-p"}, "stdbuf": {"-i", "-o", "-e"}, "setsid": set(),
             "caffeinate": {"-t", "-w"}, "doas": {"-u", "-C"}, "builtin": set()}
 DURATION = {"timeout"}  # first positional is a duration, not the command
@@ -114,9 +114,10 @@ MAX_DEPTH = 5
 
 
 def opt_words(name, argv):
-    """How many words the option argv[0] of wrapper name takes, read as getopt does: in a short cluster the
-    first letter that takes a value takes the rest of the word (`-0P1`), or else the next word (`-0P 1`); xargs's
-    -e, -i and -l take only the rest of the word."""
+    """How many words the option argv[0] of wrapper name takes: 2 for a value-taking flag on its own (`-P 4`),
+    else 1 (`-P4`, `-I{}`, plain flags). A value-taking letter later in a cluster (`-0P 1`, `-td`, `-iS`) is
+    read differently by each tool (getopt, optional values, env -S), so it raises ValueError: the guard blocks
+    rather than guess which word is the command."""
     w = argv[0]
     if w in WRAPPERS[name]:
         return 2
@@ -125,7 +126,9 @@ def opt_words(name, argv):
             if name == "xargs" and c in "eil":  # GNU optional values: only ever the rest of the word (-iI)
                 return 1
             if "-" + c in WRAPPERS[name]:
-                return 2 if k == len(w) and len(argv) > 1 else 1
+                if k > 2:
+                    raise ValueError(f"`{name} {w}`: a value-taking option inside a cluster")
+                return 1
     return 1
 
 
@@ -135,7 +138,7 @@ def unwrap(argv):
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
             argv = argv[1:]
         elif os.path.basename(argv[0]) in WRAPPERS:
-            name, argv = os.path.basename(argv[0]), argv[1:]
+            name, argv, exe = os.path.basename(argv[0]), argv[1:], False
             while argv and argv[0].startswith("-"):
                 # env -S / --split-string, the value attached (-S'..', --split-string=..) or the next word
                 split = re.match(r"-S(.+)|--split-string=(.*)", argv[0]) if name == "env" else None
@@ -146,9 +149,18 @@ def unwrap(argv):
                     except ValueError:
                         argv = val.split() + rest
                     continue
+                # npx -c / --call runs its value as a shell script
+                call = re.match(r"--call=(.*)", argv[0]) if name == "npx" else None
+                if name == "npx" and (call or argv[0] in ("-c", "--call") and len(argv) > 1):
+                    argv = ["sh", "-c", call.group(1) if call else argv[1]]
+                    break
+                if name == "watch" and (argv[0] in ("-x", "--exec") or re.match(r"-[a-z]*x", argv[0])):
+                    exe = True
                 argv = argv[opt_words(name, argv):]
             if name in DURATION and argv:
                 argv = argv[1:]
+            if name == "watch" and argv and not exe:  # watch joins its words and runs them with sh -c
+                argv = ["sh", "-c", " ".join(argv)]
         else:
             return argv
     return argv
@@ -627,7 +639,10 @@ def readonly_script(s):
     for argv in segments(plain):
         if argv in (["("], [")"]):
             continue
-        argv = unwrap(argv)
+        try:
+            argv = unwrap(argv)
+        except ValueError:  # unreadable wrapper options: not known to be read-only
+            return False
         if argv and not readonly_cmd(argv, tmpvars):
             return False
     return True
@@ -635,7 +650,10 @@ def readonly_script(s):
 
 def railway_run_readonly(inner):
     """True for a `railway run` payload that only reads: curl GETs plus jq/grep/... post-processing."""
-    argv = unwrap(inner)
+    try:
+        argv = unwrap(inner)
+    except ValueError:  # unreadable wrapper options: not known to be read-only
+        return None
     c, script = shell_script(argv) if argv and os.path.basename(argv[0]) in SHELLS else (None, None)
     if c is not None:
         ok = script is not None and readonly_script(argv[script])
@@ -861,7 +879,10 @@ def xargs_optwords(words):
     the command. An unknown value-taking option ends the run early, which only exempts fewer words: a block."""
     idx, j = {0}, 1
     while j < len(words) and words[j].startswith("-") and words[j] != "-":
-        n = 1 if words[j] == "--" else opt_words("xargs", words[j:])
+        try:
+            n = 1 if words[j] == "--" else opt_words("xargs", words[j:])
+        except ValueError:  # unwrap() blocks this already; exempting fewer words only blocks more
+            break
         idx.update(range(j, j + n))
         if words[j] == "--":
             break
@@ -910,7 +931,7 @@ def unresolved_blocks(raw, rargv, spec):
     # the way -S splits it, counts as context, so an xargs or GIT_CONFIG in front is never lost
     behind = raw[:len(raw) - len(rargv)] if raw[len(raw) - len(rargv):] == rargv \
         else [p for w in raw for p in w.split()]
-    if name == "git" and any(w.translate(_unhide).startswith("GIT_CONFIG") for w in behind):
+    if name == "git" and any(re.match(r"GIT_CONFIG\w*=", w.translate(_unhide)) for w in behind):
         return "`git` with `GIT_CONFIG*` set on the command: config from the environment can change what git runs"
     xargs = [os.path.basename(w.translate(_unhide)) == "xargs" for w in behind]
     after = [w.translate(_unhide) for w in behind[xargs.index(True):]] if any(xargs) else []
@@ -1151,7 +1172,11 @@ def check(cmd, cwd, depth=0, waived=None):
         if raw is CD_WRAPPED:  # a command behind a wrapper: its directory is unknown, any word may be the command
             cwd, spec = None, True
             continue
-        for rargv, here in find_actions(unwrap(raw)):
+        try:
+            actions = find_actions(unwrap(raw))
+        except ValueError as e:
+            return f"cannot read the wrapper options ({e}); spell each option as its own word"
+        for rargv, here in actions:
             if not rargv:
                 continue
             wd = cwd if here else None
