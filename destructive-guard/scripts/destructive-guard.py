@@ -56,7 +56,7 @@ REGENERABLE = {"node_modules", ".next", ".turbo", "coverage", ".cache"}
 PROD_ENVS = {"production", "prod"}
 # railway subcommands that only read or change local link/auth state; every other one counts as mutating (fail closed)
 RAILWAY_READONLY = {"status", "whoami", "list", "logs", "open", "docs", "help", "completion", "login", "logout",
-                    "link", "unlink", "init", "version"}
+                    "link", "unlink", "version"}  # not init: it creates a remote project
 RAILWAY_ALIASES = {"env": "environment", "variable": "variables", "vars": "variables"}
 # what a `railway run -- <inner>` may contain and still count as a read-only probe
 READONLY_CMDS = {"jq", "grep", "head", "tail", "cat", "echo", "printf", "mktemp", "test", "wc", "sort"}
@@ -669,12 +669,14 @@ def supabase_blocks(args):
     if supabase_flag_on(own, "--dry-run"):
         return None
     # supabase's words without flags; a flag's value may land among them (`db --output json push`), so `db` with a
-    # later reset/push anywhere counts, not only adjacent (fail closed: a value can only add a block)
+    # later reset/push anywhere counts, not only adjacent; push wins over a reset that may be a flag's value
+    # (`db --workdir reset push`), so the local-reset exemption never covers a push (fail closed)
     path = [w for w in own if not w.startswith("-")]
     for k, a in enumerate(path[:-1]):
-        sub = next((w for w in path[k + 1:] if w in ("reset", "push")), None)
-        if a != "db" or sub is None:
+        subs = {w for w in path[k + 1:] if w in ("reset", "push")}
+        if a != "db" or not subs:
             continue
+        sub = "push" if "push" in subs else "reset"
         if supabase_flag_on(own, "--local"):
             return None
         flags = {x.split("=", 1)[0] for x in args if x.startswith("-") and x != "--"}

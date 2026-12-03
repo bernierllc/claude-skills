@@ -24,6 +24,8 @@ BLOCKED = [
     "railway run -e production node migrate.js --environment staging -- --verbose",
     # Codex round 32 on #188: `railway run` runs its child here, so the child's own rules apply in any environment
     "railway run -e staging -- git reset --hard", "railway run -e staging git reset --hard",
+    # Codex round 35 on #188: init creates a remote project
+    "railway init --name review-probe --workspace example --json",
 ]
 ALLOWED = [
     "railway logs", "railway status", "railway up -e staging", "railway variables -e production",

@@ -22,6 +22,8 @@ BLOCKED = [
     # Codex round 34 on #188: a flag's value between db and push/reset
     "supabase db --output json push --linked --yes", "supabase db --workdir /tmp reset --linked --yes",
     "npx supabase db --output json push",
+    # Codex round 35 on #188: a `reset` that may be a flag's value never exempts a push
+    "supabase db --workdir reset push", "npx supabase db --workdir reset push",
 ]
 ALLOWED = [
     "supabase db reset", "supabase db push --local", "supabase db push --dry-run --linked",
