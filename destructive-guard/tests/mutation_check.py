@@ -18,6 +18,7 @@ sys.path.insert(0, HERE)
 from guardlib import G  # noqa: E402
 
 MUTATION_MD = os.path.join(HERE, "..", "MUTATION.md")
+TIMEOUT = 60  # seconds per predicate; one own file takes well under a second locally
 # predicate -> the test file that owns its rule
 OWN_FILE = {
     "rm_blocks": "test_rule_rm.py", "git_reset_blocks": "test_rule_git_reset.py",
@@ -32,14 +33,21 @@ OWN_FILE = {
 
 
 def failed_count(predicate):
-    """Run only the predicate's own test file with the predicate disabled; return how many tests fail.
+    """Run only the predicate's own test file with the predicate disabled; return (failed count, error or None).
 
     Only the own file is run: the requirement is that it fails, and running the whole suite 16 times
-    outgrew the CI job's time budget."""
+    outgrew the CI job's time budget. Only pytest exit 1 (tests ran, some failed) is a completed run;
+    any other exit, or a run over TIMEOUT seconds, is an error so a crash can never pass."""
     env = dict(os.environ, GUARD_MUTATE=predicate)
-    out = subprocess.run([os.environ.get("PYTEST", "pytest"), "-q", "--tb=no", "-rf", "-p", "no:cacheprovider",
-                          os.path.join(HERE, OWN_FILE[predicate])], capture_output=True, text=True, env=env).stdout
-    return len(re.findall(r"^FAILED ", out, re.M))
+    try:
+        r = subprocess.run([os.environ.get("PYTEST", "pytest"), "-q", "--tb=no", "-rf", "-p", "no:cacheprovider",
+                            os.path.join(HERE, OWN_FILE[predicate])], capture_output=True, text=True, env=env,
+                           timeout=TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return 0, f"pytest ran over {TIMEOUT}s"
+    if r.returncode != 1:
+        return 0, f"pytest exited {r.returncode} (only 1, tests ran and failed, counts): {r.stderr.strip()[-300:]}"
+    return len(re.findall(r"^FAILED ", r.stdout, re.M)), None
 
 
 def table(rows):
@@ -58,9 +66,11 @@ def main(argv):
         return 1
     rows, bad = [], []
     for p in G.PREDICATES:
-        n = failed_count(p)
+        n, err = failed_count(p)
         rows.append((p, OWN_FILE[p], n))
-        if not n:
+        if err:
+            bad.append(f"disabling {p}: {err}")
+        elif not n:
             bad.append(f"disabling {p} did not fail {OWN_FILE[p]}")
     md = table(rows)
     if "--write" in argv:
