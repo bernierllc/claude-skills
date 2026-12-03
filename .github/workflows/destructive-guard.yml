@@ -1,0 +1,57 @@
+# CI for the destructive guard
+#
+# The guard is deployed as a root-owned release on macOS and runs under the
+# system /usr/bin/python3, so its tests run on a macOS runner. Two gates:
+#
+#   1. The per-rule pytest suite, the guard's --selftest under /usr/bin/python3
+#      -I -S (the interpreter the installed hook uses), and the installer tests.
+#   2. The mutation check: disabling any one rule's predicate must fail that
+#      rule's own test file, and MUTATION.md must match what the check computes.
+#
+# Path-filtered, so a PR that does not touch the guard never starts a macOS
+# runner. Because of that filter this check must not be a required status check
+# in branch protection: a PR that skips it would wait forever for it.
+
+name: destructive-guard
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "destructive-guard/**"
+      - ".github/workflows/destructive-guard.yml"
+  # No base-branch filter: stacked PRs target another feature branch.
+  pull_request:
+    paths:
+      - "destructive-guard/**"
+      - ".github/workflows/destructive-guard.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    name: Guard tests + mutation check
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pytest
+        run: python3 -m pip install --quiet pytest==8.3.4
+
+      - name: Selftest under the system interpreter the hook uses
+        run: /usr/bin/python3 -I -S destructive-guard/scripts/destructive-guard.py --selftest
+
+      - name: Test suite
+        run: python3 -m pytest -q -p no:cacheprovider destructive-guard/tests
+
+      - name: Mutation check (every predicate fails its own test file; MUTATION.md is current)
+        env:
+          PYTEST: pytest
+        run: python3 destructive-guard/tests/mutation_check.py --check
