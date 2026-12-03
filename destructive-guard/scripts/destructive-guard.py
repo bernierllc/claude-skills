@@ -643,15 +643,36 @@ SUPABASE_RESET_LOCAL_FLAGS = {"--local", "--no-seed", "--last", "--version", "--
                               "--experimental", "--network-id", "--output", "-o"}
 
 
-def supabase_blocks(args):
-    if "--dry-run" in args:
-        return None
-    for k, a in enumerate(args[:-1]):
-        if a != "db" or args[k + 1] not in ("reset", "push"):
+# supabase's boolean flags; any other flag written without `=` may take the next word as its value
+SUPABASE_BOOL_FLAGS = {"--local", "--linked", "--dry-run", "--yes", "--debug", "--no-seed", "--experimental",
+                       "--include-all", "--include-roles", "--include-seed", "--create-ticket"}
+
+
+def supabase_flag_on(own, name):
+    """True when the last effective `name` / `name=<bool>` in supabase's own words turns it on. A word that may be
+    the previous flag's value does not count (fail closed: `--workdir --local` is a workdir, not --local)."""
+    on = False
+    for k, w in enumerate(own):
+        prev = own[k - 1] if k else ""
+        if prev.startswith("-") and "=" not in prev and prev not in SUPABASE_BOOL_FLAGS:
             continue
-        if "--local" in args or "--local=true" in args:
+        if w == name:
+            on = True
+        elif w.startswith(name + "="):
+            on = w.split("=", 1)[1].lower() in ("true", "t", "1")
+    return on
+
+
+def supabase_blocks(args):
+    own = args[:args.index("--")] if "--" in args else args  # after `--` the words are positionals, not flags
+    if supabase_flag_on(own, "--dry-run"):
+        return None
+    for k, a in enumerate(own[:-1]):
+        if a != "db" or own[k + 1] not in ("reset", "push"):
+            continue
+        if supabase_flag_on(own, "--local"):
             return None
-        flags = {x.split("=", 1)[0] for x in args if x.startswith("-")}
+        flags = {x.split("=", 1)[0] for x in args if x.startswith("-") and x != "--"}
         if args[k + 1] == "reset" and flags <= SUPABASE_RESET_LOCAL_FLAGS:
             return None  # reset defaults to the local database
         return (f"`supabase db {args[k + 1]}` may target a remote database (push defaults to the linked project). "
@@ -1209,7 +1230,11 @@ FIND_ACTIONS = ("-exec", "-execdir", "-ok", "-okdir")
 
 def find_actions(rargv):
     """(argv, cwd known) for each command a segment runs: the segment itself, or for `find`, every -exec/-ok action
-    (each ends at `;` or `+`)."""
+    (each ends at `;` or `+`), or for `railway run`, also the child it runs here (whatever the environment)."""
+    if rargv and tool_name(rargv[0]) == "railway" and (inner := railway_inner(rargv[1:])):
+        head = rargv[1:len(rargv) - len(inner)]
+        if "run" in head or "local" in head:  # `ssh` runs its child remotely; run (alias local) runs it here
+            return [(rargv, True)] + find_actions(unwrap(inner))
     if not rargv or os.path.basename(rargv[0]) != "find" or not any(a in FIND_ACTIONS for a in rargv):
         return [(rargv, True)]
     roots, words = [], rargv[1:]  # the start paths: `{}` is a path under one of them, not under the cwd

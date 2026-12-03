@@ -12,10 +12,15 @@ BLOCKED = [
     # reset passes only with local-only flags
     "supabase db reset --project-ref abcdefghijklmnopqrst --yes", "npx supabase@2 db push",
     "supabase db push --linked=false",
+    # Codex round 32 on #188: exemptions read the effective flag: the last value wins, words after `--` are not
+    # flags, and a word that may be the previous flag's value is not a flag
+    "supabase db push --dry-run --dry-run=false --linked --yes", "supabase db reset --linked --yes -- --local",
+    "supabase db push --workdir --local --linked",
 ]
 ALLOWED = [
     "supabase db reset", "supabase db push --local", "supabase db push --dry-run --linked",
     "supabase db reset --no-seed --yes", "supabase status",  # round 31: local-only reset flags
+    "supabase db push --dry-run=true",  # round 32
 ]
 
 
