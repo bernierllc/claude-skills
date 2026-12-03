@@ -32,7 +32,7 @@ def test_nested_substitution_is_fast():
 
 def test_flat_case_totals():
     # the plan's flat totals: the per-rule split must not drop or duplicate a case
-    assert sum(len(m.BLOCKED) for m in RULE_MODULES) == 218  # 131 + 17 Codex round-2 + 17 round-3 + 22 round-4 + 16 round-5 + 8 round-6 + 2 round-7 + 5 round-8 cases on #188
+    assert sum(len(m.BLOCKED) for m in RULE_MODULES) == 222  # 131 + 17 Codex round-2 + 17 round-3 + 22 round-4 + 16 round-5 + 8 round-6 + 2 round-7 + 5 round-8 + 4 round-9 cases on #188
     assert sum(len(m.ALLOWED) for m in RULE_MODULES) == 82  # + 2 round-8 on #188
 
 

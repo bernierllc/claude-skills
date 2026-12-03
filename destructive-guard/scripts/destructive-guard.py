@@ -962,8 +962,10 @@ def find_actions(rargv):
             cur.append(w)
     if cur:  # an action with no terminator: find refuses it, but its words are checked anyway
         acts.append((cur, indir))
-    # -execdir/-okdir run in each match's directory, which the guard cannot know: their cwd is unknown (None)
-    return [(unwrap([w.replace("{}", r.rstrip("/") + "/{}") for w in a]), not indir)
+    # -execdir/-okdir run in each match's directory, which the guard cannot know: their cwd is unknown (None).
+    # No root found means either GNU's implicit `.` or an option the guard doesn't know (BSD `-s`, `-x`, `-f path`)
+    # hiding the real roots, so the cwd is unknown then too: fail closed rather than guess `.`.
+    return [(unwrap([w.replace("{}", r.rstrip("/") + "/{}") for w in a]), bool(roots) and not indir)
             for a, indir in acts for r in roots or ["."]]
 
 

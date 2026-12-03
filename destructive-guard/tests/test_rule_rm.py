@@ -37,6 +37,11 @@ BLOCKED = [
     # Codex round 8 on #188: options before find's roots; -execdir runs in an unknown directory; a comment
     # backslash inside a quoted heredoc or `bash -c` script, where the quoting can't be followed
     "find -H /Users/x/projects -type d -name old -exec rm -rf {} +",
+    # Codex round 9 on #188: an option the guard doesn't know hides the roots; no root at all is not assumed `.`
+    "find -s /Users/x/projects -type d -name old -exec rm -rf {} +",
+    "find -x -E /Users/x/projects -name old -exec rm -rf {} +",
+    "find -f /Users/x/projects -name old -exec rm -rf {} +",
+    "find -name old -exec rm -rf {} +",
     r"find -L /Users/x/projects -name old -exec rm -rf {} \;",
     r"find /Users/x/projects -type d -name old -execdir rm -rf ./cache \;",
     "bash <<'EOF'\n# cleanup \\\nrm -rf /Users/x/projects/victim\nEOF",
