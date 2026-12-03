@@ -50,6 +50,8 @@ def test_config_alias_is_checked_as_what_it_runs(aliased, cmd):
     # Codex round 13: quote removal makes these `git config`
     "git con\"fig\" alias.round13wipe 'reset --hard' && git round13wipe",
     "git $'con'fig alias.z 'reset --hard'; git z",
+    # Codex round 14: a continuation inside the word, used from a substitution checked before the segments
+    "git con\\\nfig alias.round14wipe 'reset --hard'; echo \"$(git round14wipe)\"",
 ])
 def test_alias_defined_earlier_in_the_command(aliased, cmd):
     assert G.check(cmd, aliased)

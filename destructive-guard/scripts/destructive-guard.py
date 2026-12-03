@@ -838,14 +838,16 @@ def xargs_unsafe(name, rargv, replace=False):
 
 
 def xargs_replstr(words):
-    """The replace string an xargs -I/-J/-i/--replace among words sets ("" when it cannot be read), or None."""
+    """The replace string an xargs -I/-J/-i/--replace among words sets ("" when it cannot be read), or None.
+    The last one counts, as in xargs."""
+    rep = None
     for j, w in enumerate(words):
         m = re.match(r"-[a-zA-Z]*?([IJ])(.*)|-[a-zA-Z]*?i(.*)|--replace(?:=(.*))?$", w)
-        if m:
-            if m.group(1):
-                return m.group(2) or (words[j + 1] if j + 1 < len(words) else "")
-            return m.group(3) or m.group(4) or "{}"
-    return None
+        if m and m.group(1):
+            rep = m.group(2) or (words[j + 1] if j + 1 < len(words) else "")
+        elif m:
+            rep = m.group(3) or m.group(4) or "{}"
+    return rep
 
 
 def rm_recursive(args):
@@ -1075,7 +1077,10 @@ def check(cmd, cwd, depth=0, waived=None):
     if depth == 0:  # shortcut: one flag per top-level command; nested checks see the outer command's text
         global _config_written
         # quotes and backslashes removed too: `git con"fig"` is `git config` once the shell has read it
-        _config_written = bool(CONFIG_WRITE.search(cmd) or CONFIG_WRITE.search(re.sub(r"\$(?=')|['\"\\]", "", cmd)))
+        # and continuations joined: nested commands are checked before any segment, so this text check must see
+        # every spelling the shell would run as git config
+        _config_written = any(CONFIG_WRITE.search(t) for c in (cmd, join_continuations(cmd))
+                              for t in (c, re.sub(r"\$(?=')|['\"\\]", "", c)))
     # A comment ending in a backslash: where the quoting can't be followed (a quoted heredoc fed to a shell,
     # `bash -c '...'`), whether that backslash joins the next line is unknown, so check both readings.
     unjoined = re.sub(r"(#[^\n]*)\\\n", r"\1\n", cmd)
