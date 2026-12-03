@@ -93,6 +93,8 @@ segments = getattr(_pr_guard, "segments", None) or _crude_segments
 _strip = getattr(_pr_guard, "strip_comments_and_heredocs", None)
 _unhide = getattr(_pr_guard, "UNHIDE", {})
 strip_heredocs = (lambda c: _strip(c).translate(_unhide)) if _strip else (lambda c: c)
+# bash deletes backslash-newline (outside single quotes) before running: `git reset \<newline>--hard` is a reset
+join_continuations = getattr(_pr_guard, "join_continuations", None) or (lambda c: c.replace("\\\n", ""))
 _shell_tokens = getattr(_pr_guard, "shell_tokens", None)
 # scope markers segments() yields, compared by identity; the crude split yields none
 OPEN, CLOSE, CD_WRAPPED = (getattr(_pr_guard, k, object()) for k in ("OPEN", "CLOSE", "CD_WRAPPED"))
@@ -551,9 +553,9 @@ def readonly_script(s):
 def railway_run_readonly(inner):
     """True for a `railway run` payload that only reads: curl GETs plus jq/grep/... post-processing."""
     argv = unwrap(inner)
-    c = next((k for k, a in enumerate(argv[1:-1], 1) if re.match(r"^-[a-z]*c[a-z]*$", a)), None)
-    if argv and os.path.basename(argv[0]) in SHELLS and c:
-        ok = readonly_script(argv[c + 1])
+    c, script = shell_script(argv) if argv and os.path.basename(argv[0]) in SHELLS else (None, None)
+    if c is not None:
+        ok = script is not None and readonly_script(argv[script])
     else:
         ok = readonly_script(shlex.join(inner))
     return True if ok else None
@@ -662,15 +664,19 @@ def nested_blocks(cmd, cwd, depth, waived):
 
 def shell_script(argv):
     """(index of the -c flag, index of the script it runs) for `bash -c [opts] [--] '<cmd>'`; (None, None) without
-    -c. The script index is None when an option after -c might take a value (`-o x`), so the guard cannot tell."""
-    c = next((k for k, a in enumerate(argv[1:], 1) if re.match(r"^-[a-z]*c[a-z]*$", a.translate(_unhide))), None)
+    -c. The script index is None when an option in or after the -c cluster takes a value (`-o x`, `-cO x`), so the
+    guard cannot tell."""
+    c = next((k for k, a in enumerate(argv[1:], 1) if re.match(r"^-[A-Za-z]*c[A-Za-z]*$", a.translate(_unhide))),
+             None)
     if c is None:
         return None, None
+    if re.search(r"[oO]", argv[c].translate(_unhide)):
+        return c, None
     k = c + 1
     while k < len(argv) and argv[k].translate(_unhide).startswith(("-", "+")):
         if argv[k].translate(_unhide) == "--":
             return c, (k + 1 if k + 1 < len(argv) else None)
-        if re.match(r"^[-+][a-z]*o", argv[k].translate(_unhide)):
+        if re.match(r"^[-+][A-Za-z]*[oO]", argv[k].translate(_unhide)):
             return c, None
         k += 1
     return c, (k if k < len(argv) else None)
@@ -923,6 +929,7 @@ def check(cmd, cwd, depth=0, waived=None):
     """
     if depth > MAX_DEPTH:
         return "command nests shells/substitutions too deeply to check"
+    cmd = join_continuations(cmd)
     try:
         why = parse_failure(cmd) or nested_blocks(cmd, cwd, depth, waived)
     except ValueError as e:  # an unclosed `$(`: the guard cannot tell what runs

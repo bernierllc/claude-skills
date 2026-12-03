@@ -16,6 +16,8 @@ BLOCKED = [
     # Codex round 5 on #188: an include, or a config in the environment, can define the alias too
     "git -c include.path=/tmp/guard-git-config wipe", "git -cinclude.path=/tmp/c wipe",
     "GIT_CONFIG_GLOBAL=/tmp/c git wipe", "GIT_CONFIG_PARAMETERS=x git wipe",
+    # Codex round 6 on #188: a backslash-newline is a line continuation
+    "git reset \\\n--hard", "git reset --ha\\\nrd", "echo \"a\\\nb\"; git reset \\\n --hard",
 ]
 ALLOWED = ["git reset --soft HEAD~1", "git reset HEAD file"]
 

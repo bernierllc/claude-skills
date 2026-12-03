@@ -35,6 +35,9 @@ BLOCKED = [
     # Codex round 5 on #188: options and `--` between -c and the script; `builtin` runs eval
     "bash -c -- 'git reset --hard'", "bash -c -e 'git reset --hard'", "bash -c -o pipefail 'git reset --hard'",
     "builtin eval 'git reset --hard'", "command builtin eval 'git reset --hard'",
+    # Codex round 6 on #188: upper-case options in the -c cluster; -O takes a value like -o
+    "bash -Eec 'git reset --hard'", "bash -Ec 'git reset --hard'", "bash -cO extglob 'git reset --hard'",
+    "bash -c -O extglob 'git reset --hard'",
 ]
 ALLOWED = [
     "git commit -m 'never git reset --hard'",

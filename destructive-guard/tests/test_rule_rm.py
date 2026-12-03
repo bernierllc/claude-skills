@@ -30,6 +30,7 @@ BLOCKED = [
     "rm -rf -- /tmp/{..,..}/Users/x/projects/victim", "rm -r -- /tmp/{a,b}",
     "v=d; d=/tmp/x; r'ead' \"$v\" <<< /Users/x/projects; rm -r \"$d\"",
     "d=/tmp/x; \\read d; rm -r \"$d\"", "d=/tmp/x; builtin read d; rm -r \"$d\"",
+    "rm -r\\\nf /Users/x/projects/victim",  # Codex round 6 on #188: line continuation inside a word
 ]
 ALLOWED = [
     "cd /tmp && rm -rf important",
