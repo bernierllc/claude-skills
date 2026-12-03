@@ -34,9 +34,17 @@ BLOCKED = [
     # Codex round 7 on #188: a comment ends at the newline even after a backslash; find runs every -exec action
     "# rm -rf \\\nrm -rf /Users/x/projects/victim",
     r"find /Users/x/projects -type d -name old -exec echo {} \; -exec rm -rf {} +",
+    # Codex round 8 on #188: options before find's roots; -execdir runs in an unknown directory; a comment
+    # backslash inside a quoted heredoc or `bash -c` script, where the quoting can't be followed
+    "find -H /Users/x/projects -type d -name old -exec rm -rf {} +",
+    r"find -L /Users/x/projects -name old -exec rm -rf {} \;",
+    r"find /Users/x/projects -type d -name old -execdir rm -rf ./cache \;",
+    "bash <<'EOF'\n# cleanup \\\nrm -rf /Users/x/projects/victim\nEOF",
+    "echo $(date); bash -c '# c \\\nrm -rf /Users/x/projects/victim'",
 ]
 ALLOWED = [
     "# tidy up \\\necho done", r"find . -name x -exec echo {} \; -exec ls {} +",
+    "find -H /tmp/scratchx -name '*.o' -exec rm -f {} +", "ls \\\n  -la",
     "cd /tmp && rm -rf important",
     "rm -rf .worktrees/x", "rm -rf ~/projects/a/.worktrees/x", "rm -rf /tmp/foo",
     f"rm -rf {os.environ.get('CLAUDE_JOB_DIR', '/tmp')}/y", "rm -f file",

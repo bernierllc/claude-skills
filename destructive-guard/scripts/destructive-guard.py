@@ -939,11 +939,14 @@ FIND_ACTIONS = ("-exec", "-execdir", "-ok", "-okdir")
 
 
 def find_actions(rargv):
-    """The commands a segment runs: the segment itself, or for `find`, every -exec/-ok action (each ends at `;` or `+`)."""
+    """(argv, cwd known) for each command a segment runs: the segment itself, or for `find`, every -exec/-ok action
+    (each ends at `;` or `+`)."""
     if not rargv or os.path.basename(rargv[0]) != "find" or not any(a in FIND_ACTIONS for a in rargv):
-        return [rargv]
-    roots = []  # the start paths: `{}` is a path under one of them, not under the cwd
-    for w in rargv[1:]:
+        return [(rargv, True)]
+    roots, words = [], rargv[1:]  # the start paths: `{}` is a path under one of them, not under the cwd
+    while words and (words[0] in ("-H", "-L", "-P", "-D") or re.match(r"^-O\d*$", words[0])):
+        words = words[2:] if words[0] == "-D" else words[1:]  # options before the roots
+    for w in words:
         if w.startswith("-") or w in ("(", "!", ","):
             break
         roots.append(w)
@@ -951,15 +954,17 @@ def find_actions(rargv):
     for w in rargv[1:]:
         if cur is None:
             if w in FIND_ACTIONS:
-                cur = []
+                cur, indir = [], w.endswith("dir")
         elif w in (";", "\uE000", "+") and cur:
-            acts.append(cur)
+            acts.append((cur, indir))
             cur = None
         else:
             cur.append(w)
     if cur:  # an action with no terminator: find refuses it, but its words are checked anyway
-        acts.append(cur)
-    return [unwrap([w.replace("{}", r.rstrip("/") + "/{}") for w in a]) for a in acts for r in roots or ["."]]
+        acts.append((cur, indir))
+    # -execdir/-okdir run in each match's directory, which the guard cannot know: their cwd is unknown (None)
+    return [(unwrap([w.replace("{}", r.rstrip("/") + "/{}") for w in a]), not indir)
+            for a, indir in acts for r in roots or ["."]]
 
 
 def check(cmd, cwd, depth=0, waived=None):
@@ -969,6 +974,13 @@ def check(cmd, cwd, depth=0, waived=None):
     """
     if depth > MAX_DEPTH:
         return "command nests shells/substitutions too deeply to check"
+    # A comment ending in a backslash: where the quoting can't be followed (a quoted heredoc fed to a shell,
+    # `bash -c '...'`), whether that backslash joins the next line is unknown, so check both readings.
+    unjoined = re.sub(r"(#[^\n]*)\\\n", r"\1\n", cmd)
+    if unjoined != cmd:
+        why = check(unjoined, cwd, depth, waived)
+        if why:
+            return why
     cmd = join_continuations(cmd)
     try:
         why = parse_failure(cmd) or nested_blocks(cmd, cwd, depth, waived)
@@ -989,15 +1001,16 @@ def check(cmd, cwd, depth=0, waived=None):
         if raw is CD_WRAPPED:  # a command behind a wrapper: its directory is unknown, any word may be the command
             cwd, spec = None, True
             continue
-        for rargv in find_actions(unwrap(raw)):
+        for rargv, here in find_actions(unwrap(raw)):
             if not rargv:
                 continue
+            wd = cwd if here else None
             why = unresolved_blocks(raw, rargv, spec)
             if why:
                 return why
             argv = [w.translate(_unhide) for w in rargv]
             guess = spec and os.path.basename(raw[0].translate(_unhide)) not in WRAPPERS  # see unresolved_blocks
-            why = None if guess else glob_blocks(argv, cwd)
+            why = None if guess else glob_blocks(argv, wd)
             if why:
                 return why
             name = tool_name(argv[0])
@@ -1010,13 +1023,13 @@ def check(cmd, cwd, depth=0, waived=None):
             if name == "curl":
                 why = curl_blocks(argv[1:])
             elif name in SHELLS or name == "eval":
-                why = shell_string_blocks(name, argv, cwd, depth, waived)
+                why = shell_string_blocks(name, argv, wd, depth, waived)
             elif name == "rm":
-                why = rm_blocks(argv[1:], cwd) or rm_worktree_data(argv[1:], cwd)
+                why = rm_blocks(argv[1:], wd) or rm_worktree_data(argv[1:], wd)
             elif name == "git":
                 # GIT_DIR / GIT_WORK_TREE set anywhere in the command point git at a repo the guard does not follow
-                gd = None if re.search(r"\bGIT_(?:DIR|WORK_TREE|COMMON_DIR|CONFIG\w*)\b", resolved) else cwd
-                why = check_git(argv, gd) or git_worktree_data(argv, cwd)
+                gd = None if re.search(r"\bGIT_(?:DIR|WORK_TREE|COMMON_DIR|CONFIG\w*)\b", resolved) else wd
+                why = check_git(argv, gd) or git_worktree_data(argv, wd)
             elif name == "supabase":
                 why = supabase_blocks(argv[1:])
             elif name == "railway":
