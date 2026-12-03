@@ -668,18 +668,19 @@ def supabase_blocks(args):
     own = args[:args.index("--")] if "--" in args else args  # after `--` the words are positionals, not flags
     if supabase_flag_on(own, "--dry-run"):
         return None
-    # the command path is supabase's words without flags, so global flags between them (`db --debug push`) are
-    # skipped; a flag's value may land in it too, which can only add a block
+    # supabase's words without flags; a flag's value may land among them (`db --output json push`), so `db` with a
+    # later reset/push anywhere counts, not only adjacent (fail closed: a value can only add a block)
     path = [w for w in own if not w.startswith("-")]
     for k, a in enumerate(path[:-1]):
-        if a != "db" or path[k + 1] not in ("reset", "push"):
+        sub = next((w for w in path[k + 1:] if w in ("reset", "push")), None)
+        if a != "db" or sub is None:
             continue
         if supabase_flag_on(own, "--local"):
             return None
         flags = {x.split("=", 1)[0] for x in args if x.startswith("-") and x != "--"}
-        if path[k + 1] == "reset" and flags <= SUPABASE_RESET_LOCAL_FLAGS:
+        if sub == "reset" and flags <= SUPABASE_RESET_LOCAL_FLAGS:
             return None  # reset defaults to the local database
-        return (f"`supabase db {path[k + 1]}` may target a remote database (push defaults to the linked project). "
+        return (f"`supabase db {sub}` may target a remote database (push defaults to the linked project). "
                 "Pass --local or --dry-run")
     return None
 
