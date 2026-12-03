@@ -90,6 +90,10 @@ BLOCKED = [
     "npx --c='git reset --hard'",
     "npx --call 'echo safe' --c 'git reset --hard'",
     "npx --cal 'git reset --hard'",
+    # Codex round 25: npm strips extra hyphens, so ---call is --call
+    "npx --offline ---call 'git reset --hard'",
+    "npx --offline ---call='git reset --hard'",
+    "npx --CALL 'git reset --hard'",
 ]
 ALLOWED = [
     "env -u GIT_CONFIG git status",  # Codex round 20: an unset is not a config override
@@ -99,6 +103,8 @@ ALLOWED = [
     "watch -v",
     "npx -yc 'ls'",  # Codex round 23: a readable cluster ending in c
     "npx eslint -c .eslintrc.js src",
+    "npx --cache /tmp/npm-cache --color=always eslint .",  # Codex round 25: other --c* options pass
+    "npx jest --coverage --config jest.config.js",
     "git commit -m 'never git reset --hard'",
     "git commit -F - <<'EOF'\ngit push --force\nrm -rf /\nEOF",
     "gh pr create --body-file - <<'EOF'\n`git reset --hard` and $(rm -rf src)\nEOF",

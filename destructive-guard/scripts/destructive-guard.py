@@ -161,9 +161,14 @@ def npx_calls(argv):
     out = []
     for i, w in enumerate(argv):
         nxt = argv[i + 1:i + 2]
-        if m := re.fullmatch(r"--(?:c|ca|cal|call)=(.*)", w, re.S):  # npm takes abbreviations: --c is --call
-            out.append(m.group(1))
-        elif w in ("--c", "--ca", "--cal", "--call") or re.fullmatch(r"-[A-Za-z]*c", w):
+        name, eq, val = w.lstrip("-").partition("=") if w.startswith("--") else ("", "", "")
+        name = name.lower()
+        # npm strips extra hyphens (---call) and expands abbreviations (--c, --ca, --cal): read every
+        # long option that could mean --call as one (case folded, so --CALL over-blocks rather than slips)
+        if name and "call".startswith(name):
+            if eq: out.append(val)
+            else: out += nxt
+        elif re.fullmatch(r"-[A-Za-z]*c", w):
             out += nxt
         elif w.startswith("-c") and not re.fullmatch(r"-c[A-Za-z]+", w):
             out.append(w[3:] if w.startswith("-c=") else w[2:])  # attached script: -c'git ...', -c=...
