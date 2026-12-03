@@ -13,7 +13,7 @@ A Claude Code `PreToolUse` hook on `Bash`. Exit 2 blocks the call and stderr tel
 - `scripts/vendored_pr_guard.py`: a pinned copy of `pr-merge-flow`'s shell parser. The guard loads only this copy, so a change to another skill cannot change what the guard allows.
 - `tests/`: pytest suite, `pytest destructive-guard/tests`.
 
-There is no override. Nothing written into a command (a comment, a marker, a timestamp) unblocks it: the block message asks the agent to have the user run the exact command themselves (`! <command>`). The one waiver is `data-ok: <reason>`, which clears only the check on removing a worktree that holds more than 10 MB of git-ignored data, and is logged.
+There is no override. Nothing written into a command (a comment, a marker, a timestamp) unblocks it: the block message asks the agent to have the user run the exact command themselves (`! <command>`). The one waiver is `data-ok: <reason>`, which clears only the check on removing a worktree that holds more than 10 MB of git-ignored data, and is logged to `$DESTRUCTIVE_GUARD_LOG` (default `~/.claude/state/destructive-guard.jsonl`).
 
 - `MUTATION.md`: which test files fail when each rule's predicate is disabled (`tests/mutation_check.py --write` regenerates it).
 - CI: `.github/workflows/destructive-guard.yml` on macOS, path-filtered to this directory. Do not make it a required check.

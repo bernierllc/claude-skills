@@ -2,6 +2,7 @@
 
 Only `# data-ok: <reason>` clears this gate. The gate cases run through decide() against real repos.
 """
+import json
 import os
 import subprocess
 
@@ -60,3 +61,11 @@ def test_data_block_message_offers_data_ok_and_the_user_command(repos):
     assert code == 2
     assert "data-ok" in msg and f"`! {cmd}`" in msg
     assert "destructive-ok" not in msg
+
+
+def test_log_event_writes_to_configured_file(tmp_path, monkeypatch):
+    log = tmp_path / "sub" / "guard.jsonl"
+    monkeypatch.setenv("DESTRUCTIVE_GUARD_LOG", str(log))
+    G.log_event({"event": "worktree_data_ok"}, "git worktree remove x # data-ok: y", str(tmp_path))
+    entry = json.loads(log.read_text().splitlines()[-1])
+    assert entry["event"] == "worktree_data_ok" and entry["cwd"] == str(tmp_path)

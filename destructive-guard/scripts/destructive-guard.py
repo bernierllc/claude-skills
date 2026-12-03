@@ -590,16 +590,15 @@ def check(cmd, cwd, depth=0, waived=None):
 
 
 def log_event(entry, cmd, cwd):
-    """Append a guard event (a data-ok waiver) to <repo>/.otto/activity.jsonl, or ~/.claude/state outside a repo."""
+    """Append a guard event (a data-ok waiver) to $DESTRUCTIVE_GUARD_LOG, else ~/.claude/state/destructive-guard.jsonl."""
     try:
-        root = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"],
-                              capture_output=True, text=True, timeout=5).stdout.strip()
-        base = os.path.join(root, ".otto") if root else os.path.expanduser("~/.claude/state")
-        os.makedirs(base, exist_ok=True)
-        with open(os.path.join(base, "activity.jsonl"), "a") as f:
+        path = os.path.expanduser(os.environ.get("DESTRUCTIVE_GUARD_LOG")
+                                  or "~/.claude/state/destructive-guard.jsonl")
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "a") as f:
             f.write(json.dumps({"ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
                                 "command": cmd[:500], "cwd": cwd, **entry}) + "\n")
-    except (OSError, subprocess.SubprocessError) as e:  # a failed log never changes the decision; it is reported
+    except OSError as e:  # a failed log never changes the decision; it is reported
         print(f"destructive-guard: could not log the {entry.get('event')} event: {e}", file=sys.stderr)
 
 
