@@ -1,0 +1,54 @@
+"""Rule: removing a worktree that holds more than 10 MB of git-ignored data (data a merge never carried).
+
+Only `# data-ok: <reason>` clears this gate. The gate cases run through decide() against real repos.
+"""
+import os
+import subprocess
+
+import pytest
+from guardlib import G, WT
+
+BLOCKED = []
+ALLOWED = ["git worktree remove .worktrees/x"]
+
+GATE_CASES = [
+    ("git worktree remove {big}", 2), ("git worktree remove {big} # data-ok: disposable", 0),
+    ("git worktree remove {big} # destructive-ok: x", 2), ("git -C {td} worktree remove .worktrees/big", 2),
+    ("git worktree remove --force {big}", 2), ("rm -rf {big}", 2), ("rm -rf {big} # data-ok: disposable", 0),
+    ("git worktree remove {small}", 0), ("rm -rf {small}", 0), ("git worktree remove /nonexistent", 0),
+    ("git worktree remove {td}", 0),  # a non-worktree-root directory: no opinion
+    ("rm -rf {big}/data", 0),  # a path inside a worktree: no opinion
+]
+
+
+@pytest.fixture(scope="module")
+def repos(tmp_path_factory):
+    td = str(tmp_path_factory.mktemp("wt"))
+
+    def repo(name, size):
+        d = os.path.join(td, ".worktrees", name)
+        os.makedirs(os.path.join(d, "data"))
+        subprocess.run(["git", "init", "-q", d], check=True)
+        with open(os.path.join(d, ".gitignore"), "w") as f:
+            f.write("data/\n")
+        with open(os.path.join(d, "data", "blob"), "wb") as f:
+            f.truncate(size)
+        return d
+
+    return {"td": td, "big": repo("big", 11 * 2**20), "small": repo("small", 10)}
+
+
+@pytest.mark.parametrize("cmd", ALLOWED)
+def test_allowed(cmd):
+    assert G.check(cmd, WT) is None
+
+
+@pytest.mark.parametrize("template,want", GATE_CASES)
+def test_gate(repos, template, want):
+    cmd = template.format(**repos)
+    assert G.decide(cmd, WT)[0] == want, cmd
+
+
+def test_data_ok_is_logged(repos):
+    logs = G.decide("git worktree remove {big} # data-ok: x".format(**repos), WT)[2]
+    assert any(entry.get("event") == "worktree_data_ok" for entry in logs), logs

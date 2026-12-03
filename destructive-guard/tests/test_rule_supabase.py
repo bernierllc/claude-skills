@@ -1,0 +1,22 @@
+"""Rule: `supabase db reset|push` against the linked (remote) database."""
+import pytest
+from guardlib import G, WT
+
+BLOCKED = [
+    "supabase db reset --linked", "npx supabase db push --linked", "supabase --workdir x db reset --linked",
+    "supabase db reset --linked=true", "npx supabase@latest db push --linked", "supabase db push --db-url postgres://x",
+]
+ALLOWED = [
+    "supabase db reset", "supabase db push --local", "supabase db push --linked=false",
+    "supabase db push --dry-run --linked",
+]
+
+
+@pytest.mark.parametrize("cmd", BLOCKED)
+def test_blocked(cmd):
+    assert G.check(cmd, WT)
+
+
+@pytest.mark.parametrize("cmd", ALLOWED)
+def test_allowed(cmd):
+    assert G.check(cmd, WT) is None

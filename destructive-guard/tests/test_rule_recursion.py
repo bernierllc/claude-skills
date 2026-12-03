@@ -1,0 +1,55 @@
+"""Rule: commands run through `bash -c`, `eval`, `$( )`, backticks, heredocs and here-strings are checked too.
+
+The allowed cases are text that only looks like a command: quoted strings and heredoc bodies no shell runs.
+"""
+import pytest
+from guardlib import G, WT
+
+BLOCKED = [
+    "echo ok; bash -c 'git reset --hard'", "bash -lc 'git reset --hard'", "zsh -ic 'git push -f'",
+    "eval 'git reset --hard'", "echo \"$(git reset --hard)\"", "echo `git stash clear`",
+    'echo "use `git push -f`"', "eval eval eval eval eval eval eval git reset --hard", "echo " + "$(" * 30,
+    "git commit -m \"don't $(rm -rf /) won't\"", "cat <<EOF\n$(rm -rf src)\nEOF",
+    "git commit -F - <<EOF\nfix `git reset --hard` handling\nEOF", "bash <<'EOF'\ngit reset --hard\nEOF",
+    "ssh x bash <<EOF\ngit push -f\nEOF",
+    'bash<<EOF\ngit reset --hard\nEOF',
+    "bash <<< 'git reset --hard'",
+    'sh <<< "git reset --hard"',
+    "ssh h 'bash -s' <<EOF\ngit reset --hard\nEOF",
+    "echo '<<X'\nbash <<EOF\ngit reset --hard\nEOF",
+    'bash -s <<EOF\ngit reset --hard\nEOF',
+    'sh - <<EOF\ngit reset --hard\nEOF',
+    'true;bash <<EOF\ngit reset --hard\nEOF',
+    'cat <<EOF | bash\ngit reset --hard\nEOF',
+    'source /dev/stdin <<EOF\ngit reset --hard\nEOF',
+    "bash <<'END-1'\ngit reset --hard\nEND-1",
+    'cat <<A <<B\nx\nA\n$(git reset --hard)\nB',
+    'echo $(bash <<EOF\ngit reset --hard\nEOF\n)',
+]
+ALLOWED = [
+    "git commit -m 'never git reset --hard'",
+    "git commit -F - <<'EOF'\ngit push --force\nrm -rf /\nEOF",
+    "gh pr create --body-file - <<'EOF'\n`git reset --hard` and $(rm -rf src)\nEOF",
+    "cat <<\\EOF\n$(rm -rf src)\nEOF", "cat <<EOF\ndon't run git reset --hard\nEOF",
+    "cat <<< 'x' && echo 'a <<EOF b'",
+    "grep -c reset <<< 'git reset --hard'",
+    'cat > f.md <<EOF\nprice \\$(rm -rf x)\nEOF',
+    'psql <<SQL\nselect 1;\nSQL',
+    'echo $((1<<3))',
+    "cat <<A <<'B'\nx\nA\n$(rm -rf src)\nB",
+    "git commit -F - <<'EOF'\nexample: bash <<EOF2\ngit reset --hard\nEOF2\nEOF",
+    "grep -n 'git push -f' file  # mention only",
+    "gh pr create --title x --body 'use `git push -f` carefully'",
+    "gh pr create --body \"$(cat <<'EOF'\nnever `git push -f` here\nEOF\n)\"",
+    "echo $(", "env -S \"x", "echo \"it's fine\" 'a $(git push -f) b'",
+]
+
+
+@pytest.mark.parametrize("cmd", BLOCKED)
+def test_blocked(cmd):
+    assert G.check(cmd, WT)
+
+
+@pytest.mark.parametrize("cmd", ALLOWED)
+def test_allowed(cmd):
+    assert G.check(cmd, WT) is None
