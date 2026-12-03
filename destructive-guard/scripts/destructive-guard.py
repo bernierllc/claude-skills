@@ -840,14 +840,20 @@ def xargs_unsafe(name, rargv, replace=False):
 def xargs_replstrs(words):
     """Every string an xargs -I/-J/-i/--replace among words could set as the replace string ("" when one cannot
     be read). All of them, not only the one xargs uses: which word is an option and which is another option's
-    value is not worked out here, so the guard checks every reading."""
+    value is not worked out here, so every letter of every short-option cluster is read as a possible -I, -J or
+    -i (`-0Ig`, `-iI`), and every `--r...` as --replace (GNU takes any unambiguous prefix; no other xargs long
+    option starts with r)."""
     reps = set()
     for j, w in enumerate(words):
-        m = re.match(r"-[a-zA-Z]*?([IJ])(.*)|-[a-zA-Z]*?i(.*)|--replace(?:=(.*))?$", w)
-        if m and m.group(1):
-            reps.add(m.group(2) or (words[j + 1] if j + 1 < len(words) else ""))
-        elif m:
-            reps.add(m.group(3) or m.group(4) or "{}")
+        if w.startswith("--r"):
+            name, eq, val = w.partition("=")
+            reps.add(val if eq else "{}")
+        elif w.startswith("-") and not w.startswith("--"):
+            for k, c in enumerate(w[1:], 2):
+                if c in "IJ":
+                    reps.add(w[k:] or (words[j + 1] if j + 1 < len(words) else ""))
+                elif c == "i":
+                    reps.add(w[k:] or "{}")
     return reps
 
 
@@ -875,9 +881,8 @@ def unresolved_blocks(raw, rargv, spec):
     if name == "git" and any(w.translate(_unhide).startswith("GIT_CONFIG") for w in behind):
         return "`git` with `GIT_CONFIG*` set on the command: config from the environment can change what git runs"
     xargs = [os.path.basename(w.translate(_unhide)) == "xargs" for w in behind]
-    replace = any(re.match(r"-[a-zA-Z]*[IiJ]|--replace", w.translate(_unhide)) for w in behind[xargs.index(True):]) \
-        if any(xargs) else False
-    reps = xargs_replstrs([w.translate(_unhide) for w in behind[xargs.index(True):]]) if replace else set()
+    reps = xargs_replstrs([w.translate(_unhide) for w in behind[xargs.index(True):]]) if any(xargs) else set()
+    replace = bool(reps)
     # a replace string inside the command word: input words choose the command, so nothing about it is known
     if any(xargs) and (xargs_unsafe(name, rargv, replace) or replace and (not reps or any(
             not r or r in rargv[0].translate(_unhide) for r in reps))):

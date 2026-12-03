@@ -52,6 +52,10 @@ BLOCKED = [
     "printf '%s\\n' git | xargs -I X -I Y env -S 'Y reset --hard'",
     # Codex round 15: -Iz is the value of -E, so the replace string is still g
     "printf 'git\\n' | xargs -I g -E -Iz env -S 'g reset --hard'",
+    # Codex round 16: -0Ig (a digit in the cluster), -iI (I is -i's value), --rep (an abbreviation of --replace)
+    "printf 'git\\0' | xargs -0Ig env -S 'g reset --hard'",
+    "printf 'git\\n' | xargs -iI env -S 'I reset --hard'",
+    "printf 'git\\n' | xargs --rep=g env -S 'g reset --hard'",
 ]
 ALLOWED = [
     "git commit -m 'never git reset --hard'",
@@ -90,3 +94,5 @@ def test_xargs_replace_string_outside_the_command_name_still_allowed():
     assert G.check("ls | xargs -I{} echo {}", WT) is None
     assert G.xargs_replstrs(["-I", "X"]) == {"X"} and G.xargs_replstrs(["-I", "X", "-IY"]) == {"X", "Y"}
     assert G.xargs_replstrs(["--replace"]) == {"{}"} and G.xargs_replstrs(["-n1"]) == set()
+    assert G.xargs_replstrs(["-0Ig"]) == {"g"} and G.xargs_replstrs(["-iI", "env"]) == {"I", "env"}
+    assert G.xargs_replstrs(["--rep=g"]) == {"g"} and G.xargs_replstrs(["--rep"]) == {"{}"}
