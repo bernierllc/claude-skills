@@ -10,7 +10,7 @@ Every predicate's own test file must fail. Regenerate with `python3 destructive-
 | `git_push_blocks` | `test_rule_git_push.py` | `test_no_override.py`, `test_rule_git_push.py`, `test_rule_recursion.py` |
 | `git_clean_blocks` | `test_rule_git_clean.py` | `test_rule_git_clean.py` |
 | `git_stash_blocks` | `test_rule_git_stash.py` | `test_rule_git_stash.py`, `test_rule_recursion.py` |
-| `git_branch_D_blocks` | `test_rule_git_branch_D.py` | `test_no_override.py`, `test_rule_git_branch_D.py` |
+| `git_branch_D_blocks` | `test_rule_git_branch_D.py` | `test_guard_checks.py`, `test_no_override.py`, `test_rule_git_branch_D.py` |
 | `worktree_data_blocks` | `test_rule_git_worktree_data.py` | `test_rule_git_worktree_data.py` |
 | `supabase_blocks` | `test_rule_supabase.py` | `test_no_override.py`, `test_rule_supabase.py` |
 | `railway_blocks` | `test_rule_railway.py` | `test_no_override.py`, `test_readonly_exemptions.py`, `test_rule_curl_writes.py`, `test_rule_railway.py` |
