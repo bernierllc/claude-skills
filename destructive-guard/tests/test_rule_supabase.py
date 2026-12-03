@@ -7,6 +7,7 @@ BLOCKED = [
     "EMPTY=; npx supabase@latest db pu${EMPTY}sh --linked",  # Codex round 5 on #188: versioned name
     "supabase db reset --linked", "npx supabase db push --linked", "supabase --workdir x db reset --linked",
     "supabase db reset --linked=true", "npx supabase@latest db push --linked", "supabase db push --db-url postgres://x",
+    "supabase db reset --remote --yes",  # Codex round 30 on #188: the documented remote selector
 ]
 ALLOWED = [
     "supabase db reset", "supabase db push --local", "supabase db push --linked=false",

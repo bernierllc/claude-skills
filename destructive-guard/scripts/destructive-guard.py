@@ -640,7 +640,7 @@ def git_worktree_data(argv, cwd):
 def supabase_blocks(args):
     if "--dry-run" in args:
         return None
-    linked = any(a == "--linked" or a.startswith("--linked=") and a != "--linked=false"
+    linked = any(a in ("--linked", "--remote") or a.startswith(("--linked=", "--remote=")) and not a.endswith("=false")
                  or a == "--db-url" or a.startswith("--db-url=") for a in args)
     for k, a in enumerate(args[:-1]):
         if a == "db" and args[k + 1] in ("reset", "push") and linked:
@@ -760,22 +760,27 @@ def railway_blocks(args):
     if not pos:
         return None
     sub = RAILWAY_ALIASES.get(pos[0], pos[0])
-    if sub != "run" and ("-h" in args or "--help" in args):
-        return None  # usage only; `run` is excluded because its inner command's -h is not railway's
+    # railway's own words: those before `--`, and for run/ssh those before the child command, whose -h or
+    # --environment are the child's and must not decide anything here
+    own = args[:args.index("--")] if "--" in args else args
+    if sub in ("run", "ssh"):
+        own = args[:len(args) - len(railway_inner(args))]
+    if sub not in ("run", "ssh") and ("-h" in own or "--help" in own):
+        return None  # usage only
     if sub in RAILWAY_READONLY:
         return None
-    if sub == "environment" and pos[1:] in ([], ["list"], ["ls"]):
-        return None  # listing, not switching or deleting
-    if sub == "service" and pos[1:] in ([], ["status"], ["list"], ["ls"], ["logs"]):
-        return None  # linking or reading; `service source disconnect` and the like mutate
-    if sub == "variables" and not (any(a.startswith("--set") for a in args) or pos[1:2] in (["set"], ["delete"])):
-        return None  # reading; --set, --set=, --set-from-stdin and set/delete write
+    if sub == "environment" and (pos[1:] in ([], ["list"], ["ls"]) or pos[1:2] == ["config"]):
+        return None  # listing or showing config, not switching or deleting
+    if sub == "service" and (pos[1:] in ([], ["status"], ["list"], ["ls"], ["logs"]) or pos[1:2] == ["link"]):
+        return None  # linking (local) or reading; `service source disconnect` and the like mutate
+    if sub == "variables" and pos[1:] in ([], ["list"], ["ls"]) and not any(a.startswith("--set") for a in own):
+        return None  # reading; --set*, set, edit and the delete aliases (rm, remove) all write
     if sub == "run" and (inner := railway_inner(args)) and railway_run_readonly(inner):
         return None
     env = None
-    for k, a in enumerate(args):
-        if a in ("-e", "--environment") and k + 1 < len(args):
-            env = args[k + 1]
+    for k, a in enumerate(own):
+        if a in ("-e", "--environment") and k + 1 < len(own):
+            env = own[k + 1]
         elif a.startswith("--environment="):
             env = a.split("=", 1)[1]
     if env is None and sub == "environment" and len(pos) > 2:

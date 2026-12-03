@@ -16,12 +16,17 @@ BLOCKED = [
     "railway service source disconnect --service api --environment production",
     "printf '%s' x | railway variable --set-from-stdin API_KEY --environment production",
     "railway frobnicate -e production",
+    # Codex round 30 on #188: delete aliases and edit write; a child's --help / --environment is not railway's
+    "railway variable rm API_KEY -e production", "railway variable edit -e production --yes",
+    "railway ssh -e production -- bash -c 'psql \"$DATABASE_URL\" -c \"DROP TABLE users\"' --help",
+    "railway run -e production -- bash -c 'psql \"$DATABASE_URL\" -c \"DROP TABLE users\"' --environment=staging",
 ]
 ALLOWED = [
     "railway logs", "railway status", "railway up -e staging", "railway variables -e production",
     "railway logs -e production", "railway link", "railway service", "railway environment",
     "railway environment list", "railway variables -e production", "railway whoami",
     "railway up --help", "railway env",  # Codex round 29 on #188: help only prints usage
+    "railway environment config --environment production --json", "railway service link api",  # round 30
 ]
 
 
