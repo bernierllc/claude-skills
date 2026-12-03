@@ -47,6 +47,9 @@ def test_config_alias_is_checked_as_what_it_runs(aliased, cmd):
     "git config --file .git/config alias.x 'reset --hard'; git x",
     "echo '[alias] x = reset --hard' >> .git/config; git x",
     "git config alias.y 'reset --hard' && bash -c 'git y'",
+    # Codex round 13: quote removal makes these `git config`
+    "git con\"fig\" alias.round13wipe 'reset --hard' && git round13wipe",
+    "git $'con'fig alias.z 'reset --hard'; git z",
 ])
 def test_alias_defined_earlier_in_the_command(aliased, cmd):
     assert G.check(cmd, aliased)

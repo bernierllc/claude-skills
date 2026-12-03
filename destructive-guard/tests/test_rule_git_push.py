@@ -69,6 +69,7 @@ def test_repo_config_that_picks_the_refspec(tmp_path, key, value, blocked):
     # Codex round 12 on #188: a config written earlier in the command can choose what a bare push pushes
     ("git config remote.origin.push +HEAD:main && git push origin", True),
     ("git config push.default matching; git push", True),
+    ("git con\"fig\" remote.origin.push +HEAD:main && git push origin", True),
     ("git config user.name x && git push origin feat/x", False),
 ])
 def test_push_config_written_earlier_in_the_command(tmp_path, cmd, blocked):

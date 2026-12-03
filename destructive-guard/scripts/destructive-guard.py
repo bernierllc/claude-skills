@@ -837,6 +837,17 @@ def xargs_unsafe(name, rargv, replace=False):
     return name in ("curl", "eval", "railway", "supabase") or name in SHELLS
 
 
+def xargs_replstr(words):
+    """The replace string an xargs -I/-J/-i/--replace among words sets ("" when it cannot be read), or None."""
+    for j, w in enumerate(words):
+        m = re.match(r"-[a-zA-Z]*?([IJ])(.*)|-[a-zA-Z]*?i(.*)|--replace(?:=(.*))?$", w)
+        if m:
+            if m.group(1):
+                return m.group(2) or (words[j + 1] if j + 1 < len(words) else "")
+            return m.group(3) or m.group(4) or "{}"
+    return None
+
+
 def rm_recursive(args):
     return bool(short_flags(args) & {"r", "R"}) or "--recursive" in args
 
@@ -863,7 +874,9 @@ def unresolved_blocks(raw, rargv, spec):
     xargs = [os.path.basename(w.translate(_unhide)) == "xargs" for w in behind]
     replace = any(re.match(r"-[a-zA-Z]*[IiJ]|--replace", w.translate(_unhide)) for w in behind[xargs.index(True):]) \
         if any(xargs) else False
-    if any(xargs) and xargs_unsafe(name, rargv, replace):
+    rep = xargs_replstr([w.translate(_unhide) for w in behind[xargs.index(True):]]) if replace else None
+    # the replace string inside the command word: input words choose the command, so nothing about it is known
+    if any(xargs) and (xargs_unsafe(name, rargv, replace) or replace and (not rep or rep in rargv[0].translate(_unhide))):
         return (f"`xargs {name}`: xargs appends arguments the guard cannot see, so it cannot check the command; "
                 "use `find ... -exec` or name the arguments")
     words = []
@@ -1061,7 +1074,8 @@ def check(cmd, cwd, depth=0, waived=None):
         return "command nests shells/substitutions too deeply to check"
     if depth == 0:  # shortcut: one flag per top-level command; nested checks see the outer command's text
         global _config_written
-        _config_written = bool(CONFIG_WRITE.search(cmd))
+        # quotes and backslashes removed too: `git con"fig"` is `git config` once the shell has read it
+        _config_written = bool(CONFIG_WRITE.search(cmd) or CONFIG_WRITE.search(re.sub(r"\$(?=')|['\"\\]", "", cmd)))
     # A comment ending in a backslash: where the quoting can't be followed (a quoted heredoc fed to a shell,
     # `bash -c '...'`), whether that backslash joins the next line is unknown, so check both readings.
     unjoined = re.sub(r"(#[^\n]*)\\\n", r"\1\n", cmd)
@@ -1097,6 +1111,8 @@ def check(cmd, cwd, depth=0, waived=None):
             if why:
                 return why
             argv = [w.translate(_unhide) for w in rargv]
+            if CONFIG_WRITE.search(" ".join(argv)):  # the parsed words, for spellings the text check above misses
+                _config_written = True
             guess = spec and os.path.basename(raw[0].translate(_unhide)) not in WRAPPERS  # see unresolved_blocks
             why = None if guess else glob_blocks(argv, wd)
             if why:

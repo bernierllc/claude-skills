@@ -46,6 +46,8 @@ BLOCKED = [
     "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.push GIT_CONFIG_VALUE_0=+HEAD:main git push origin",
     # Codex round 12 on #188: env -S rebuilds the words, which must not drop the xargs in front
     "printf '%s\\n' --hard | xargs -I{} env -S 'git reset {}'", "ls | xargs env -S 'rm -r'",
+    # Codex round 13 on #188: the replace string can be the command name itself
+    "printf '%s\\n' git | xargs -I{} env -S '{} reset --hard'", "echo git | xargs -I X X reset --hard",
 ]
 ALLOWED = [
     "git commit -m 'never git reset --hard'",
@@ -78,3 +80,9 @@ def test_blocked(cmd):
 @pytest.mark.parametrize("cmd", ALLOWED)
 def test_allowed(cmd):
     assert G.check(cmd, WT) is None
+
+
+def test_xargs_replace_string_outside_the_command_name_still_allowed():
+    assert G.check("ls | xargs -I{} echo {}", WT) is None
+    assert G.xargs_replstr(["-I", "X"]) == "X" and G.xargs_replstr(["-I{}"]) == "{}"
+    assert G.xargs_replstr(["--replace"]) == "{}" and G.xargs_replstr(["-n1"]) is None
