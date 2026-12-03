@@ -5,6 +5,10 @@ import pytest
 from guardlib import G, WT
 
 BLOCKED = [
+    # Codex round 3 on #188: a cd that may not run, or not alone, leaves the directory unknown
+    "false && cd /tmp; rm -r important", "true || cd /tmp; rm -r important", "cd /tmp extra; rm -r important",
+    "cd /tmp >/nonexistent-dir-dg/file; rm -r important", "cd /tmp | cat; rm -r important",
+    "if false; then cd /tmp; fi; rm -r important",
     "rm -rf src", "rm -fr ~/projects", "rm -r -f build", "sudo rm --recursive --force /",
     "rm -rf .worktrees", "rm -rf $HOME/x", "cd /tmp && cd ~/p && rm -rf lib",
     "ls | xargs rm -rf", "ls | xargs -n 1 rm -rf", "xargs -I {} rm -rf {}", "sudo -u root rm -rf src",
@@ -20,6 +24,7 @@ BLOCKED = [
     'cd "$d"; rm -rf .worktrees/x', "pushd /tmp; rm -rf x",
 ]
 ALLOWED = [
+    "cd /tmp && rm -rf important",
     "rm -rf .worktrees/x", "rm -rf ~/projects/a/.worktrees/x", "rm -rf /tmp/foo",
     f"rm -rf {os.environ.get('CLAUDE_JOB_DIR', '/tmp')}/y", "rm -f file",
     "rm -rf node_modules", "rm -rf .next", "rm -rf .worktrees/x/*", "cd /tmp; rm -rf important",

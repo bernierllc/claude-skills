@@ -2,7 +2,7 @@
 import pytest
 from guardlib import G, WT
 
-BLOCKED = ["git stash drop", "git stash clear"]
+BLOCKED = ["git stash drop", "git stash clear", "EMPTY=; git stash dr${EMPTY}op"]
 ALLOWED = ["git stash pop", "git stash list"]
 
 

@@ -2,8 +2,10 @@
 import pytest
 from guardlib import G, WT
 
-BLOCKED = ["git clean -fd", "git clean -xdf", "git clean -nf --no-dry-run", "git clean --forc"]
-ALLOWED = ["git clean -n", "git clean -nfd"]
+BLOCKED = ["git clean -fd", "git clean -xdf", "git clean -nf --no-dry-run", "git clean --forc",
+           # a -n that is the value of -e/--exclude is a pattern, not a dry run
+           "git clean -e -n -f", "git clean --exclude -n -f", "git clean --excl -n -f", "git clean --f"]
+ALLOWED = ["git clean -n", "git clean -nfd", "git clean -e x -n -f"]
 
 
 @pytest.mark.parametrize("cmd", BLOCKED)

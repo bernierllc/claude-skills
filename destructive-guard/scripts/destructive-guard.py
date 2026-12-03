@@ -178,33 +178,56 @@ def current_branch(d):
 
 def long_opt(args, *names):
     """True when an argument is one of the long options `names`, spelled out or abbreviated (git takes any
-    unambiguous prefix, `--har` for `--hard`), or extends one (`--force-with-lease=x`). Fails closed: an
+    unambiguous prefix, `--f` for `--force`), or extends one (`--force-with-lease=x`). Fails closed: an
     ambiguous prefix git would reject still counts."""
     for a in args:
         if a == "--":
             return False
         k = a.split("=", 1)[0]
-        if k.startswith("--") and len(k) > 3 and any(n.startswith(k) or k.startswith(n) for n in names):
+        if k.startswith("--") and len(k) > 2 and any(n.startswith(k) or k.startswith(n) for n in names):
             return True
     return False
 
 
-def dry_run(args):
-    """True when git would run dry: the last of -n/--dry-run and --no-dry-run wins, as in git."""
-    on = False
+def dry_run(args, short_values="", long_values=()):
+    """True when git would run dry: the last of -n/--dry-run and --no-dry-run wins, as in git.
+
+    An option that takes a value (`short_values` letters, `long_values` names) consumes the next word, so
+    `git clean -e -n -f` excludes the pattern `-n` and runs for real. Any prefix of a value-taking long option
+    counts as one (fail closed: when unsure whether a word is a value, it never earns the dry-run exemption).
+    """
+    on, skip = False, False
     for a in args:
+        if skip:
+            skip = False
+            continue
         if a == "--":
             break
-        if a == "--dry-run" or re.match(r"^-[A-Za-z]*n[A-Za-z]*$", a):
-            on = True
-        elif a.startswith("--no-d") and "--no-dry-run".startswith(a):
-            on = False
+        if a.startswith("--"):
+            k = a.split("=", 1)[0]
+            if "=" not in a and len(k) > 2 and any(n.startswith(k) for n in long_values):
+                skip = True
+            elif a == "--dry-run":
+                on = True
+            elif a.startswith("--no-d") and "--no-dry-run".startswith(a):
+                on = False
+        elif re.match(r"^-[A-Za-z]+$", a):
+            for i, c in enumerate(a[1:]):
+                if c in short_values:  # the rest of the cluster, or the next word, is its value
+                    skip = i == len(a) - 2
+                    break
+                if c == "n":
+                    on = True
     return on
+
+
+PUSH_VALUES = ("o", ("--push-option", "--repo", "--receive-pack", "--exec"))
+CLEAN_VALUES = ("e", ("--exclude",))
 
 
 def git_push_blocks(args, d):
     flags = short_flags(args)
-    if dry_run(args):
+    if dry_run(args, *PUSH_VALUES):
         return None
     if "f" in flags or long_opt(args, "--force", "--force-with-lease", "--force-if-includes", "--mirror"):
         return "`git push`: force push"
@@ -258,7 +281,7 @@ def git_reset_blocks(args):
 
 def git_clean_blocks(args):
     flags = short_flags(args)
-    if ("f" in flags or long_opt(args, "--force")) and not dry_run(args):
+    if ("f" in flags or long_opt(args, "--force")) and not dry_run(args, *CLEAN_VALUES):
         return "`git clean -f` deletes untracked files"
     return None
 
@@ -271,7 +294,7 @@ def git_stash_blocks(args):
 
 def git_branch_D_blocks(args):
     flags = short_flags(args)
-    if "D" in flags or (("d" in flags or "--delete" in args) and ("f" in flags or "--force" in args)):
+    if "D" in flags or (("d" in flags or long_opt(args, "--delete")) and ("f" in flags or long_opt(args, "--force"))):
         return "`git branch -D` deletes a branch that may be unmerged"
     return None
 
@@ -678,7 +701,11 @@ def unresolved_blocks(raw, rargv, spec):
         op = next((k for k, a in enumerate(rargv[1:], 1) if not a.translate(_unhide).startswith("-")), None)
         end = c + 1 if c is not None else op
         words = rargv[1:end + 1] if end is not None else []
-    bad = next((w for w in words if unresolved(w) or (expands(w) and option_like(w))), None)
+    # rm and git: any expansion left in a deciding word blocks, even glued inside one (`res${E}et`,
+    # `HEAD${X}`), since the guard cannot prove what the word becomes. Others keep the narrower rule.
+    strict = name in ("rm", "git")
+    bad = next((w for w in words if (expands(w) if strict else unresolved(w) or (expands(w) and option_like(w)))),
+               None)
     if bad is not None:
         return (f"`{name}` with `{bad.translate(_unhide)}`: the guard cannot read what that expands to, so it "
                 "cannot check the command; spell the value out")
@@ -690,6 +717,43 @@ def parse_failure(cmd):
     if _shell_tokens and _strip and _shell_tokens(_strip(cmd)) is None:
         return "the command has unbalanced quotes, so the guard cannot tell what it runs"
     return None
+
+
+COMPOUND = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "case", "esac", "for", "select",
+            "function", "{", "}", "!", "coproc", "time"}
+
+
+def cds_plain(cmd):
+    """True when every `cd` in cmd provably runs and changes to its one directory: it starts a command list
+    (`;`, newline, `(` or nothing before it), takes one directory and no redirect or extra word, and is followed
+    by `;`, `&&`, newline, `)` or the end. Any other cd (`false && cd x`, `cd x | y`, `cd x >f`, `cd x y`, a cd
+    in an if/loop/function) makes every cd in cmd leave the directory unknown, so relative paths block."""
+    if not (_shell_tokens and _strip):
+        return False
+    toks = _shell_tokens(_strip(cmd))
+    if toks is None:
+        return False
+    join = getattr(_pr_guard, "join_fd_dups", None)
+    toks = [t.translate(_unhide) for t in (join(toks) if join else toks)]
+    if "cd" not in toks:
+        return True
+    if COMPOUND & set(toks):
+        return False
+    is_op = lambda t: bool(t) and set(t) <= set(";&|()\n")
+    for k, t in enumerate(toks):
+        if t != "cd":
+            continue
+        if (toks[k - 1] if k else None) not in (None, ";", "\n", "("):
+            return False
+        j = k + 1
+        while j < len(toks) and not is_op(toks[j]):
+            j += 1
+        args = [a for a in toks[k + 1:j] if a != "--" and not re.fullmatch(r"-[LPe@]+", a)]
+        if len(args) > 1 or any(re.match(r"^\d*[<>&]", a) for a in args):
+            return False
+        if (toks[j] if j < len(toks) else None) not in (None, ";", "&&", "\n", ")"):
+            return False
+    return True
 
 
 def cd_target(argv, cwd, oldcwd):
@@ -704,7 +768,7 @@ def cd_target(argv, cwd, oldcwd):
     d = join_dir(cwd, args[0].translate(_unhide))
     # a failed `cd` leaves the shell where it was (`;` still runs the next command), so only an existing
     # directory is followed
-    return (d if d is not None and os.path.isdir(d) else None), cwd
+    return (d if d is not None and os.path.isdir(d) and os.access(d, os.X_OK) else None), cwd
 
 
 # Every rule's decision, by global name: check() looks each up at call time, so the mutation check
@@ -728,7 +792,9 @@ def check(cmd, cwd, depth=0, waived=None):
     if why:
         return why
     stack, oldcwd, spec = [], None, False
-    for raw in segments(resolve(cmd), raw=True):
+    resolved = resolve(cmd)
+    plain = cds_plain(resolved)
+    for raw in segments(resolved, raw=True):
         if raw is OPEN:
             stack.append((cwd, oldcwd, spec))
             continue
@@ -750,7 +816,7 @@ def check(cmd, cwd, depth=0, waived=None):
         argv = [w.translate(_unhide) for w in rargv]
         name = re.sub(r"@.*$", "", os.path.basename(argv[0]))  # npx supabase@latest
         if name == "cd":
-            cwd, oldcwd = cd_target(argv, cwd, oldcwd)
+            cwd, oldcwd = cd_target(argv, cwd, oldcwd) if plain else (None, cwd)
             continue
         if name in ("pushd", "popd"):  # shortcut: the directory stack (and CDPATH) is not modeled
             cwd = None

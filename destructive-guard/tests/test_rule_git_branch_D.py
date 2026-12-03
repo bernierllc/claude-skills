@@ -2,7 +2,8 @@
 import pytest
 from guardlib import G, WT
 
-BLOCKED = ["git branch -D x", "git branch -d -f x", "git branch --delete --force x"]
+BLOCKED = ["git branch -D x", "git branch -d -f x", "git branch --delete --force x",
+           "git branch --delete --forc feat/x", "git branch --d --f x"]
 ALLOWED = ["git branch -d merged", "git branch --list"]
 
 

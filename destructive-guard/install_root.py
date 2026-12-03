@@ -441,8 +441,10 @@ def user_guard_present(home):
             toks = toks[1:] if toks and os.path.basename(toks[0]) == "env" else toks
             # the guard must be what runs: the hook's program, or the script a python interpreter runs
             i = next((k for k, t in enumerate(toks) if t.endswith(GUARD)), None)
-            if i is None or not (i == 0 or (re.fullmatch(r"python3?(\.\d+)?", os.path.basename(toks[0]))
-                                            and all(t.startswith("-") for t in toks[1:i]))):
+            # only flags that still run the script (-V, --version, -c, -m would not); nothing after the guard
+            if i is None or i != len(toks) - 1 or not (i == 0 or (
+                    re.fullmatch(r"python3?(\.\d+)?", os.path.basename(toks[0]))
+                    and all(t in ("-I", "-S", "-s", "-E", "-B", "-u") for t in toks[1:i]))):
                 continue
             tok = toks[i].replace("$HOME", home).replace("${HOME}", home)
             tok = home + tok[1:] if tok.startswith("~/") else tok

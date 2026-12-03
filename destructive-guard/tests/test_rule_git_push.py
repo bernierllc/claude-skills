@@ -3,6 +3,7 @@ import pytest
 from guardlib import G, WT
 
 BLOCKED = [
+    "git push -o -n origin main", "git push --push-option -n origin main",  # -n is the option's value
     "git push --force", "git push -f origin x", "git push --force-with-lease origin x",
     "git push origin +x", "git push origin main", "git push origin HEAD:main",
     "git push origin x:refs/heads/main", "git push --mirror", "FOO=1 git push -f", "env -u X git push -f",
