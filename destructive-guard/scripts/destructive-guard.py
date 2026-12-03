@@ -94,7 +94,18 @@ _strip = getattr(_pr_guard, "strip_comments_and_heredocs", None)
 _unhide = getattr(_pr_guard, "UNHIDE", {})
 strip_heredocs = (lambda c: _strip(c).translate(_unhide)) if _strip else (lambda c: c)
 # bash deletes backslash-newline (outside single quotes) before running: `git reset \<newline>--hard` is a reset
-join_continuations = getattr(_pr_guard, "join_continuations", None) or (lambda c: c.replace("\\\n", ""))
+_join = getattr(_pr_guard, "join_continuations", None) or (lambda c: c.replace("\\\n", ""))
+_comments = getattr(_pr_guard, "shell_comments", None)
+
+
+def join_continuations(cmd):
+    """Join backslash-newlines, except after a comment: bash ends a comment at the newline, backslash or not."""
+    for c in (_comments(cmd) if _comments else []):
+        if c.endswith("\\"):
+            cmd = cmd.replace(c + "\n", c.rstrip("\\") + "\n")
+    return _join(cmd)
+
+
 _shell_tokens = getattr(_pr_guard, "shell_tokens", None)
 # scope markers segments() yields, compared by identity; the crude split yields none
 OPEN, CLOSE, CD_WRAPPED = (getattr(_pr_guard, k, object()) for k in ("OPEN", "CLOSE", "CD_WRAPPED"))
@@ -176,8 +187,8 @@ def current_branch(d):
     try:
         return subprocess.run(["git", "-C", d, "branch", "--show-current"],
                               capture_output=True, text=True, timeout=5).stdout.strip()
-    except (OSError, subprocess.SubprocessError):  # git cannot run here, so the push cannot either
-        return ""
+    except (OSError, subprocess.SubprocessError):  # unknown (a timeout included): the caller fails closed
+        return None
 
 
 def long_opt(args, *names):
@@ -252,6 +263,8 @@ def git_push_blocks(args, d):
             if d is None:
                 return "`git push`: cannot tell the current branch after a `cd` the guard could not follow"
             branch = branch if branch is not None else current_branch(d)
+            if branch is None:
+                return "`git push`: cannot tell the current branch (git did not answer)"
             dst = branch
         if dst == "main":
             return "`git push`: push to `main` (main is promotion-only)"
@@ -922,6 +935,33 @@ PREDICATES = ("glob_blocks", "rm_blocks", "git_reset_blocks", "git_push_blocks",
               "railway_run_readonly", "nested_blocks", "shell_string_blocks", "curl_blocks", "unresolved_blocks")
 
 
+FIND_ACTIONS = ("-exec", "-execdir", "-ok", "-okdir")
+
+
+def find_actions(rargv):
+    """The commands a segment runs: the segment itself, or for `find`, every -exec/-ok action (each ends at `;` or `+`)."""
+    if not rargv or os.path.basename(rargv[0]) != "find" or not any(a in FIND_ACTIONS for a in rargv):
+        return [rargv]
+    roots = []  # the start paths: `{}` is a path under one of them, not under the cwd
+    for w in rargv[1:]:
+        if w.startswith("-") or w in ("(", "!", ","):
+            break
+        roots.append(w)
+    acts, cur = [], None
+    for w in rargv[1:]:
+        if cur is None:
+            if w in FIND_ACTIONS:
+                cur = []
+        elif w in (";", "\uE000", "+") and cur:
+            acts.append(cur)
+            cur = None
+        else:
+            cur.append(w)
+    if cur:  # an action with no terminator: find refuses it, but its words are checked anyway
+        acts.append(cur)
+    return [unwrap([w.replace("{}", r.rstrip("/") + "/{}") for w in a]) for a in acts for r in roots or ["."]]
+
+
 def check(cmd, cwd, depth=0, waived=None):
     """The shared dispatcher: return a block reason, or None to allow.
 
@@ -949,47 +989,44 @@ def check(cmd, cwd, depth=0, waived=None):
         if raw is CD_WRAPPED:  # a command behind a wrapper: its directory is unknown, any word may be the command
             cwd, spec = None, True
             continue
-        rargv = unwrap(raw)
-        ex = next((a for a in rargv if a in ("-exec", "-execdir", "-ok", "-okdir")), None)
-        if rargv and os.path.basename(rargv[0]) == "find" and ex:
-            rargv = unwrap(rargv[rargv.index(ex) + 1:])
-        if not rargv:
-            continue
-        why = unresolved_blocks(raw, rargv, spec)
-        if why:
-            return why
-        argv = [w.translate(_unhide) for w in rargv]
-        guess = spec and os.path.basename(raw[0].translate(_unhide)) not in WRAPPERS  # see unresolved_blocks
-        why = None if guess else glob_blocks(argv, cwd)
-        if why:
-            return why
-        name = tool_name(argv[0])
-        if name == "cd":
-            cwd, oldcwd = cd_target(argv, cwd, oldcwd) if plain else (None, cwd)
-            continue
-        if name in ("pushd", "popd"):  # shortcut: the directory stack (and CDPATH) is not modeled
-            cwd = None
-            continue
-        if name == "curl":
-            why = curl_blocks(argv[1:])
-        elif name in SHELLS or name == "eval":
-            why = shell_string_blocks(name, argv, cwd, depth, waived)
-        elif name == "rm":
-            why = rm_blocks(argv[1:], cwd) or rm_worktree_data(argv[1:], cwd)
-        elif name == "git":
-            # GIT_DIR / GIT_WORK_TREE set anywhere in the command point git at a repo the guard does not follow
-            gd = None if re.search(r"\bGIT_(?:DIR|WORK_TREE|COMMON_DIR|CONFIG\w*)\b", resolved) else cwd
-            why = check_git(argv, gd) or git_worktree_data(argv, cwd)
-        elif name == "supabase":
-            why = supabase_blocks(argv[1:])
-        elif name == "railway":
-            why = railway_blocks(argv[1:])
-        else:
-            why = None
-        if isinstance(why, DataBlock) and waived is not None:
-            waived.append(why)
-        elif why:
-            return why
+        for rargv in find_actions(unwrap(raw)):
+            if not rargv:
+                continue
+            why = unresolved_blocks(raw, rargv, spec)
+            if why:
+                return why
+            argv = [w.translate(_unhide) for w in rargv]
+            guess = spec and os.path.basename(raw[0].translate(_unhide)) not in WRAPPERS  # see unresolved_blocks
+            why = None if guess else glob_blocks(argv, cwd)
+            if why:
+                return why
+            name = tool_name(argv[0])
+            if name == "cd":
+                cwd, oldcwd = cd_target(argv, cwd, oldcwd) if plain else (None, cwd)
+                continue
+            if name in ("pushd", "popd"):  # shortcut: the directory stack (and CDPATH) is not modeled
+                cwd = None
+                continue
+            if name == "curl":
+                why = curl_blocks(argv[1:])
+            elif name in SHELLS or name == "eval":
+                why = shell_string_blocks(name, argv, cwd, depth, waived)
+            elif name == "rm":
+                why = rm_blocks(argv[1:], cwd) or rm_worktree_data(argv[1:], cwd)
+            elif name == "git":
+                # GIT_DIR / GIT_WORK_TREE set anywhere in the command point git at a repo the guard does not follow
+                gd = None if re.search(r"\bGIT_(?:DIR|WORK_TREE|COMMON_DIR|CONFIG\w*)\b", resolved) else cwd
+                why = check_git(argv, gd) or git_worktree_data(argv, cwd)
+            elif name == "supabase":
+                why = supabase_blocks(argv[1:])
+            elif name == "railway":
+                why = railway_blocks(argv[1:])
+            else:
+                why = None
+            if isinstance(why, DataBlock) and waived is not None:
+                waived.append(why)
+            elif why:
+                return why
     return None
 
 

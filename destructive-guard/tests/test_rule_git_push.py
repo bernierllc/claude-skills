@@ -38,6 +38,15 @@ def test_glued_dash_c_reads_that_repos_branch(tmp_path):
     assert "main" in G.check(f"git -C{tmp_path} push origin HEAD", "/tmp")  # Codex round 4 on #188
 
 
+def test_branch_lookup_failure_blocks(monkeypatch):
+    import subprocess
+
+    def timeout(*a, **k):
+        raise subprocess.TimeoutExpired(a[0], 5)
+    monkeypatch.setattr(G.subprocess, "run", timeout)
+    assert "current branch" in G.check("git push origin", WT)  # Codex round 7 on #188: unknown is not "not main"
+
+
 @pytest.mark.parametrize("cmd", ALLOWED)
 def test_allowed(cmd):
     assert G.check(cmd, WT) is None

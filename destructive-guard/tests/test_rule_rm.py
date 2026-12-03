@@ -31,8 +31,12 @@ BLOCKED = [
     "v=d; d=/tmp/x; r'ead' \"$v\" <<< /Users/x/projects; rm -r \"$d\"",
     "d=/tmp/x; \\read d; rm -r \"$d\"", "d=/tmp/x; builtin read d; rm -r \"$d\"",
     "rm -r\\\nf /Users/x/projects/victim",  # Codex round 6 on #188: line continuation inside a word
+    # Codex round 7 on #188: a comment ends at the newline even after a backslash; find runs every -exec action
+    "# rm -rf \\\nrm -rf /Users/x/projects/victim",
+    r"find /Users/x/projects -type d -name old -exec echo {} \; -exec rm -rf {} +",
 ]
 ALLOWED = [
+    "# tidy up \\\necho done", r"find . -name x -exec echo {} \; -exec ls {} +",
     "cd /tmp && rm -rf important",
     "rm -rf .worktrees/x", "rm -rf ~/projects/a/.worktrees/x", "rm -rf /tmp/foo",
     f"rm -rf {os.environ.get('CLAUDE_JOB_DIR', '/tmp')}/y", "rm -f file",
@@ -58,3 +62,9 @@ def test_glob_that_matches_an_option(tmp_path):
 @pytest.mark.parametrize("cmd", ALLOWED)
 def test_allowed(cmd):
     assert G.check(cmd, WT) is None
+
+
+def test_find_reads_its_start_paths_not_the_cwd():
+    # Codex round 7 on #188: `{}` is a path under find's start path, whatever directory find runs in
+    assert G.check(r"find /Users/x/projects -exec echo {} \; -exec rm -rf {} +", "/tmp")
+    assert G.check("find . -name '*.o' -exec rm -rf {} +", "/tmp") is None
