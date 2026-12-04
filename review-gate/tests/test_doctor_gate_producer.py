@@ -120,7 +120,8 @@ PROBE = f"repos/{REPO}/contents/{YML}?ref=main"
 
 class DoctorJobDrift(unittest.TestCase):
     """5.2.0: the opt-in doctor workflow is compared too, so a hand edit (e.g. the runner) is seen before --force
-    reverts it; and every template reads its runner from vars.CI_RUNNER instead of hardcoding one."""
+    reverts it; every privileged template reads its runner from vars.CI_RUNNER, and the doctor job, which runs
+    PR code, stays GitHub-hosted so it never shares a self-hosted runner with them."""
     DOCTOR_WF_REL = ".github/workflows/review-gate-doctor.yml"
 
     def doctor(self, files):
@@ -135,7 +136,7 @@ class DoctorJobDrift(unittest.TestCase):
         self.assertIn(f"OK workflow {self.DOCTOR_WF_REL}", proc.stdout)
 
     def test_hand_edited_runner_warns(self):
-        edited = DOCTOR_YML.replace("${{ vars.CI_RUNNER || 'ubuntu-latest' }}", "self-hosted")
+        edited = DOCTOR_YML.replace("runs-on: ubuntu-latest", "runs-on: self-hosted")
         self.assertNotEqual(edited, DOCTOR_YML)
         proc = self.doctor({YML: GATE_YML, self.DOCTOR_WF_REL: edited})
         self.assertTrue(any(self.DOCTOR_WF_REL in ln and "CI_RUNNER" in ln for ln in lines(proc, "WARN ")), proc.stdout)
@@ -145,7 +146,11 @@ class DoctorJobDrift(unittest.TestCase):
             for ln in tpl.read_text().splitlines():
                 if ln.strip().startswith("runs-on:"):
                     with self.subTest(template=tpl.name):
-                        self.assertIn("vars.CI_RUNNER ||", ln)
+                        if tpl.name == "review-gate-doctor.yml":
+                            # runs PR code: must never land on the privileged jobs' (possibly self-hosted) runner
+                            self.assertEqual(ln.strip(), "runs-on: ubuntu-latest")
+                        else:
+                            self.assertIn("vars.CI_RUNNER ||", ln)
 
 
 @unittest.skipUnless(SCAN_TEMPLATE.is_file(), "nevar-security-review not beside this skill (a consuming repo)")

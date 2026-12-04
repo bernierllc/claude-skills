@@ -22,7 +22,9 @@ permissions:
 
 jobs:
   doctor:
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    # GitHub-hosted on purpose: this job runs the PR's own code, so it never shares CI_RUNNER's runner with the
+    # privileged gate and refresh jobs (a persistent self-hosted host would let a PR reach their credentials)
+    runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
