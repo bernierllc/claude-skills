@@ -111,7 +111,42 @@ class CheckHandovers(unittest.TestCase):
         self.assertEqual(code, 0, out["failures"])
         self.assertEqual(out["open"][0]["needs"], ["ifc:billing/invoices#Create", "ifc:billing/invoices#Void"])
 
+    def test_unindented_block_lists_parse(self):
+        text = handover(drop=("needs",)).replace("---\nid:", "---\nneeds:\n- ifc:billing/invoices#Create\n- ifc:billing/invoices#Void\nid:")
+        repo = self.repo().standard()
+        repo.write("docs/handovers/invoices.md", text)
+        code, out = repo.result()
+        self.assertEqual(code, 0, out["failures"])
+        self.assertEqual(out["open"][0]["needs"], ["ifc:billing/invoices#Create", "ifc:billing/invoices#Void"])
+
+    def test_comment_after_quoted_scalar_is_dropped(self):
+        for q in ('"', "'"):
+            with self.subTest(quote=q):
+                repo = self.repo().standard(fields={"status": f"{q}open{q} # waiting", "review_by": f"{q}2027-03-01{q}  # q1"})
+                code, out = repo.result()
+                self.assertEqual(code, 0, out["failures"])
+                self.assertEqual(len(out["open"]), 1)
+
+    def test_git_subdirectory_root_skips_ignored_files(self):
+        repo = self.repo(git=True)
+        repo.write(".gitignore", "app/ignored/\n").write("app/ignored/example.ts", "// INTERIM(hov:x-y)\n")
+        repo.write("app/src/a.ts", "export {}\n")
+        r = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", "app", "--today", TODAY, "--format", "json"],
+                           cwd=repo.root, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     # --- failure modes -----------------------------------------------------------------------------------
+    def test_scalar_field_written_as_list_fails(self):
+        for field, value in (("interim_seam", "[src/billing/client.ts]"), ("review_by", "[2027-03-01]"), ("id", "[hov:billing-api-invoices]")):
+            with self.subTest(field=field):
+                repo = self.repo().standard(fields={field: value})
+                self.assertFails(repo, f"field `{field}` is a list, not a single value", f"`{field}: <value>`")
+
+    def test_list_valued_seam_does_not_skip_the_marker_check(self):
+        repo = self.repo().standard(fields={"interim_seam": "[src/billing/client.ts]"}).write("src/billing/client.ts", "export {}\n")
+        code, _ = self.failures(repo)
+        self.assertEqual(code, 1)
+
     def test_marker_with_no_handover_file_fails(self):
         repo = self.repo().standard().write("src/other.ts", "// INTERIM(hov:search-api-ranking)\n")
         self.assertFails(repo, "INTERIM(hov:search-api-ranking)` names no handover file", "docs/handovers/<slug>.md")

@@ -44,11 +44,11 @@ def parse_frontmatter(text):
             return out
         if not line.strip() or line.lstrip().startswith("#"):
             continue
-        item = re.match(r"^\s+-\s*(.*)$", line)
+        item = re.match(r"^\s*-(?:\s+(.*))?$", line)  # block items, indented or not
         if item and key is not None:
             if not isinstance(out[key], list):
                 out[key] = []
-            out[key].append(_scalar(item.group(1)))
+            out[key].append(_scalar(item.group(1) or ""))
             continue
         m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$", line)
         if not m:
@@ -63,8 +63,9 @@ def parse_frontmatter(text):
 
 def _strip_comment(raw):
     raw = raw.strip()
-    if raw[:1] in "'\"":
-        return raw
+    if raw[:1] and raw[:1] in "'\"":
+        end = raw.find(raw[0], 1)
+        return raw[:end + 1] if end > 0 else raw  # drop anything after the closing quote, e.g. `"open" # note`
     return re.sub(r"\s+#.*$", "", raw)  # YAML comments need whitespace before `#`; `ifc:a/b#Part` keeps its `#`
 
 
@@ -80,8 +81,8 @@ def repo_files(root):
     try:
         r = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "-co", "--exclude-standard"],
                            capture_output=True, check=True)
-        if (root / ".git").exists():
-            return [root / p for p in r.stdout.decode("utf-8", "replace").split("\0") if p]
+        # paths come back relative to root, also when root is a subdirectory of the checkout
+        return [root / p for p in r.stdout.decode("utf-8", "replace").split("\0") if p]
     except (OSError, subprocess.CalledProcessError) as e:
         # not a git checkout (or no git): fall back to walking the tree, which is complete if slower
         print(f"check-handovers: git ls-files unavailable ({e.__class__.__name__}); walking {root}", file=sys.stderr)
@@ -123,6 +124,9 @@ def check(root, today):
                 fail(rel, f"field `{k}` is missing or empty", f"add `{k}:` to the frontmatter (see the handovers skill for its meaning)")
             elif k in LIST_FIELDS and not isinstance(v, list):
                 fail(rel, f"field `{k}` is not a list", f"write `{k}: [item, ...]`")
+            elif k not in LIST_FIELDS and not isinstance(v, str):
+                fail(rel, f"field `{k}` is a list, not a single value", f"write `{k}: <value>` on one line")
+        fm = {k: (v if (k in LIST_FIELDS) == isinstance(v, list) else None) for k, v in fm.items()}  # wrong-typed fields failed above
         slug = path.stem
         hid, service = fm.get("id"), fm.get("service")
         if hid:
