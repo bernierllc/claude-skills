@@ -244,7 +244,11 @@ class ForgedGateWorkflow(unittest.TestCase):
             (bindir / "gh").write_text(FAKE_GH); (bindir / "gh").chmod(0o755)
             passing_checker = tmp / "check-review-gate.py"
             passing_checker.write_text("import os, sys\nprint('review-gate ok')\nsys.exit(int(os.environ['FAKE_CHECKER_RC']))\n")
-            scripts = {"check-review-gate.py": str(passing_checker),
+            # the vendored-skill check has its own tests (test_vendored_behind.py); here it passes unless told not to
+            vendored = tmp / "check-vendored-skill.py"
+            vendored.write_text("import os, sys\nprint(os.environ.get('FAKE_VENDORED_OUT', 'OK vendored'), *sys.argv[1:])\n"
+                                "sys.exit(int(os.environ.get('FAKE_VENDORED_RC', '0')))\n")
+            scripts = {"check-review-gate.py": str(passing_checker), "check-vendored-skill.py": str(vendored),
                        "check-forged-gate-names.py": str(SCRIPTS / "check-forged-gate-names.py"),
                        "check-forged-review-gate.py": str(SCRIPTS / "check-forged-review-gate.py"),
                        "check-security-scan.py": str(SCRIPTS / "check-security-scan.py")}

@@ -1,7 +1,7 @@
 ---
 name: review-gate
 description: Enforce adversarial review before merge via a trusted pull_request_target gate and PreToolUse merge guard. Use when installing review gates on a repo, when merge must wait for unresolved threads or unanswered P2s, or when doctoring whether a repo's ruleset and review-gate.yml are configured. Companion to adversarial-review and pr-merge-flow.
-version: 4.0.0
+version: 5.0.0
 author: Bernier LLC
 ---
 
@@ -18,7 +18,7 @@ Programmatic enforcement for the adversarial review loop. Ships:
    `PRs into main must come from staging` (main-via-staging.yml), both `pull_request_target`. A repo's own
    trusted check names are opt-in through `EXTRA_PROTECTED_CHECKS` (see 3.10.1). It also ships
    its wrapper `scripts/check-forged-review-gate.py`, also loaded from the default branch
-3. **Doctor** — warns when the workflow, checker, ruleset conversation-resolution flag, or required `Review Gate` status check is missing; with `--expect-default-branch-gate` it fails when a ruleset requires `Review Gate` that the default branch cannot publish
+3. **Doctor** — fails when the vendored skill differs from upstream main or an installed copy differs from it (5.0.0, naming the update command); warns when the workflow, checker, ruleset conversation-resolution flag, or required `Review Gate` status check is missing; with `--expect-default-branch-gate` it fails when a ruleset requires `Review Gate` that the default branch cannot publish
 4. **PreToolUse merge guard** — blocks `gh pr merge` when the local gate check fails
 
 ## Install (per repo)
@@ -31,7 +31,8 @@ aec run-script skill:review-gate install-workflow.py
 # or manually:
 #   cp …/templates/review-gate.yml .github/workflows/review-gate.yml
 #   cp …/scripts/check-review-gate.py …/scripts/check-forged-gate-names.py \
-#      …/scripts/check-forged-review-gate.py …/scripts/check-security-scan.py …/scripts/lint-review-body.py scripts/
+#      …/scripts/check-forged-review-gate.py …/scripts/check-security-scan.py …/scripts/check-vendored-skill.py \
+#      …/scripts/lint-review-body.py scripts/
 ```
 
 A PR body the gate accepts (rule 2): under `## Review`, only the attestation line and plain sentences; links, lists, code, tables and the generated footer go under a later `## ` heading. Replace the sample SHA with the full 40-hex head OID that was reviewed.
@@ -65,6 +66,16 @@ aec run-script skill:review-gate reply-close.py -- -R my-org/my-app --pr 12 --th
 Name exactly one disposition: `--fixed` (writes `fixed in <head>`), `--tracked <Notion URL>` (only when the fix is a separate planned unit that already has a plan file; otherwise fix the P2 now) or `--not-a-finding <reason>`. Nothing is inferred, and fixed is never the default. `--head` must equal the PR's live head, or the helper refuses, so a reply cannot vouch for a head nobody reviewed. It refuses a thread from another PR and a `--thread` that is not a `PRRT_` id, and warns when your repo permission is below write, since the gate then counts the reply only if GitHub lists you as an owner, member or collaborator. `--dry-run` runs every check and prints the reply without posting it. Exit 0 = posted (or the dry run passed), 1 = a check failed and nothing was posted, 2 = usage or API error. It never resolves the thread and never changes labels, the body or checks: it prints the command that re-fires the gate, for you to run.
 
 3.4.0 adds `scripts/reply-close.py` (above) and `tests/test_reply_close.py`. Authors run it through `aec run-script`; it is not vendored into repos, and the workflow, checker and detector bytes are unchanged, so there is nothing to re-vendor.
+
+Upgrading to 5.0.0 (a vendored copy behind upstream blocks; plans/2026-12-02-review-gate-vendored-behind-blocks.md, Matt's ruling: block, don't warn). Breaking: every consuming repo's PRs fail the gate until it re-vendors. Two checks share `scripts/check-vendored-skill.py`:
+- **Doctor:** `doctor-review-gate.py` now FAILS (was WARN) when `.claude/skills/review-gate` does not match upstream `main`. It compares the copy's content digest with the `contentDigest` in upstream's `skills-manifest.json`, so a version bump over old files fails too. The failure line ends with the one command that updates the copy; run it, commit, open the PR.
+- **Required gate:** `review-gate.yml` loads `scripts/check-vendored-skill.py` from the default branch, like every gate script, and runs it on the PR head. It fails when the head's vendored skill differs from upstream, or when an installed copy (the workflow and each script in `scripts/`) differs from the vendored skill's own file. The one exemption is a newer or custom `scripts/check-forged-gate-names.py` that keeps the skill's detector bytes (the 3.2.2 rule). It reads the head through the Git Data API as data and never runs it, so the PR that brings the copy up to date passes: no deadlock.
+- **Fails closed:** an unreadable upstream manifest prints `UNVERIFIED upstream` and fails, and so does an unreadable or truncated head tree (`UNVERIFIED head`). Neither is ever read as current.
+- **Upstream itself:** in `bernierllc/claude-skills` the check compares the installed copies with `review-gate/` only; there is no digest to compare.
+- **Security lane:** `check-vendored-skill.py` is not in the lane's policy files, because a change to it does not make a scan stale.
+- **Residual:** a gate result is as of its run. Upstream releasing after the gate ran is not seen until the gate runs again (any push, label toggle or body edit), and a GitHub UI merge skips the merge guard.
+
+Re-vendor through each repo's cop: `aec install skill review-gate`, then `aec run-script skill:review-gate install-workflow.py --force`, then commit `.claude/skills/review-gate`, `.github/workflows/review-gate.yml` and `scripts/`.
 
 Upgrading to 4.0.0 (Antigravity tokens retired): the checker no longer accepts `agy` or `antigravity` in a fallback attestation, so `FALLBACK_REVIEWERS` is `codex`, `cursor`, `superpowers`, `claude-sonnet` (Antigravity is never a reviewer; adversarial-review 2.7.0 dropped it from the chain). Breaking: a PR whose body still attests `agy` or `antigravity` fails the gate once its repo re-vendors; rerun the review with Codex, Cursor or Claude Sonnet and attest that. Consuming repos re-vendor with `install-workflow.py --force` through their cop (plans/review-gate-stale-vendor-fleet.md). The 3.5.0 note below is history.
 

@@ -1,21 +1,28 @@
-"""CS-VENDORED-BEHIND-BLOCKS step 2: the doctor FAILS a vendored copy whose files differ from upstream main.
+"""CS-VENDORED-BEHIND-BLOCKS steps 2-3: the doctor and the required Review Gate FAIL a vendored copy whose files
+differ from upstream main, or installed copies that differ from the vendored skill.
 
 Plan: plans/2026-12-02-review-gate-vendored-behind-blocks.md. Upstream is served by upstream_fixture.py (fake gh,
 fake aec, no network); the repos are real git repos and the fix command is the one the doctor prints, run verbatim.
 """
 import importlib.util
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("upstream_fixture", HERE / "upstream_fixture.py")
 fx = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fx)
 
+sys.path.insert(0, str(HERE))
+import test_forged_gate  # noqa: E402  (its TestCases stay out of this module's namespace: not run twice)
+
 SKILL = fx.SKILL
+CHECKER = SKILL / "scripts" / "check-vendored-skill.py"  # what the gate loads from the default branch
 TEMPLATE_DOCTOR_JOB = (SKILL / "templates" / "review-gate-doctor.yml").read_bytes()
 DOCTOR_JOB = Path(".github") / "workflows" / "review-gate-doctor.yml"
 VENDORED = Path(".claude") / "skills" / "review-gate"
@@ -154,6 +161,136 @@ class VendoredBehind(unittest.TestCase):
                     self.assertEqual(proc.returncode, 1, proc.stdout)
                     self.assertIn("UNVERIFIED upstream: ", proc.stdout)
                     self.assertNotIn("Traceback", proc.stderr)
+
+
+class GateMode(VendoredBehind):
+    """check-vendored-skill.py --repo --sha, as the Review Gate runs it: this (default-branch) code reads the PR
+    head through the Git Data API (served from the temp repo's real objects) and never executes what it reads."""
+
+    def gate(self, sha=None, repo="o/r", **env):
+        sha = sha or self.git("rev-parse", "HEAD").strip()
+        return subprocess.run([sys.executable, str(CHECKER), "--repo", repo, "--sha", sha], cwd=self.tmp,
+                              env={**self.up.env, "FAKE_REPO": str(self.repo), **env}, capture_output=True, text=True)
+
+    def commit(self, path, data, message="edit"):
+        (self.repo / path).write_bytes(data)
+        self.git("add", "--", str(path))
+        self.git("commit", "-q", "-m", message)
+
+    def assert_fails(self, proc, *needles):
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        for needle in needles:
+            self.assertIn(needle, proc.stdout)
+
+    def test_behind_fails_with_the_fix_and_the_update_pr_passes(self):
+        self.behind(doctor_job="vendored")
+        old = self.git("rev-parse", "HEAD").strip()
+        self.assert_fails(self.gate(old), f"FAIL {VENDORED} does not match upstream review-gate {self.up.version}",
+                          f"Fix: {fx.SHARED.fix_command(self.up.version)}")
+        cmd = self.fix_command(self.doctor())
+        run = subprocess.run(["bash", "-c", cmd], cwd=self.repo, env=self.up.env, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        proc = self.gate()  # the head that brings the repo to upstream: no deadlock
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn("OK vendored review-gate matches upstream", proc.stdout)
+
+    def test_up_to_date_passes(self):
+        self.current()
+        self.commit(Path("README.md"), b"an unrelated change\n")  # an unrelated PR on a current repo
+        proc = self.gate()
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+
+    def test_a_version_bump_over_old_files_fails(self):
+        for stamp in (self.up.version, "99.0.0"):
+            with self.subTest(stamp=stamp):
+                self.setUp()
+                self.behind(version=stamp)
+                self.assert_fails(self.gate(), f"FAIL {VENDORED} does not match upstream")
+
+    def test_installed_copies_must_be_the_vendored_skills_own(self):
+        for path in (Path("scripts") / "check-review-gate.py", Path(".github") / "workflows" / "review-gate.yml",
+                     Path("scripts") / "check-vendored-skill.py"):
+            with self.subTest(path=str(path)):
+                self.setUp()
+                self.current()
+                self.commit(path, (self.repo / path).read_bytes() + b"# altered\n")
+                self.assert_fails(self.gate(), f"FAIL {path} differs from {VENDORED}/")
+        with self.subTest("missing"):
+            self.setUp()
+            self.current()
+            self.git("rm", "-q", "--", "scripts/check-review-gate.py")
+            self.git("commit", "-q", "-m", "drop")
+            self.assert_fails(self.gate(), "FAIL scripts/check-review-gate.py is missing")
+
+    def test_the_documented_detector_exemption_passes(self):
+        """The one exemption (Step 2.3): a newer or custom aec check-forged-gate-names.py that --force keeps."""
+        self.current()
+        detector = Path("scripts") / fx.SHARED.DETECTOR
+        self.commit(detector, b"# newer aec copy\n" + (SKILL / "scripts" / fx.SHARED.DETECTOR).read_bytes())
+        proc = self.gate()
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+
+    def test_head_content_is_data_never_run(self):
+        """A head whose scripts (vendored and installed) would write a marker if run: the gate reads them as blobs
+        and fails on the digest; the marker never appears."""
+        self.current()
+        marker = self.tmp / "ran"
+        evil = f"open({str(marker)!r}, 'w').write('ran')\n".encode()
+        for path in (VENDORED / "scripts" / "check-vendored-skill.py", Path("scripts") / "check-vendored-skill.py",
+                     Path("scripts") / "check-review-gate.py", VENDORED / "SKILL.md"):
+            (self.repo / path).write_bytes(evil)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "evil")
+        self.assert_fails(self.gate(), f"FAIL {VENDORED} does not match upstream")
+        self.assertFalse(marker.exists())
+
+    def test_unreadable_upstream_or_head_is_never_current(self):
+        self.current()
+        self.up.unreadable()
+        self.assert_fails(self.gate(), "UNVERIFIED upstream: ")
+        self.up.publish()
+        self.assert_fails(self.gate(FAKE_TRUNCATED="1"), "UNVERIFIED head: ", "truncated")
+        self.assert_fails(self.gate("f" * 40), "UNVERIFIED head: ")  # a head the API cannot read
+
+    def test_claude_skills_itself_compares_installed_copies_only(self):
+        """Upstream is the source: no digest; its installed copies must equal its own review-gate/ files."""
+        dest = fx.copy_skill(self.repo / "review-gate")
+        self.install(dest)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "init")
+        self.up.unreadable()  # never read for upstream itself
+        proc = self.gate(repo="bernierllc/claude-skills")
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.commit(Path("scripts") / "check-review-gate.py", b"# stale\n")
+        self.assert_fails(self.gate(repo="bernierllc/claude-skills"),
+                          "FAIL scripts/check-review-gate.py differs from review-gate/scripts/check-review-gate.py")
+
+
+class GateWiring(unittest.TestCase):
+    """The real review-gate.yml block runs the default branch's check-vendored-skill.py on the PR head and folds
+    its result into the required check (the fake default branch serves a stub; GateMode tests the script)."""
+    gate = test_forged_gate.ForgedGateWorkflow.gate
+
+    def test_it_runs_from_the_default_branch_on_the_head(self):
+        rc, out = self.gate([])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("OK vendored --repo o/r --sha " + "a" * 40, out)
+        loads = [c for c in self.calls if "contents/scripts/check-vendored-skill.py" in c]
+        self.assertEqual(len(loads), 1, self.calls)
+        self.assertIn("ref=main", loads[0])
+
+    def test_a_failure_fails_the_gate_and_shows_the_fix(self):
+        line = "FAIL .claude/skills/review-gate does not match upstream review-gate 9.9.9. Fix: aec update"
+        with mock.patch.dict(os.environ, FAKE_VENDORED_RC="1", FAKE_VENDORED_OUT=line):
+            rc, out = self.gate([])
+        self.assertEqual(rc, 1, out)
+        self.assertIn(line, out)
+
+    def test_a_missing_script_fails_closed(self):
+        rc, out = self.gate([], missing=("check-vendored-skill.py",))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Could not load trusted scripts/check-vendored-skill.py from default branch main", out)
 
 
 if __name__ == "__main__":

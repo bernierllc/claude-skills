@@ -1,7 +1,8 @@
 """A fake upstream for the vendored-behind tests: `gh` and `aec` on PATH, no network.
 
 `gh api <manifest> -H Accept: raw` serves a skills-manifest.json whose review-gate entry names the version and
-contentDigest given; every other gh call fails (the doctor reads that as unverified, never a FAIL). `aec install
+contentDigest given, and with FAKE_REPO set, `git/trees/<sha>?recursive=1` and `git/blobs/<id>` are served from that
+real git repo (the PR head the gate reads); every other gh call fails (the doctor reads that as unverified, never a FAIL). `aec install
 skill review-gate` replaces .claude/skills/review-gate with a copy of the upstream skill directory, as the real aec
 does from its claude-skills submodule; `aec update` is a no-op. Both are stand-ins for tools outside this repo.
 The anonymous fallback is pointed at a closed local port, so an unreadable upstream stays unreadable.
@@ -30,6 +31,22 @@ import os, sys
 a = sys.argv[1:]
 if a[:2] == ["api", {SHARED.UPSTREAM_MANIFEST!r}] and os.path.exists(os.environ["FAKE_MANIFEST"]):
     sys.stdout.buffer.write(open(os.environ["FAKE_MANIFEST"], "rb").read()); sys.exit(0)
+repo = os.environ.get("FAKE_REPO")  # the PR head's git objects, served as the Git Data API does
+if repo and len(a) == 2 and a[0] == "api" and "/git/trees/" in a[1] and a[1].endswith("?recursive=1"):
+    import json, subprocess
+    sha = a[1].split("/git/trees/")[1].split("?")[0]
+    out = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "-t", "-z", sha], capture_output=True, check=True).stdout
+    tree = []
+    for rec in filter(None, out.decode().split("\\0")):
+        meta, path = rec.split("\\t", 1)
+        mode, kind, obj = meta.split()
+        tree.append({{"path": path, "mode": mode, "type": kind, "sha": obj}})
+    print(json.dumps({{"sha": sha, "tree": tree, "truncated": bool(os.environ.get("FAKE_TRUNCATED"))}})); sys.exit(0)
+if repo and len(a) == 2 and a[0] == "api" and "/git/blobs/" in a[1]:
+    import base64, json, subprocess
+    data = subprocess.run(["git", "-C", repo, "cat-file", "blob", a[1].rsplit("/", 1)[1]], capture_output=True,
+                          check=True).stdout
+    print(json.dumps({{"content": base64.b64encode(data).decode(), "encoding": "base64"}})); sys.exit(0)
 print("gh: HTTP 404", file=sys.stderr); sys.exit(1)
 """
 
