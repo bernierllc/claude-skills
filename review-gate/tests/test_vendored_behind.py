@@ -267,6 +267,18 @@ class GateMode(VendoredBehind):
                           "FAIL scripts/check-review-gate.py differs from review-gate/scripts/check-review-gate.py")
 
 
+    def test_a_deleted_refresh_workflow_fails(self):
+        """Without review-gate-refresh.yml a green gate outlives a release unnoticed, so it is an installed copy."""
+        dest = fx.copy_skill(self.repo / "review-gate")
+        self.install(dest)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "init")
+        self.up.unreadable()
+        self.git("rm", "-q", "--", ".github/workflows/review-gate-refresh.yml")
+        self.git("commit", "-q", "-m", "drop the refresh")
+        self.assert_fails(self.gate(repo="bernierllc/claude-skills"),
+                          "FAIL .github/workflows/review-gate-refresh.yml is missing")
+
 class MergeGuardVendored(GateMode):
     """3.3: merge-guard re-runs the check live before `gh pr merge`, so a release after the gate went green blocks
     the agent merge; a repo whose default branch has no check-vendored-skill.py yet is left to its own gate."""
@@ -341,31 +353,59 @@ class GateRefresh(unittest.TestCase):
         spec.loader.exec_module(self.mod)
         self.calls = []
 
-    def run_refresh(self, pulls, runs, results, rerun=None, token=""):
-        """pulls: [(number, draft)]; runs: {pr: (status, conclusion) or None}; results: {pr: check_head lines}."""
+    GATE_CHANGED = "2026-12-01T00:00:00Z"
+    NEW, OLD = "2026-12-02T00:00:00Z", "2026-11-30T00:00:00Z"  # runs after / before that review-gate.yml commit
+
+    def run_refresh(self, pulls, runs, results, rerun=None, token="", created=None, nudge=None):
+        """pulls: [(number, draft)]; runs: {pr: (status, conclusion) or None}; results: {pr: check_head lines};
+        created: {pr: the run's created_at} (default NEW)."""
         calls = self.calls
 
         class Ambiguous(Exception):
             pass
 
-        w = mock.Mock(Ambiguous=Ambiguous, _text=lambda pull, *keys: pull["head"]["sha"])
+        def api_json(path):
+            calls.append(("commits", path))
+            return [{"commit": {"committer": {"date": self.GATE_CHANGED}}}]
+
+        w = mock.Mock(Ambiguous=Ambiguous, _text=lambda pull, *keys: pull["head"]["sha"], _api_json=api_json)
         scan = mock.Mock()
         scan._pages.return_value = [{"number": n, "draft": d, "head": {"sha": f"{n:040d}"}} for n, d in pulls]
         scan._gate_run.side_effect = lambda w_, repo, pr, head: (
-            None if runs.get(pr) is None else {"id": 1, "status": runs[pr][0], "conclusion": runs[pr][1]})
+            None if runs.get(pr) is None else {"id": 1, "status": runs[pr][0], "conclusion": runs[pr][1],
+                                               "created_at": (created or {}).get(pr, self.NEW)})
         scan._rerun.side_effect = lambda w_, repo, pr, head, wait: calls.append(("rerun", pr)) or (rerun or {}).get(pr)
-        scan._nudge.side_effect = lambda repo, pr, tok: calls.append(("nudge", pr, tok)) or None
+        scan._nudge.side_effect = lambda repo, pr, tok: calls.append(("nudge", pr, tok)) or (nudge or {}).get(pr)
         vendored = mock.Mock(Unverified=type("Unverified", (Exception,), {}))
         vendored.check_head.side_effect = lambda repo, head: results.get(str(int(head)), [])
         with mock.patch("sys.stdout"), mock.patch("sys.stderr") as err:
-            rc = self.mod.refresh(w, scan, vendored, "o/r", token)
+            rc = self.mod.refresh(w, scan, vendored, "o/r", token, "main")
         return rc, "".join(c.args[0] for c in err.write.call_args_list)
 
     BEHIND = ["FAIL .claude/skills/review-gate does not match upstream review-gate 5.1.0. Fix: aec update"]
+    COMMITS = ("commits", "repos/o/r/commits?path=.github/workflows/review-gate.yml&sha=main&per_page=1")
 
-    def test_a_green_gate_now_behind_is_rerun(self):
+    def test_with_the_app_token_a_green_gate_now_behind_is_nudged_never_rerun(self):
+        # a re-run replays the run's own (possibly pre-check) workflow; the label event runs the current one
+        rc, _ = self.run_refresh([(7, False), (8, False)], {"7": ("completed", "success"), "8": ("completed", "success")},
+                                 {"7": self.BEHIND, "8": self.BEHIND}, token="tok", created={"8": self.OLD})
+        self.assertEqual((rc, self.calls), (0, [("nudge", "7", "tok"), ("nudge", "8", "tok")]))
+
+    def test_without_a_token_a_run_on_the_current_gate_workflow_is_rerun(self):
         rc, _ = self.run_refresh([(7, False)], {"7": ("completed", "success")}, {"7": self.BEHIND})
-        self.assertEqual((rc, self.calls), (0, [("rerun", "7")]))
+        self.assertEqual((rc, self.calls), (0, [self.COMMITS, ("rerun", "7")]))
+
+    def test_without_a_token_a_run_older_than_the_gate_workflow_is_not_rerun_and_fails(self):
+        rc, err = self.run_refresh([(7, False)], {"7": ("completed", "success")}, {"7": self.BEHIND},
+                                   created={"7": self.OLD})
+        self.assertEqual((rc, self.calls), (1, [self.COMMITS]))
+        self.assertIn("PR #7: its Review Gate run predates the default branch's .github/workflows/review-gate.yml", err)
+        self.assertIn("GATE_REFRESH_APP_ID", err)
+
+    def test_the_gate_workflow_commit_is_read_once_per_refresh(self):
+        rc, _ = self.run_refresh([(7, False), (8, False)], {"7": ("completed", "success"), "8": ("completed", "success")},
+                                 {"7": self.BEHIND, "8": self.BEHIND})
+        self.assertEqual((rc, self.calls), (0, [self.COMMITS, ("rerun", "7"), ("rerun", "8")]))
 
     def test_current_red_running_draft_and_runless_prs_are_left_alone(self):
         pulls = [(1, False), (2, False), (3, False), (4, True), (5, False)]
@@ -374,17 +414,18 @@ class GateRefresh(unittest.TestCase):
         rc, _ = self.run_refresh(pulls, runs, {"2": self.BEHIND, "3": self.BEHIND, "4": self.BEHIND})
         self.assertEqual((rc, self.calls), (0, []))
 
-    def test_a_refused_rerun_is_nudged_with_the_app_token(self):
-        rc, _ = self.run_refresh([(7, False)], {"7": ("completed", "success")}, {"7": self.BEHIND},
-                                 rerun={"7": "its Review Gate run 1 could not be re-run (HTTP 403)"}, token="tok")
-        self.assertEqual((rc, self.calls), (0, [("rerun", "7"), ("nudge", "7", "tok")]))
-
     def test_a_refused_rerun_without_a_token_fails_and_names_the_pr_and_the_secrets(self):
         rc, err = self.run_refresh([(7, False)], {"7": ("completed", "success")}, {"7": self.BEHIND},
                                    rerun={"7": "its Review Gate run 1 could not be re-run (HTTP 403)"})
         self.assertEqual(rc, 1)
         self.assertIn("PR #7: its Review Gate run 1 could not be re-run", err)
         self.assertIn("GATE_REFRESH_APP_ID", err)
+
+    def test_a_failed_nudge_fails_and_names_the_pr(self):
+        rc, err = self.run_refresh([(7, False)], {"7": ("completed", "success")}, {"7": self.BEHIND}, token="tok",
+                                   nudge={"7": "could not toggle review:refresh (HTTP 403)"})
+        self.assertEqual((rc, self.calls), (1, [("nudge", "7", "tok")]))
+        self.assertIn("PR #7: could not toggle review:refresh (HTTP 403)", err)
 
     def test_an_unverified_result_reruns_nothing_and_fails(self):
         rc, err = self.run_refresh([(7, False)], {"7": ("completed", "success")},
@@ -419,7 +460,7 @@ class GateRefreshWorkflow(unittest.TestCase):
         script = (SKILL / "scripts" / "refresh-review-gate.py").read_text()
         needed = {"refresh-review-gate.py", *re.findall(r'_load\("\w+", "([\w.-]+)"\)', script)}
         self.assertEqual(loaded, needed)
-        self.assertIn("python3 -I /tmp/refresh-review-gate.py", run)
+        self.assertIn('DEFAULT_BRANCH="$DEFAULT_BRANCH" python3 -I /tmp/refresh-review-gate.py', run)
 
 
 if __name__ == "__main__":

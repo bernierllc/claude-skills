@@ -48,6 +48,8 @@ VENDORED_SCRIPTS = ("check-review-gate.py", "check-forged-gate-names.py", "check
                     "refresh-review-gate.py")
 # Installed copies the required gate executes or relies on -> the file in the vendored skill they must equal.
 INSTALLED = {".github/workflows/review-gate.yml": "templates/review-gate.yml",
+             # deleting or editing it would leave a green gate outliving a release unnoticed
+             ".github/workflows/review-gate-refresh.yml": "templates/review-gate-refresh.yml",
              **{f"scripts/{n}": f"scripts/{n}" for n in VENDORED_SCRIPTS}}
 
 # Vendored byte-identical from agents-environment-config. A differing repo copy is replaced (with --force) only

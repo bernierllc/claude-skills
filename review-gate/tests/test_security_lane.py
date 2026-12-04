@@ -493,8 +493,9 @@ class GateWiring(unittest.TestCase):
         self.assertTrue(any("contents/scripts/check-security-scan.py?ref=main" in c for c in self.calls), self.calls)
 
     def test_lane_pass_keeps_the_gate_green(self):
-        # the gate lists its four trusted scripts (sha 5...), so main's policy revision includes them
-        scripts = ("check-review-gate.py", "check-forged-gate-names.py", "check-forged-review-gate.py", "check-security-scan.py")
+        # the gate lists its five trusted scripts (sha 5...), so main's policy revision includes them
+        scripts = ("check-review-gate.py", "check-forged-gate-names.py", "check-forged-review-gate.py",
+                   "check-vendored-skill.py", "check-security-scan.py")
         policy = lane_module._revision({".github/workflows/review-gate.yml": "0" * 40,
                                         **{f"scripts/{n}": "5" * 40 for n in scripts}})
         fix = fixture(notes={8700: [note(policy=policy)]})

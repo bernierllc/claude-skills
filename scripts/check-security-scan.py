@@ -94,10 +94,10 @@ RUN_TITLE = "Security Scan - PR #{pr} @ {head}"  # = run-name in the scan templa
 DISPATCH = "workflow_dispatch"
 MAX_AGE = timedelta(hours=36)  # the refresh is daily; GitHub may delay a scheduled run, hence 12 h of margin
 # The default-branch files whose change makes every earlier scan stale (check g): the gate, this lane, the
-# helpers it loads, and the local merge guard. The refresh workflow's push paths list these too (a test pins it).
+# helpers it and the gate load, and the local merge guard. The refresh workflow's push paths list these too (a test pins it).
 POLICY_FILES = (".github/workflows/review-gate.yml", "scripts/check-security-scan.py", "scripts/check-review-gate.py",
                 "scripts/check-forged-review-gate.py", "scripts/check-forged-gate-names.py",
-                ".claude/skills/review-gate/scripts/merge-guard.py")
+                "scripts/check-vendored-skill.py", ".claude/skills/review-gate/scripts/merge-guard.py")
 GATE_FILE = "review-gate.yml"
 NUDGE_LABEL = "review:refresh"  # the documented toggle: its labeled + unlabeled pair starts a fresh Review Gate run
 POLL_S, POLL_TRIES = 10, 12  # --refresh waits up to 2 min for a running gate run before re-running it
