@@ -155,14 +155,15 @@ def _entries(w, repo, path, ref):
     return {e["name"]: e for e in listing}
 
 
-def _workflows(w, repo, ref):
-    """The default branch's .github/workflows listing; {} only when its absence is positively established.
+def _directory(w, repo, path, ref):
+    """A directory's entries at `ref`; {} only when its absence is positively established.
 
     A bare "HTTP 404" is not enough: GitHub also answers 404 for an unknown ref and for a token without access, and
-    reading those as "no workflows" would turn the lane off. So a 404 counts as an absent directory only when the
-    repository root is readable at the same ref (the repo, the ref and the token are then all fine)."""
+    reading those as "absent" would turn the workflows lane off or blank a policy file. So a 404 counts as a missing
+    directory only when the repository root is readable at the same ref (the repo, the ref and the token are then all
+    fine). Every other error, a malformed entry and the 1,000-entry cap still raise w.Ambiguous."""
     try:
-        return _entries(w, repo, ".github/workflows", ref)
+        return _entries(w, repo, path, ref)
     except w.Ambiguous as exc:
         if "HTTP 404" not in str(exc):
             raise
@@ -207,12 +208,7 @@ def remote_policy(w, repo, ref):
     """The policy revision of `ref` through the Contents API; a missing directory leaves its files "-"."""
     blobs = {}
     for parent in sorted({p.rsplit("/", 1)[0] for p in POLICY_FILES}):
-        try:
-            entries = _entries(w, repo, parent, ref)
-        except w.Ambiguous as exc:
-            if "HTTP 404" in str(exc):
-                continue  # no such directory: its files are absent, exactly as `git ls-tree` reports them
-            raise
+        entries = _directory(w, repo, parent, ref)  # a missing directory leaves its files absent, as `git ls-tree` reports
         for path in POLICY_FILES:
             entry = entries.get(path.rsplit("/", 1)[1]) if path.rsplit("/", 1)[0] == parent else None
             if entry and entry.get("type") == "file":
@@ -550,7 +546,7 @@ def main():
                 print(f"ADVISORY/UNVERIFIED (model review, not evidence): {line.strip()}")
         claimed = claims(body)
         now = now_utc()
-        workflows = _workflows(w, repo, ref)
+        workflows = _directory(w, repo, ".github/workflows", ref)
         active = "review-gate-security-scan.yml" in workflows  # (f) default branch only
         why = (_gate_file(w, repo, ref, workflows) or verdict(w, detector, repo, pr, pull, head, ref, workflows, now)
                if active else None)
