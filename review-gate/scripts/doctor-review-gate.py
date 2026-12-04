@@ -200,7 +200,7 @@ def _secret_names(full: str | None, path: str) -> tuple[set[str] | None, str]:
     total = body.get("total_count") if isinstance(body, dict) else None
     names = ({i["name"] for i in listed} if all(isinstance(i, dict) and isinstance(i.get("name"), str) for i in listed)
              else None) if isinstance(listed, list) else None
-    if status == 200 and names is not None and isinstance(total, int) and total == len(listed):
+    if status == 200 and names is not None and type(total) is int and total == len(listed):  # JSON true/false is not a count
         return names, ""
     return None, reason if status != 200 else "the listing is unreadable or incomplete"
 

@@ -239,6 +239,17 @@ class SecurityLaneState(unittest.TestCase):
                 self.assertEqual(self.secret_lines(proc), dict.fromkeys(self.BOTH, "unverified"), proc.stdout)
                 self.assertEqual(proc.returncode, 0, proc.stdout)
 
+    def test_a_boolean_total_count_is_unverified_not_a_count(self):
+        # Python's bool is an int, so false == len([]) would otherwise read as a complete, empty listing
+        for total in (False, True):
+            bad = {"status": 200, "body": {"total_count": total, "secrets": [{"name": "X"}] if total else []}}
+            for where, extra in (("repo", {SECRETS: bad, ORG_SECRETS: self.listing()}),
+                                 ("organization", {SECRETS: self.listing(), ORG_SECRETS: bad})):
+                with self.subTest(total=total, where=where):
+                    proc = self.doctor(self.ON, extra)
+                    self.assertEqual(self.secret_lines(proc), dict.fromkeys(self.BOTH, "unverified"), proc.stdout)
+                    self.assertEqual(proc.returncode, 0, proc.stdout)
+
     def test_an_unresolvable_repository_still_reports_both_secrets_as_unverified(self):
         fx = {**fixture([ruleset(1)], workflows=GATE), "repo": None}
         proc, calls = run_doctor(fx, files=self.ON)
