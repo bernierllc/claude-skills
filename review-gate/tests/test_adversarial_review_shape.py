@@ -67,6 +67,7 @@ CLAUSES = [
     ("DESIGN RESET", r"option \(c\) needs the written approval of the owner of the requirement being changed, recorded in the pr, and may never remove or weaken a security, merge-gate or contract requirement\."),
     ("DESIGN RESET", r"is changed by that owner, not by the author of the pr that failed it\."),
     # (e) security pass: trigger, concurrency, stable ids, advisory, enforced half, activation, unavailable
+    ("Interim builds", r"an interim pr [^.]* with no handover file, no `interim\(hov:<service>-<slug>\)` marker in its seam, or no seam contract test is blocked: raise it as a p1"),
     ("Required specialists", r"it runs in the same round as the primary, not on a later head\."),
     ("Security pass", r"when the diff touches a trust-sensitive surface \([^)]*\), the required concurrent specialist is `nevar-security-review`, if installed\. its findings join the batch with their stable ids and use the severity rule below\."),
     ("Security pass", r"this pass is advisory evidence for the author and the cop\. the enforced half is the security scan lane "),
@@ -123,6 +124,8 @@ MUTATIONS = {
     "option (c) approval no longer recorded": ("being changed, recorded in the PR, and may never", "being changed, and may never"),
     "option (c) may weaken security": ("and may never remove or weaken a security, merge-gate or contract requirement", "and may weaken a security requirement"),
     "option (c) owner binding dropped": ("is changed by that owner, not by the author of the PR that failed it", "is changed by the author"),
+    "interim PR without a handover no longer blocked": ("or no seam contract test is blocked", "or no seam contract test is fine"),
+    "interim seam contract test dropped": (", or no seam contract test is blocked", " is blocked"),
     "security trigger dropped": ("When the diff touches a trust-sensitive surface", "When convenient"),
     "security specialist no longer concurrent": ("the required concurrent specialist is", "the optional specialist is"),
     "specialist moved to a later head": ("it runs in the same round as the primary, not on a later head", "it runs on a later head"),
