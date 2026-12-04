@@ -1064,6 +1064,23 @@ class MergeGuardSecurityLane(unittest.TestCase):
     def test_a_repo_without_the_lane_allows(self):
         self.assertIsNone(self.guard(fixture(contents={".github/workflows?ref=main": ENABLED[:1]})))
 
+    def test_a_repo_with_no_workflows_directory_allows(self):
+        # a 404 on .github/workflows means the lane is not enabled, not that it could not be evaluated
+        self.assertIsNone(self.guard(fixture(contents={".github/workflows?ref=main": {"http": 404}})))
+
+    def test_a_404_with_an_unreadable_root_still_blocks(self):
+        # an unknown ref or a token without access also 404s the workflows listing; that is not "no workflows"
+        msg = self.guard(fixture(contents={".github/workflows?ref=main": {"http": 404}, "?ref=main": {"http": 404}}))
+        self.assertIn("security lane exited 2", msg)
+
+    def test_a_repo_with_a_full_size_root_and_no_workflows_directory_allows(self):
+        # the root probe only proves readability; the 1000-entry Contents cap must not turn it into a block
+        big = [{"name": f"f{i}", "type": "file", "sha": "0" * 40} for i in range(1000)]
+        self.assertIsNone(self.guard(fixture(contents={".github/workflows?ref=main": {"http": 404}, "?ref=main": big})))
+
+    def test_other_errors_listing_workflows_still_block(self):
+        self.assertIn("security lane exited 2", self.guard(fixture(contents={".github/workflows?ref=main": {"http": 502}})))
+
     def test_a_scan_gone_stale_since_ci_blocks(self):
         msg = self.guard(fixture(notes={8700: [note(policy="0" * 64)]}))
         self.assertIn("security lane exited 1", msg)
