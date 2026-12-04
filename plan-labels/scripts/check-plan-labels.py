@@ -108,16 +108,21 @@ class IndexTree:
         return self._cache[path]
 
 
+def universal_newlines(text: str) -> str:
+    """CRLF and lone CR as LF: what open() already does for working-tree reads, so --staged parses the same."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def blob(spec: str) -> str:
     try:
-        return git("show", spec).decode("utf-8")
+        return universal_newlines(git("show", spec).decode("utf-8"))
     except UnicodeDecodeError as e:
         raise CheckError(f"cannot read {spec}: {e}") from e
 
 
 def head_version(path: str) -> str | None:
     p = subprocess.run(["git", "show", f"HEAD:{path}"], capture_output=True)
-    return p.stdout.decode("utf-8", errors="replace") if p.returncode == 0 else None
+    return universal_newlines(p.stdout.decode("utf-8", errors="replace")) if p.returncode == 0 else None
 
 
 # ---------- classification ----------

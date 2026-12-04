@@ -318,6 +318,21 @@ class Staged(Base):
         r2.write({"plans/a.md": "# broken, unstaged\n"})
         self.assertClean(r2.check("--staged"))
 
+    def test_crlf_file_parses_like_lf_in_both_modes(self):
+        # a CRLF file in the index: 1.1.0 never matched the closing fence, so the fence swallowed the rest
+        crlf = plan(status="done", body="# p\n\n```\n- [ ] inside\n```\n- [ ] after\n").replace("\n", "\r\n")
+        r = self.clean_repo()
+        r.write({"plans/a.md": crlf})
+        r.git("add", "plans/a.md")
+        self.assertIn("i/crlf", r.git("ls-files", "--eol", "plans/a.md").stdout)  # the index holds CRLF
+        for mode in (("--staged",), ()):
+            p = r.check(*mode)
+            self.assertRule(p, "done", "plans/a.md:")
+            self.assertEqual(sum("[done]" in ln for ln in p.stdout.splitlines()), 1, p.stdout)  # only "after"
+        r.write({"plans/a.md": crlf.replace("- [ ] after\r\n", "")})
+        r.git("add", "plans/a.md")
+        self.assertClean(r.check("--staged"))
+
     def test_partial_stage_reports_only_touched(self):
         r = self.repo({"plans/a.md": plan(), "plans/old.md": "# legacy, no frontmatter\n",
                        ROADMAP: listed("a.md", "old.md")})
