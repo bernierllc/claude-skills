@@ -9,10 +9,13 @@ flipped or deleted), and asserts the checks FAIL for each; a rule whose removal 
 the clauses, and this file fails.
 """
 import re
+import unittest
 from pathlib import Path
 
 _repo_root = Path(__file__).resolve().parents[2]
 if not (_repo_root / "skills-manifest.json").is_file():  # an installed skill has no adversarial-review beside it
+    if __name__ != "__main__":  # unittest discovery: a skipped module, not an import error
+        raise unittest.SkipTest("adversarial-review not beside this skill")
     print("skip: adversarial-review not beside this skill")
     raise SystemExit(0)
 

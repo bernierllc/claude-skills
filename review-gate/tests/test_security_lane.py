@@ -374,8 +374,12 @@ class BodyClaims(unittest.TestCase):
 
 
 SCAN_PY = Path(__file__).resolve().parents[2] / "nevar-security-review" / "templates" / "security-scan" / "scan.py"
-_scan_spec = importlib.util.spec_from_file_location("producer_scan", SCAN_PY)
-producer = importlib.util.module_from_spec(_scan_spec); _scan_spec.loader.exec_module(producer)
+# A consuming repo vendors review-gate without nevar-security-review beside it: skip what needs the producer there.
+NO_PRODUCER = "nevar-security-review not beside this skill"
+producer = None
+if SCAN_PY.is_file():
+    _scan_spec = importlib.util.spec_from_file_location("producer_scan", SCAN_PY)
+    producer = importlib.util.module_from_spec(_scan_spec); _scan_spec.loader.exec_module(producer)
 
 
 class ScannerStates(unittest.TestCase):
@@ -436,6 +440,7 @@ class ScannerStates(unittest.TestCase):
                 self.assertNotEqual(rc, 0, out)
                 self.assertNotIn("security lane ok", out)
 
+    @unittest.skipIf(producer is None, NO_PRODUCER)
     def test_the_lane_and_the_producer_agree_on_the_failing_states(self):
         self.assertEqual(tuple(name for name, _ in lane_module.FAILING), producer.FAILING_PRECEDENCE)
         self.assertEqual(set(producer.OUTCOMES), lane_module.PASSING | set(producer.FAILING_PRECEDENCE))

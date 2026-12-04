@@ -118,9 +118,12 @@ NO_GATE = {".github/workflows/ci.yml": "name: CI\non: pull_request\n"}
 YML = ".github/workflows/review-gate.yml"
 PROBE = f"repos/{REPO}/contents/{YML}?ref=main"
 
+@unittest.skipUnless(SCAN_TEMPLATE.is_file(), "nevar-security-review not beside this skill (a consuming repo)")
 class SecurityLaneState(unittest.TestCase):
     """P13-3: what the doctor says about the security lane. Never a new failure; activation is enforcement."""
-    ON = {YML: GATE_YML, SCAN_WF_REL: SCAN_TEMPLATE.read_text(), REFRESH_WF_REL: REFRESH_YML}
+
+    def setUp(self):
+        self.ON = {YML: GATE_YML, SCAN_WF_REL: SCAN_TEMPLATE.read_text(), REFRESH_WF_REL: REFRESH_YML}
 
     def doctor(self, files, extra=None):
         return run_doctor(fixture([ruleset(1)], workflows=GATE, extra=extra), files=files)[0]
