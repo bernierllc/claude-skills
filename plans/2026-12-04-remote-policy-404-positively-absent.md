@@ -12,18 +12,18 @@ Two call sites decide "a 404 means absent" with two different rules. The 404 tex
 
 ## Failure to prove or disprove first
 
-For a `ref` that 404s on a policy directory for a reason other than "no such directory", `remote_policy()` returns a revision computed from "-" entries. The reviewer found no concrete bypass in the #195 delta, and the direction of the failure (a false match against a local checkout that also lacks the files, or a false mismatch) is not established. Step 1 settles that with a test before any change.
+For a `ref` that 404s on a policy directory for a reason other than "no such directory", a direct `remote_policy()` call returns a revision computed from "-" entries. The plan review traced the callers: normal execution fails closed earlier in `_workflows()`, and if the ref becomes unreadable after earlier reads succeeded, `_stale()` compares the all-absent revision with the scanner's local one and rejects it as stale. A valid checkout carries the policy files, so no bypass is established; this is hardening, which is why the priority is P2. Step 1 pins today's behavior before the change so the change is visible.
 
 ## Steps
 
-1. Test first. In `review-gate/tests/test_security_lane.py`, add a case where a policy directory and the repository root both 404 at the ref, and assert what `remote_policy()` does today. If it returns a revision, that is the defect to fix; if the callers already fail closed, record that and downgrade the priority.
+1. Characterize first, as a throwaway check that is not committed: with a policy directory and the repository root both 404 at the ref, record that `remote_policy()` returns the all-absent revision today.
 2. Extract one helper, used by both `_workflows()` and `remote_policy()`: it returns the entries of a directory, an empty mapping only when the 404 is positively a missing directory (the root lists at the same ref), and raises `w.Ambiguous` otherwise. The root probe stays a readability check with no 1,000-entry cap, as in 5.1.1.
 3. Keep `scripts/check-security-scan.py` identical to the skill's copy, bump `SKILL.md` and `hooks.json` to 5.1.2, regenerate `skills-manifest.json`.
 4. Review: adversarial-review on the PR, then the claude-skills cop merges. Consumers pick it up on their next re-vendor; no fleet PRs.
 
 ## Done when
 
-`remote_policy()` and `_workflows()` share one absence rule, the step 1 test exists and passes, 5.1.2 is merged and the manifest check is green.
+`remote_policy()` and `_workflows()` share one absence rule, and the committed tests in `test_security_lane.py` assert: a directory 404 with an unreadable root raises `w.Ambiguous` from `remote_policy()`; the security lane rejects (exits 2) on it through its callers; a genuine missing directory with a readable root, including a 1,000-entry root, still reads as absent; directory listings keep `_entries()`'s validation and cap. 5.1.2 is merged and the manifest check is green.
 
 ## Out of scope
 
