@@ -435,6 +435,9 @@ def main(argv: list[str]) -> int:
         return 2
     staged = "--staged" in flags
     try:
+        if "--enable" in flags and git("rev-parse", "--show-prefix").strip():
+            raise CheckError("run --enable from the repository root: from a subdirectory it would check only that "
+                             "directory and write the marker in the wrong place")
         if staged:
             if not touches_scan_root():
                 return 0

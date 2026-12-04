@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(__file__))
-from helpers import GIT_ENV, SKILL, Repo, plan  # noqa: E402
+from helpers import CHECK, GIT_ENV, SKILL, Repo, plan  # noqa: E402
 
 GOOD = {"plans/a.md": plan(), "plans/ROADMAP.md": "- [a](a.md)\n"}
 MARKER = ".claude/skills/plan-labels/enforce"
@@ -165,6 +165,17 @@ class Hook(Base):
         self.assertIn("report only", p.stderr)
         self.assertIn("--enable", p.stderr)
 
+    def test_unstaged_marker_deletion_still_enforces(self):
+        r = self.vendored_repo()
+        self.install_hook(r)
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        (r.dir / MARKER).unlink()  # deleted in the working tree only: HEAD and the index still hold it
+        p = self.commit(r)
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("[status]", p.stderr)
+        self.assertNotIn("report only", p.stderr)
+
     def test_with_marker_clean_commit_says_nothing_about_report_mode(self):
         r = self.vendored_repo()
         self.install_hook(r)
@@ -272,6 +283,16 @@ class Enable(Base):
         p = r.check("--enable")
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
         self.assertIn("ignored by git", p.stderr)
+        self.assertFalse((r.dir / MARKER).exists())
+
+    def test_refuses_outside_the_repo_root(self):
+        r = self.repo({**GOOD, "plans/b.md": "# no frontmatter\n", "sub/x.txt": "x\n"})
+        import subprocess
+        p = subprocess.run([sys.executable, "-B", str(CHECK), "--enable"], cwd=r.dir / "sub", capture_output=True,
+                           text=True, env=GIT_ENV)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("repository root", p.stderr)
+        self.assertFalse((r.dir / "sub" / MARKER).exists())
         self.assertFalse((r.dir / MARKER).exists())
 
     def test_enable_takes_no_other_flag(self):

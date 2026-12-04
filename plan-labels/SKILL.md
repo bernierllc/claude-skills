@@ -97,11 +97,11 @@ Each violation prints as `path:line: [rule] message. Fix: ...`.
 
 The pre-commit hook blocks only in a repo that has opted in by committing `.claude/skills/plan-labels/enforce`. Without that file the hook runs `--report`, prints the counts and a one-line note to stderr, and lets the commit through. A fresh install on a repo whose plans are not yet clean therefore cannot block anyone.
 
-`check-plan-labels.py --enable` is the only supported way to create the marker. It checks the whole working tree first and refuses (exit 1, listing every violation) while any remain. It also refuses (exit 2) when git ignores the marker path, since an ignored marker would never be committed. On a clean tree it writes the file and names it; commit it. `install-workflow.py --force` keeps an existing marker when it refreshes the vendored copy. To stop enforcing, delete the marker and commit that.
+`check-plan-labels.py --enable` is the only supported way to create the marker. Run it from the repository root (elsewhere it exits 2 and writes nothing). It checks the whole working tree first and refuses (exit 1, listing every violation) while any remain. It also refuses (exit 2) when git ignores the marker path, since an ignored marker would never be committed. On a clean tree it writes the file and names it; commit it. `install-workflow.py --force` keeps an existing marker when it refreshes the vendored copy. To stop enforcing, delete the marker and commit that.
 
 ### The pre-commit hook
 
-The hook picks its mode from the enforce marker: `--staged` (blocking) when `.claude/skills/plan-labels/enforce` exists, else `--report`. It then runs, in order:
+The hook picks its mode from the enforce marker: `--staged` (blocking) when `.claude/skills/plan-labels/enforce` is in the git index (committed, or staged in this commit), else `--report`. It reads the index, not the working tree, so deleting the file without committing that deletion does not turn enforcement off. It then runs, in order:
 
 1. the committed copy at `.claude/skills/plan-labels/scripts/check-plan-labels.py`;
 2. else `aec run-script skill:plan-labels check-plan-labels.py -- <mode>`;
