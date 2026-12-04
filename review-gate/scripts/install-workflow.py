@@ -394,9 +394,10 @@ def install(written: list[str] | None = None) -> int:
     if not has_scan:
         print("No .github/workflows/review-gate-security-scan.yml: the security lane stays off. After installing "
               "nevar-security-review's scan, rerun this installer to add Security Refresh.")
-    print("Review Gate Refresh restarts a gate GitHub will not re-run (over 30 days old) only with a GitHub App: set "
-          "GATE_REFRESH_APP_ID and GATE_REFRESH_APP_PRIVATE_KEY as Actions secrets (see the workflow header); "
-          "the doctor reports whether they are set.")
+    print("Review Gate Refresh restarts a gate only with a GitHub App (it never re-runs an old run); without it, the "
+          "daily refresh fails listing each PR whose vendored skill fell behind. Set GATE_REFRESH_APP_ID and "
+          "GATE_REFRESH_APP_PRIVATE_KEY as Actions secrets (see the workflow header); the doctor reports whether "
+          "they are set.")
     # order matters: Review Gate runs on pull_request_target, read from the default branch only
     print("Next: 1. merge these files to the default branch. 2. Only then add 'Review Gate' as a required status "
           "check on staging/main rulesets; required earlier, the check cannot report and every PR stays blocked.")

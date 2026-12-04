@@ -420,7 +420,8 @@ class GateRefreshWorkflow(unittest.TestCase):
     def test_schedule_only_and_least_privilege(self):
         self.assertEqual(list(self.doc[True]), ["schedule"])  # YAML 1.1 reads `on` as True; no PR-controlled trigger
         self.assertEqual(self.doc["permissions"], {})
-        self.assertEqual(self.job["permissions"], {"contents": "read", "pull-requests": "read"})  # never re-runs
+        # never re-runs (no actions: write); actions: read lists the gate runs, which a private repo refuses without it
+        self.assertEqual(self.job["permissions"], {"actions": "read", "contents": "read", "pull-requests": "read"})
         mint = next(st for st in self.job["steps"] if st.get("id") == "app")
         self.assertRegex(mint["uses"], r"^actions/create-github-app-token@[0-9a-f]{40}$")
         self.assertEqual(mint["with"]["permission-pull-requests"], "write")
