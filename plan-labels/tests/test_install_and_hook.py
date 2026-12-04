@@ -10,9 +10,10 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(__file__))
-from helpers import GIT_ENV, SKILL, Repo, plan  # noqa: E402
+from helpers import CHECK, GIT_ENV, SKILL, Repo, plan  # noqa: E402
 
 GOOD = {"plans/a.md": plan(), "plans/ROADMAP.md": "- [a](a.md)\n"}
+MARKER = ".claude/skills/plan-labels/enforce"
 HOOK = next(h for h in json.loads((SKILL / "hooks.json").read_text())["git"] if h["hook_name"] == "pre-commit")
 
 
@@ -137,12 +138,52 @@ class Hook(Base):
         import subprocess
         return subprocess.run(["git", "commit", "-qm", "x"], cwd=r.dir, env=env, capture_output=True, text=True)
 
-    def vendored_repo(self) -> Repo:
+    def vendored_repo(self, enforce: bool = True) -> Repo:
         r = self.repo(GOOD)
         self.assertEqual(r.install().returncode, 0)
+        if enforce:
+            p = r.check("--enable")
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         r.git("add", "-A")
         r.git("commit", "-qm", "vendor")
         return r
+
+    def marker_only_repo(self) -> Repo:
+        """Enforcement opted in, but no vendored checker: the hook must fall through to aec or fail."""
+        r = self.repo({**GOOD, MARKER: "on\n"})
+        return r
+
+    def test_without_marker_reports_counts_and_commits(self):
+        r = self.vendored_repo(enforce=False)
+        self.install_hook(r)
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        p = self.commit(r)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("plan-labels report:", p.stderr)
+        self.assertIn("status: 1", p.stderr)
+        self.assertIn("report only", p.stderr)
+        self.assertIn("--enable", p.stderr)
+
+    def test_unstaged_marker_deletion_still_enforces(self):
+        r = self.vendored_repo()
+        self.install_hook(r)
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        (r.dir / MARKER).unlink()  # deleted in the working tree only: HEAD and the index still hold it
+        p = self.commit(r)
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("[status]", p.stderr)
+        self.assertNotIn("report only", p.stderr)
+
+    def test_with_marker_clean_commit_says_nothing_about_report_mode(self):
+        r = self.vendored_repo()
+        self.install_hook(r)
+        r.write({"plans/b.md": plan(), "plans/ROADMAP.md": "- [a](a.md)\n- [b](b.md)\n"})
+        r.git("add", "-A")
+        p = self.commit(r)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn("report only", p.stderr)
 
     def test_bad_plan_blocks_commit_even_with_a_later_true(self):
         r = self.vendored_repo()
@@ -162,7 +203,7 @@ class Hook(Base):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
     def test_no_copy_and_no_aec_fails_with_install_hint(self):
-        r = self.repo(GOOD)  # nothing vendored
+        r = self.marker_only_repo()
         self.install_hook(r)
         r.write({"plans/b.md": plan()})
         r.git("add", "-A")
@@ -171,8 +212,19 @@ class Hook(Base):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("aec install skill plan-labels", p.stderr)
 
+    def test_no_copy_and_no_aec_without_marker_warns_but_commits(self):
+        r = self.repo(GOOD)  # nothing vendored, so nothing opted in
+        self.install_hook(r)
+        r.write({"plans/b.md": plan()})
+        r.git("add", "-A")
+        git_dir = os.path.dirname(os.popen("command -v git").read().strip())
+        p = self.commit(r, path_env=f"{git_dir}:/usr/bin:/bin")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("aec install skill plan-labels", p.stderr)
+        self.assertIn("report only", p.stderr)
+
     def test_linked_worktree_without_copy_fails(self):
-        r = self.repo(GOOD)
+        r = self.marker_only_repo()
         self.install_hook(r)  # hooks are shared with linked worktrees
         wt = Path(tempfile.mkdtemp()) / "wt"
         self.addCleanup(lambda: __import__("shutil").rmtree(wt.parent, ignore_errors=True))
@@ -187,7 +239,7 @@ class Hook(Base):
         self.assertIn("no checker found", p.stderr)
 
     def test_aec_fallback_passes_exit_codes_through(self):
-        r = self.repo(GOOD)
+        r = self.marker_only_repo()
         self.install_hook(r)
         bindir = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(bindir, ignore_errors=True))
@@ -205,6 +257,56 @@ class Hook(Base):
                 self.assertIn(msg, p.stderr)
                 if ok:
                     r.git("reset", "-q", "--soft", "HEAD~1")
+
+
+class Enable(Base):
+    """--enable writes the committed opt-in marker, and only over a clean whole tree."""
+
+    def test_refuses_while_violations_remain(self):
+        r = self.repo({**GOOD, "plans/b.md": "# no frontmatter\n"})
+        p = r.check("--enable")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("plan-labels: not enabled:", p.stderr)
+        self.assertIn("[status]", p.stdout)
+        self.assertFalse((r.dir / MARKER).exists())
+
+    def test_writes_marker_on_a_clean_tree_for_commit(self):
+        r = self.repo(GOOD)
+        p = r.check("--enable")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn(f"Commit {MARKER}", p.stdout)
+        self.assertTrue((r.dir / MARKER).is_file())
+        self.assertIn(MARKER, r.git("status", "--porcelain", "--untracked-files=all").stdout)
+
+    def test_refuses_when_git_ignores_the_marker(self):
+        r = self.repo({**GOOD, ".gitignore": ".claude/\n"})
+        p = r.check("--enable")
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("ignored by git", p.stderr)
+        self.assertFalse((r.dir / MARKER).exists())
+
+    def test_refuses_outside_the_repo_root(self):
+        r = self.repo({**GOOD, "plans/b.md": "# no frontmatter\n", "sub/x.txt": "x\n"})
+        import subprocess
+        p = subprocess.run([sys.executable, "-B", str(CHECK), "--enable"], cwd=r.dir / "sub", capture_output=True,
+                           text=True, env=GIT_ENV)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("repository root", p.stderr)
+        self.assertFalse((r.dir / "sub" / MARKER).exists())
+        self.assertFalse((r.dir / MARKER).exists())
+
+    def test_enable_takes_no_other_flag(self):
+        r = self.repo(GOOD)
+        self.assertEqual(r.check("--enable", "--staged").returncode, 2)
+        self.assertFalse((r.dir / MARKER).exists())
+
+    def test_force_reinstall_keeps_the_marker(self):
+        r = self.repo(GOOD)
+        self.assertEqual(r.install().returncode, 0)
+        self.assertEqual(r.check("--enable").returncode, 0)
+        p = r.install("--force")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue((r.dir / MARKER).is_file())
 
 
 if __name__ == "__main__":
