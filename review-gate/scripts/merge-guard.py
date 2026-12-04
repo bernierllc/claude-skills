@@ -3961,6 +3961,41 @@ def security_lane_check(
     return f"review-gate blocked merge: security lane exited {proc.returncode}:\n- {detail}"
 
 
+VENDORED_CHECK = FORGED_CHECK.with_name("check-vendored-skill.py")
+
+
+def vendored_skill_check(
+    owner: str, name: str, head: str, hostname: str | None, env: dict[str, str] | None
+) -> str | None:
+    """CS-VENDORED-BEHIND-BLOCKS 3.3: re-run the gate's vendored-skill check live; None when it passes.
+
+    The gate's green can predate an upstream release, so the agent merge re-reads upstream's digest now. Only a
+    repo whose default branch carries scripts/check-vendored-skill.py (its update to the enforcement release has
+    merged) is checked; elsewhere its own old gate decides (plan Step 4.2, bootstrap). Fails closed: an unreadable
+    default branch, a failed check (FAIL or UNVERIFIED), a missing script, or running out of the budget all block.
+    """
+    run = _budgeted_run()
+    base = dict(env if env is not None else os.environ)
+    host = ["--hostname", hostname] if hostname else []
+    try:
+        on = run(["gh", "api", *host, "--silent", f"repos/{owner}/{name}/contents/scripts/{VENDORED_CHECK.name}"],
+                 env=base)
+        if on.returncode != 0 and "HTTP 404" in on.stderr:
+            return None
+        if on.returncode != 0:
+            detail = on.stderr.strip() or "no output"
+            return f"review-gate: could not tell whether {owner}/{name} enforces the vendored-skill check: {detail}"
+        child = {**base, "GH_HOST": hostname} if hostname else base
+        proc = run([sys.executable, "-I", str(VENDORED_CHECK), "--repo", f"{owner}/{name}", "--sha", head], env=child)
+    except subprocess.TimeoutExpired:
+        return (f"review-gate blocked merge: the vendored-skill check did not finish within {HOOK_BUDGET_S:.0f} s "
+                "of the hook starting (GitHub slow or unreachable); retry the merge")
+    if proc.returncode == 0:
+        return None
+    detail = (proc.stdout.strip() + "\n" + proc.stderr.strip()).strip() or "no output"
+    return f"review-gate blocked merge: vendored-skill check exited {proc.returncode}:\n- " + detail.replace("\n", "\n- ")
+
+
 def check_one(segment: str, cwd: str | None) -> str | None:
     deadline = _deadline()  # one budget for every gh call below, PR resolution included
     number, repo, err, scrub_gh_repo = resolve_pr_number(segment, cwd=cwd, deadline=deadline)
@@ -3980,6 +4015,7 @@ def check_one(segment: str, cwd: str | None) -> str | None:
                 return "review-gate blocked merge:\n" + "\n".join(f"- {r}" for r in reasons)
             head = pr.get("headRefOid") or ""
             return (forged_gate_check(owner, name, number, head, hostname, child_env)
+                    or vendored_skill_check(owner, name, head, hostname, child_env)
                     or security_lane_check(owner, name, number, head, hostname, child_env))
     except Exception as e:  # noqa: BLE001
         # Fail closed: infra / GraphQL errors must not silently allow merges.

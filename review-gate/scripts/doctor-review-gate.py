@@ -22,6 +22,9 @@ from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import quote
 
+# the modules it loads live in a vendored, committed skill copy: no __pycache__ there for `git add` to pick up
+sys.dont_write_bytecode = True
+
 REVIEW_GATE_CONTEXT = "Review Gate"
 # Branches the install instructions say must carry Review Gate + conversation rules.
 MERGE_BRANCHES = ("main", "staging")
@@ -189,7 +192,7 @@ REFRESH_SECRETS = ("GATE_REFRESH_APP_ID", "GATE_REFRESH_APP_PRIVATE_KEY")
 
 
 def refresh_secret_states(full: str | None) -> None:
-    """NOTE lines naming each Security Refresh App secret as configured, absent or unverified. Names only, never a
+    """NOTE lines naming each refresh App secret (Review Gate Refresh and Security Refresh) as configured, absent or unverified. Names only, never a
     value, never a failure. Only a complete repo-level listing is believed; a 403, a 404 (an organization-level secret
     is not listed here either), an unreadable body, a malformed entry or a listing cut at one page is unverified. With
     no resolvable repository (full is None: gh missing, unauthenticated or no repo) both are unverified."""
@@ -205,32 +208,42 @@ def refresh_secret_states(full: str | None) -> None:
     for secret in REFRESH_SECRETS:
         state = ("configured" if secret in names else "absent") if complete else "unverified"
         why = "" if complete else f" ({reason if status != 200 else 'the listing is unreadable or incomplete'})"
-        print(f"NOTE security refresh secret {secret} {state}{why}"
+        print(f"NOTE gate refresh secret {secret} {state}{why}"
               + (" at repo level; an organization-level secret is not listed here" if state == "absent" else ""))
 
 
-def local_checks(root: Path) -> int:
-    """Workflow and vendored-script checks; returns how many WARNs they printed."""
-    problems = 0
+def local_checks(root: Path) -> tuple[int, int]:
+    """Workflow and vendored-script checks: (WARNs that fail only --strict, FAILs). A review-gate.yml or vendored
+    script that differs from the skill is a FAIL: the gate runs that copy. Exempt (WARN): a detector the
+    installer keeps (a newer or custom aec copy)."""
+    problems = failures = 0
     wf = root / ".github" / "workflows" / "review-gate.yml"
     template = Path(__file__).resolve().parents[1] / "templates" / "review-gate.yml"
     if wf.is_file() and template.is_file() and wf.read_bytes() != template.read_bytes():
         # 3.2.6: an older copy reuses one check run per head, so an edit-triggered suite can leave
         # the required check "expected" (BLOCKED with every check green).
-        problems += 1
+        failures += 1
         print(
-            f"WARN {wf.relative_to(root)} differs from this skill's template; re-run "
+            f"FAIL {wf.relative_to(root)} differs from this skill's template; re-run "
             "install-workflow.py --force and merge it to the default branch"
         )
     elif wf.is_file():
         print(f"OK workflow {wf.relative_to(root)}")
     else:
-        problems += 1
+        failures += 1
         print(
-            "WARN missing .github/workflows/review-gate.yml — copy from "
+            "FAIL missing .github/workflows/review-gate.yml — copy from "
             "skill review-gate/templates/review-gate.yml"
         )
     workflows = root / ".github" / "workflows"
+    # without it a green gate outlives an upstream release that puts the vendored skill behind (5.0.0)
+    gate_refresh = workflows / "review-gate-refresh.yml"
+    if not gate_refresh.is_file() or gate_refresh.read_bytes() != template.with_name(gate_refresh.name).read_bytes():
+        problems += 1
+        print(f"WARN {gate_refresh.relative_to(root)} is missing or differs from this skill's template; re-run "
+              "install-workflow.py --force and merge it to the default branch")
+    else:
+        print(f"OK workflow {gate_refresh.relative_to(root)}")
     refresh = workflows / "review-gate-security-refresh.yml"
     refresh_template = template.with_name(refresh.name)
     scan_wf = workflows / SCAN_MARKER
@@ -262,23 +275,26 @@ def local_checks(root: Path) -> int:
     for name in installer.VENDORED_SCRIPTS:
         script = root / "scripts" / name
         if not script.is_file():
-            problems += 1
-            print(f"WARN missing scripts/{name}; re-run install-workflow.py and merge it to the default branch")
+            failures += 1
+            print(f"FAIL missing scripts/{name}; re-run install-workflow.py and merge it to the default branch")
         elif script.read_bytes() != (SKILL_SCRIPTS / name).read_bytes():
-            # the installer keeps a newer or custom aec detector, so that WARN is expected and --strict passes it
-            problems += not (name == installer.VENDORED and installer.keeps_detector(script))
-            hint = (" (if yours is a newer agents-environment-config copy, the installer keeps it)"
-                    if name == installer.VENDORED else "")
-            print(f"WARN scripts/{name} differs from the skill; re-run install-workflow.py --force "
-                  f"and merge it to the default branch{hint}")
+            if name == installer.VENDORED and installer.keeps_detector(script):
+                # the documented exemption: the installer keeps a newer or custom aec detector, and so does the gate
+                print(f"WARN scripts/{name} differs from the skill; the installer keeps it as a newer or custom "
+                      "agents-environment-config copy")
+                continue
+            failures += 1
+            print(f"FAIL scripts/{name} differs from the skill; re-run install-workflow.py --force "
+                  "and merge it to the default branch")
         else:
             print(f"OK vendored script {script.relative_to(root)}")
-    return problems
+    return problems, failures
 
 
 def vendored_skill_parity(root: Path) -> bool:
     """False (with a FAIL line and the one fix) when the repo-tracked copy of this skill is older than this
-    release, or its hooks.json and SKILL.md versions disagree. `aec run-script skill:review-gate` runs the repo
+    release, its hooks.json and SKILL.md versions disagree, or its files differ from upstream's published
+    contentDigest (UNVERIFIED when upstream cannot be read). `aec run-script skill:review-gate` runs the repo
     copy first, so a stale one keeps an old merge guard running however new the installed skill is. Run from the
     vendored copy itself (the --doctor-job workflow does), it skips only the newer-release comparison."""
     installer = _load_installer()
@@ -298,16 +314,29 @@ def vendored_skill_parity(root: Path) -> bool:
     if have is None:
         print(f"FAIL {installer.VENDORED_SKILL}/SKILL.md has no readable version; replace the copy by hand")
         return False
-    if not is_self and want is not None and have < want:  # the copy cannot see a release newer than itself
-        print(f"FAIL {installer.VENDORED_SKILL} is {installer.dotted(have)}, this release is "
-              f"{installer.dotted(want)}; replace the whole copy and commit it: {fix}")
-        return False
     hooks = installer.hooks_version(dest)
     if hooks != installer.dotted(have):
         print(f"FAIL {installer.VENDORED_SKILL}/hooks.json is {hooks}, its SKILL.md is {installer.dotted(have)}; "
               f"replace the whole copy and commit it: {fix}")
         return False
-    print(f"OK vendored skill {installer.VENDORED_SKILL} {installer.dotted(have)}")
+    # current means the bytes match upstream's published contentDigest, not the version string (any newer,
+    # inflated or hand-edited copy fails too); an unreadable upstream is never current
+    shared = installer.shared
+    try:
+        up_version, up_digest = shared.read_upstream()
+    except shared.Unverified as e:
+        print(f"UNVERIFIED upstream: {e}. Re-run the doctor; an unreadable upstream is never current")
+        return False
+    if shared.dir_digest(dest) != up_digest:
+        print(f"FAIL {installer.VENDORED_SKILL} is {installer.dotted(have)}, upstream is {up_version} and its files "
+              f"differ; update, then commit: {shared.fix_command(up_version)}")
+        return False
+    # a running skill newer than upstream (an unreleased checkout)
+    if not is_self and want is not None and have < want:  # the copy cannot see a release newer than itself
+        print(f"FAIL {installer.VENDORED_SKILL} is {installer.dotted(have)}, this release is "
+              f"{installer.dotted(want)}; replace the whole copy and commit it: {fix}")
+        return False
+    print(f"OK vendored skill {installer.VENDORED_SKILL} {installer.dotted(have)} matches upstream {up_version}")
     return True
 
 
@@ -328,13 +357,15 @@ def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     strict = "--strict" in args
     root = Path.cwd()
-    problems = local_checks(root)
+    problems, failures = local_checks(root)
     parity = vendored_skill_parity(root)
-    remote_failures = remote_checks(expect_gate=EXPECT_GATE_FLAG in args,
-                                    lane_on=(root / SCAN_MARKER_REL).is_file())
+    remote_failures = remote_checks(expect_gate=EXPECT_GATE_FLAG in args)
     print(RERUN_HINT)
     if not parity:
         return 1  # a stale vendored skill fails with or without --strict
+    if failures:
+        print(f"FAIL {failures} gate file(s) above differ from the skill; the gate runs those copies")
+        return 1
     if strict and problems:
         print(f"FAIL --strict: {problems} workflow/vendored-script problem(s) above")
         return 1
@@ -416,24 +447,21 @@ def list_rulesets(full: str) -> tuple[list | None, str]:
         page += 1
 
 
-def remote_checks(*, expect_gate: bool = False, lane_on: bool = False) -> int:
+def remote_checks(*, expect_gate: bool = False) -> int:
     """Label, ruleset and Review Gate producer checks through gh. Returns the number of FAIL lines printed:
     only the producer check can fail, and only with --expect-default-branch-gate; everything else warns."""
     if shutil.which("gh") is None:  # the local checks above still ran; the rest needs the GitHub CLI
         print("WARN gh (GitHub CLI) not found; skip label and ruleset checks")
-        if lane_on:
-            refresh_secret_states(None)
+        refresh_secret_states(None)
         return 0
     # gh doesn't expand {owner}/{repo} in all versions; resolve explicitly.
     repo = gh("repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner")
     if repo.returncode != 0:
         print("WARN could not resolve repo via gh; skip ruleset check")
-        if lane_on:
-            refresh_secret_states(None)
+        refresh_secret_states(None)
         return 0
     full = repo.stdout.strip()
-    if lane_on:
-        refresh_secret_states(full)
+    refresh_secret_states(full)
     labels = gh_json(["label", "list", "-R", full, "--search", MAIN_REVIEW_LABEL, "--json", "name"])
     if not (isinstance(labels, list) and all(isinstance(lb, dict) and isinstance(lb.get("name"), str)
                                              for lb in labels)):

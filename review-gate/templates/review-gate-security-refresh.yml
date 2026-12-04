@@ -43,6 +43,7 @@ on:
       - scripts/check-review-gate.py
       - scripts/check-forged-review-gate.py
       - scripts/check-forged-gate-names.py
+      - scripts/check-vendored-skill.py
       - .claude/skills/review-gate/scripts/merge-guard.py
   schedule:
     - cron: "17 6 * * *" # daily: the lane's 36 h freshness window assumes it

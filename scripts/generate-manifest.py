@@ -7,11 +7,20 @@ deliberately excluded from the comparison — it changes on every run and would
 make the check unusable in CI.
 """
 
+import importlib.util
 import json
 import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+# The digest is defined once, in the review-gate script that consumer gates compare it with. Loaded by path:
+# the file name has dashes and nothing here is a package.
+_spec = importlib.util.spec_from_file_location(
+    "check_vendored_skill", Path(__file__).resolve().parent.parent / "review-gate/scripts/check-vendored-skill.py"
+)
+check_vendored_skill = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(check_vendored_skill)
 
 
 def parse_frontmatter(filepath: Path) -> dict | None:
@@ -61,6 +70,9 @@ def build_skills(repo_root: Path) -> dict:
             }
             if "author" in fm:
                 entry["author"] = fm["author"]
+            # What `aec install skill` copies (the tracked directory, dotfiles excluded); consumer gates compare
+            # their vendored copy with it, so a version string alone never proves a copy is current.
+            entry["contentDigest"] = check_vendored_skill.tracked_digest(skill_md.parent)
             skills[fm["name"]] = entry
 
     return skills
@@ -86,6 +98,7 @@ def check(repo_root: Path, output_path: Path) -> int:
             print(
                 f"  drifted: {name} manifest={committed[name]['version']} "
                 f"SKILL.md={on_disk[name]['version']}"
+                + (" (files changed)" if on_disk[name].get("contentDigest") != committed[name].get("contentDigest") else "")
             )
     print("\nRun scripts/generate-manifest.py and commit the result.")
     return 1

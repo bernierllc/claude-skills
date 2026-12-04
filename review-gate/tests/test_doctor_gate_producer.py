@@ -85,6 +85,8 @@ def run_doctor(fx, *args, files=None):
         bin_dir, cwd = Path(tmp, "bin"), Path(tmp, "repo")
         bin_dir.mkdir()
         cwd.mkdir()
+        # a current local install, so these remote-check tests are not failed by the local gate-file checks
+        subprocess.run([sys.executable, str(INSTALLER)], cwd=cwd, capture_output=True, check=True)
         for rel, text in (files or {}).items():
             (cwd / rel).parent.mkdir(parents=True, exist_ok=True)
             (cwd / rel).write_text(text)
@@ -163,11 +165,11 @@ class SecurityLaneState(unittest.TestCase):
         for needle in ("enforcement", "no advisory mode", "deleting", SCAN_WF_REL):
             self.assertIn(needle, off[0])
         self.assertFalse(lines(proc, "WARN missing .github/workflows/review-gate-security"), proc.stdout)
-        self.assertNotIn("security refresh secret", proc.stdout)  # no secret probe while the lane is off
+        self.assertIn("NOTE gate refresh secret GATE_REFRESH_APP_ID", proc.stdout)  # Review Gate Refresh uses it too
 
     def secret_lines(self, proc):
         return {ln.split()[4]: ln.split()[5] for ln in proc.stdout.splitlines()
-                if ln.startswith("NOTE security refresh secret ")}
+                if ln.startswith("NOTE gate refresh secret ")}
 
     def test_secret_names_are_configured_or_absent_when_the_token_can_list_them(self):
         body = {"total_count": 1, "secrets": [{"name": "GATE_REFRESH_APP_ID"}]}
@@ -200,10 +202,10 @@ class SecurityLaneState(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout)
         self.assertEqual([c for c in calls if "actions/secrets" in c], [])
 
-    def test_an_unresolvable_repository_prints_no_secret_lines_while_the_lane_is_off(self):
+    def test_an_unresolvable_repository_reports_both_secrets_unverified_while_the_lane_is_off(self):
         fx = {**fixture([ruleset(1)], workflows=GATE), "repo": None}
         proc, _ = run_doctor(fx, files={YML: GATE_YML})
-        self.assertNotIn("security refresh secret", proc.stdout)
+        self.assertEqual(self.secret_lines(proc), {"GATE_REFRESH_APP_ID": "unverified", "GATE_REFRESH_APP_PRIVATE_KEY": "unverified"}, proc.stdout)
 
     def test_no_secret_value_is_ever_requested_or_printed(self):
         _, calls = run_doctor(fixture([ruleset(1)], workflows=GATE, extra={SECRETS: {"status": 200, "body": {"total_count": 0, "secrets": []}}}),
