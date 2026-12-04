@@ -783,6 +783,65 @@ class PolicyRevision(unittest.TestCase):
         self.assertEqual(lane(fixture(), args=("--bogus",))[0], 2)
 
 
+class RemotePolicyAbsence(unittest.TestCase):
+    """remote_policy() reads a 404 on a policy directory as absent only when the repository root lists at the same ref
+    (the rule _workflows() already had); GitHub also 404s an unknown ref and a token without access."""
+
+    class W:
+        """The slice of the gate module that remote_policy() uses; `served` maps a contents path to a listing or an HTTP status."""
+        class Ambiguous(Exception):
+            pass
+
+        def __init__(self, served):
+            self.served = served
+
+        def _api_json(self, path, *args):
+            served = self.served.get(path.split("/contents/", 1)[1].split("?")[0])
+            if isinstance(served, int):
+                raise self.Ambiguous(f"gh: error (HTTP {served})")
+            return served
+
+        @staticmethod
+        def _text(entry, key):
+            return entry[key]
+
+    def revision(self, served):
+        return lane_module.remote_policy(self.W(served), "o/r", "main")
+
+    def test_a_directory_404_with_an_unreadable_root_is_ambiguous(self):
+        # the "all policy files absent" revision would otherwise come from a bad ref or a token with no access
+        with self.assertRaises(self.W.Ambiguous):
+            self.revision({"": 404, ".github/workflows": 404, "scripts": 404, ".claude/skills/review-gate/scripts": 404})
+
+    def test_a_directory_404_with_a_root_that_is_not_a_listing_is_ambiguous(self):
+        with self.assertRaises(self.W.Ambiguous):
+            self.revision({"": {"message": "moved"}, ".github/workflows": 404, "scripts": 404, ".claude/skills/review-gate/scripts": 404})
+
+    def test_a_missing_directory_with_a_readable_root_is_absent(self):
+        absent = {"": [{"name": "README.md", "type": "file", "sha": "0" * 40}], ".github/workflows": 404, "scripts": 404, ".claude/skills/review-gate/scripts": 404}
+        self.assertEqual(self.revision(absent), lane_module._revision({}))
+
+    def test_a_missing_directory_with_a_full_size_root_is_absent(self):
+        root = [{"name": f"f{i}", "type": "file", "sha": "0" * 40} for i in range(1000)]  # the probe is not capped
+        self.assertEqual(self.revision({"": root, ".github/workflows": 404, "scripts": 404, ".claude/skills/review-gate/scripts": 404}),
+                         lane_module._revision({}))
+
+    def test_other_errors_on_a_policy_directory_are_ambiguous(self):
+        with self.assertRaises(self.W.Ambiguous):
+            self.revision({"": [{"name": "a", "type": "file", "sha": "0" * 40}], ".github/workflows": 502, "scripts": 502, ".claude/skills/review-gate/scripts": 502})
+
+    def test_a_policy_directory_at_the_entry_cap_is_ambiguous(self):
+        full = [{"name": f"f{i}", "type": "file", "sha": "0" * 40} for i in range(1000)]
+        with self.assertRaises(self.W.Ambiguous):
+            self.revision({"": full, ".github/workflows": full, "scripts": full, ".claude/skills/review-gate/scripts": full})
+
+    def test_the_lane_exits_2_when_a_policy_directory_404s_and_the_root_is_unreadable(self):
+        # the workflows listing reads fine (no root probe there), so the policy revision's own read must fail closed
+        fix = fixture(contents={"?ref=main": {"http": 404}})
+        rc, out = lane(fix)
+        self.assertEqual(rc, 2, out)
+
+
 GATE_RUN = ".github/workflows/review-gate.yml\tpull_request_target"
 REFRESH = Path(__file__).resolve().parents[1] / "templates" / "review-gate-security-refresh.yml"
 
