@@ -128,9 +128,14 @@ class Done(Base):
         self.assertRule(self.one(plan(status="done", body=after)).check(), "done", "a.md:14")
 
     def test_fence_closes_only_on_bare_same_char_run(self):
-        # "```js" inside is not a closer (has an info string); a tilde run never closes a backtick fence
-        body = "# p\n\n```\n```js\n~~~\n- [ ] inside\n```\n"
-        self.assertClean(self.one(plan(status="done", body=body)).check())
+        # "```js" inside a fence is not a closer (it has an info string); 1.0.0 closed on it and exposed the task
+        self.assertClean(self.one(plan(status="done", body="# p\n\n```\n```js\n- [ ] inside\n```\n")).check())
+        # a tilde run never closes a backtick fence, nor a backtick run a tilde fence
+        self.assertClean(self.one(plan(status="done", body="# p\n\n```\n~~~\n- [ ] inside\n```\n")).check())
+        self.assertClean(self.one(plan(status="done", body="# p\n\n~~~\n```\n- [ ] inside\n~~~\n")).check())
+        # and the real closer does close: a task after it is checked
+        self.assertRule(self.one(plan(status="done", body="# p\n\n```\n```js\n```\n- [ ] after\n")).check(),
+                        "done")
 
     def test_open_task_under_approved_is_fine(self):
         self.assertClean(self.one(plan(body="- [ ] todo\n")).check())
