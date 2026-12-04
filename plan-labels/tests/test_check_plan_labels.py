@@ -69,6 +69,25 @@ class Classification(Base):
                  "packages/a/b/plans/x.md": "# not packages/*/plans\n"}
         self.assertClean(self.repo(files).check())
 
+    def test_completed_plans_are_archived_and_skipped(self):
+        bad = "no frontmatter, Later\n- [ ] open\n"
+        files = {ROADMAP: listed(), "plans/completed/old.md": bad, "plans/billing/completed/older.md": bad,
+                 "docs/team/plans/completed/x.md": bad}
+        r = self.repo(files)
+        self.assertClean(r.check())
+        r.write({"plans/completed/new.md": bad})
+        r.git("add", "-A")
+        self.assertClean(r.check("--staged"))
+        self.assertIn("1 markdown files", r.check("--report").stdout)  # only the ROADMAP
+
+    def test_node_modules_is_never_walked(self):
+        r = self.repo({ROADMAP: listed("a.md"), "plans/a.md": plan()})
+        bad = "no frontmatter, Tier 2\n"
+        r.write({"packages/x/node_modules/dep/plans/p.md": bad, "plans/node_modules/dep/q.md": bad,
+                 "docs/node_modules/dep/plans/r.md": bad})
+        os.chmod(r.dir / "packages/x/node_modules", 0)  # walking into it would raise: proves it is pruned, not read
+        self.assertClean(r.check())
+
 
 class StatusOwner(Base):
     def test_each_valid_status(self):
@@ -101,6 +120,22 @@ class Done(Base):
     def test_closed_and_fenced_tasks_pass(self):
         body = "# p\n\n- [x] ok\n- [X] ok\n\n```\n- [ ] fenced\n```\n~~~\n* [ ] tilde\n~~~\n"
         self.assertClean(self.one(plan(status="done", body=body)).check())
+
+    def test_inner_shorter_fence_does_not_close_a_longer_one(self):
+        body = "# p\n\n````md\n```\n- [ ] inside the outer fence\n```\n- [ ] still inside\n````\n"
+        self.assertClean(self.one(plan(status="done", body=body)).check())
+        after = body + "- [ ] outside\n"
+        self.assertRule(self.one(plan(status="done", body=after)).check(), "done", "a.md:14")
+
+    def test_fence_closes_only_on_bare_same_char_run(self):
+        # "```js" inside a fence is not a closer (it has an info string); 1.0.0 closed on it and exposed the task
+        self.assertClean(self.one(plan(status="done", body="# p\n\n```\n```js\n- [ ] inside\n```\n")).check())
+        # a tilde run never closes a backtick fence, nor a backtick run a tilde fence
+        self.assertClean(self.one(plan(status="done", body="# p\n\n```\n~~~\n- [ ] inside\n```\n")).check())
+        self.assertClean(self.one(plan(status="done", body="# p\n\n~~~\n```\n- [ ] inside\n~~~\n")).check())
+        # and the real closer does close: a task after it is checked
+        self.assertRule(self.one(plan(status="done", body="# p\n\n```\n```js\n```\n- [ ] after\n")).check(),
+                        "done")
 
     def test_open_task_under_approved_is_fine(self):
         self.assertClean(self.one(plan(body="- [ ] todo\n")).check())
@@ -282,6 +317,21 @@ class Staged(Base):
         r2.git("add", "plans/a.md")
         r2.write({"plans/a.md": "# broken, unstaged\n"})
         self.assertClean(r2.check("--staged"))
+
+    def test_crlf_file_parses_like_lf_in_both_modes(self):
+        # a CRLF file in the index: 1.1.0 never matched the closing fence, so the fence swallowed the rest
+        crlf = plan(status="done", body="# p\n\n```\n- [ ] inside\n```\n- [ ] after\n").replace("\n", "\r\n")
+        r = self.clean_repo()
+        r.write({"plans/a.md": crlf})
+        r.git("add", "plans/a.md")
+        self.assertIn("i/crlf", r.git("ls-files", "--eol", "plans/a.md").stdout)  # the index holds CRLF
+        for mode in (("--staged",), ()):
+            p = r.check(*mode)
+            self.assertRule(p, "done", "plans/a.md:")
+            self.assertEqual(sum("[done]" in ln for ln in p.stdout.splitlines()), 1, p.stdout)  # only "after"
+        r.write({"plans/a.md": crlf.replace("- [ ] after\r\n", "")})
+        r.git("add", "plans/a.md")
+        self.assertClean(r.check("--staged"))
 
     def test_partial_stage_reports_only_touched(self):
         r = self.repo({"plans/a.md": plan(), "plans/old.md": "# legacy, no frontmatter\n",

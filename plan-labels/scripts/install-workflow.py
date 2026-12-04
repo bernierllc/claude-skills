@@ -124,6 +124,8 @@ def replace_dir(src: Path, dest: Path) -> None:
     old = dest.with_name(f".{dest.name}.old")
     try:
         shutil.copytree(src, new, ignore=SKIP, dirs_exist_ok=True)
+        if (dest / "enforce").is_file():  # the repo's committed opt-in; a refresh must not turn enforcement off
+            shutil.copy2(dest / "enforce", new / "enforce")
         if dest.exists():
             if os.path.lexists(old):
                 raise SystemExit(f"error: {old} is left from an interrupted install; delete it and rerun. "
