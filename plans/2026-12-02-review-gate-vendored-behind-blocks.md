@@ -50,6 +50,19 @@ Unreadable upstream is not clean: a doctor or gate that cannot read the upstream
 4. Add `contentDigest` to the manifest generator (`scripts/generate-manifest.py`) and its `--check`, and say in the plan record which files the digest covers. This is the only upstream change the gate depends on; the manifest is already regenerated on every skill release.
 5. Authenticated runner access to `claude-skills` is an execution prerequisite, proven in item 2 before any later step ships: if the gate's token cannot read the manifest, the gate cannot enforce, and the answer is `UNVERIFIED upstream`, never a pass.
 
+### Step 1 measured result (2026-12-04)
+
+**Premise correction for item 1: there is no published release tag.** `bernierllc/claude-skills` is public and has 0 tags and 0 releases (`gh api repos/bernierllc/claude-skills/tags` → `[]`, `/releases` → `[]`). `aec install skill` copies from the `agents-environment-config/.claude/skills` submodule, which `aec update` (`git submodule update --remote`) moves to claude-skills `main`. In practice the published release is therefore the head of `main`: a review-gate change counts as published when it merges. "Upstream" in this plan means `skills-manifest.json` and `review-gate/SKILL.md` as read from `main`. The hazard item 1 guards against (a merged change that `aec install` can't yet install) only appears when a machine's submodule is stale, so the printed fix command runs `aec update` before `aec install skill review-gate`. The tag pin model in `plans/2026-11-22-nevar-security-review-rollout.md` was never built. If it ever is, the reader changes `ref=main` to the tag in one place.
+
+Item 2, measured in the private repo `bernierllc/review-gate-sandbox`, which matches the fleet's case: a token from a private consumer repo reading the public upstream.
+
+| Runner token | Measured how | Result |
+|---|---|---|
+| Doctor job: `pull_request`, `permissions: contents: read` | sandbox PR #41, run 47253959100 | **Authenticated read OK.** `gh api repos/bernierllc/claude-skills/contents/skills-manifest.json?ref=main` (raw) returned 0 and parsed review-gate 4.0.0. `commits/main` returned 0 (sha 363fbf8). Rate limit was 4994/5000 on the token, not the anonymous 60/h. Anonymous `raw.githubusercontent.com` returned 0 (17776 bytes) and anonymous `api.github.com` returned HTTP 200. Fleet cross-check: nevar-ai run 47127630922 (2026-12-03), where the clone-main doctor job cloned claude-skills over https. |
+| Gate: `pull_request_target`, `permissions: contents: read, pull-requests: read, checks: write` | sandbox PR #42 puts the probe on the sandbox default branch, because `pull_request_target` only runs workflows from the default branch. That is why the first probe (on base `probe-base`) skipped this job. | **Pending #42 merge + one PR run.** Expected OK: the token has a superset of the doctor's permissions, and reading a public repo needs no repo-scoped grant. A failure here gives `UNVERIFIED upstream` (fail closed), never a pass. |
+
+Reader choice (item 3): an authenticated `GET /repos/bernierllc/claude-skills/contents/skills-manifest.json?ref=main` with the raw media type under `GH_TOKEN`. It is a single file of about 18 KB, with no clone and no execution. The only fallback is the anonymous read of the same URL. Any non-200 response or a missing `contentDigest` is reported as `UNVERIFIED upstream`.
+
 ## Step 2: doctor fails when behind, and names the command
 
 1. In `vendored_skill_parity()` stop returning early for the vendored case: compare the vendored copy's content digest with upstream's `contentDigest` (Decision, rule 1). Different is `FAIL`, exit 1, with or without `--strict`; the message shows both versions. A vendored version higher than upstream with a different digest is the same `FAIL`, not a pass. The newer-release comparison for a non-self run stays as is.
