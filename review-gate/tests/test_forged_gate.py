@@ -140,6 +140,8 @@ if "/contents/.github" in path:  # the security lane's directory listings, keyed
     listing = fixture.get("contents", {}).get(key, default)
     if listing is None:
         sys.exit(1)
+    if isinstance(listing, dict) and "http" in listing:  # an HTTP error, as gh prints it
+        print(f"gh: error (HTTP {listing['http']})", file=sys.stderr); sys.exit(1)
     if isinstance(listing, dict) and "raw" in listing:  # a body that is not JSON, served verbatim
         print(listing["raw"], end=""); sys.exit(0)
     print(json.dumps(listing)); sys.exit(0)

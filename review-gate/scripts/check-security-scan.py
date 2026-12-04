@@ -532,7 +532,12 @@ def main():
                 print(f"ADVISORY/UNVERIFIED (model review, not evidence): {line.strip()}")
         claimed = claims(body)
         now = now_utc()
-        workflows = _entries(w, repo, ".github/workflows", ref)
+        try:
+            workflows = _entries(w, repo, ".github/workflows", ref)
+        except w.Ambiguous as exc:
+            if "HTTP 404" not in str(exc):
+                raise
+            workflows = {}  # no workflows directory: the lane is simply not enabled (as remote_policy reads a missing dir)
         active = "review-gate-security-scan.yml" in workflows  # (f) default branch only
         why = (_gate_file(w, repo, ref, workflows) or verdict(w, detector, repo, pr, pull, head, ref, workflows, now)
                if active else None)

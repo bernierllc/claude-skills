@@ -1064,6 +1064,13 @@ class MergeGuardSecurityLane(unittest.TestCase):
     def test_a_repo_without_the_lane_allows(self):
         self.assertIsNone(self.guard(fixture(contents={".github/workflows?ref=main": ENABLED[:1]})))
 
+    def test_a_repo_with_no_workflows_directory_allows(self):
+        # a 404 on .github/workflows means the lane is not enabled, not that it could not be evaluated
+        self.assertIsNone(self.guard(fixture(contents={".github/workflows?ref=main": {"http": 404}})))
+
+    def test_other_errors_listing_workflows_still_block(self):
+        self.assertIn("security lane exited 2", self.guard(fixture(contents={".github/workflows?ref=main": {"http": 502}})))
+
     def test_a_scan_gone_stale_since_ci_blocks(self):
         msg = self.guard(fixture(notes={8700: [note(policy="0" * 64)]}))
         self.assertIn("security lane exited 1", msg)
