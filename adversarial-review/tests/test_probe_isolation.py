@@ -1,4 +1,4 @@
-"""Run: python3 review-gate/tests/test_adversarial_review_probe_env.py
+"""Run: python3 adversarial-review/tests/test_probe_isolation.py
 
 Pins the probe-isolation rule in adversarial-review/SKILL.md (bernierllc/nevar-platform-ops#218, 2026-12-04: a
 read-only reviewer probe got past its stub and sent a live DELETE through the real gh). Two halves:
