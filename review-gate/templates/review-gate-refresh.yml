@@ -4,20 +4,19 @@
 # The gate's vendored-skill check (scripts/check-vendored-skill.py) reads upstream when the gate runs, so a PR
 # that went green before a release stays green. Daily, scripts/refresh-review-gate.py checks each open non-draft
 # PR whose newest completed Review Gate run succeeded and, when its vendored skill is now behind upstream (or its
-# installed copies drifted), starts a gate run that fails with the Fix line. The merge guard already refuses such a
-# merge live; this closes the gap for a merge from the GitHub UI.
+# installed copies drifted), starts a fresh gate run that fails with the Fix line. The merge guard already refuses
+# such a merge live; this closes the gap for a merge from the GitHub UI.
 #
-# Cost: one ~1 min job a day (billed on private repos), plus one ~8 s gate re-run per green open PR that a release
+# Cost: one ~1 min job a day (billed on private repos), plus one ~8 s gate run per green open PR that a release
 # puts behind. Upstream is read once per green PR per day.
 #
 # Trust: schedule only, so this file and the scripts come from the default branch, loaded through the Contents API
 # exactly as review-gate.yml loads them. Nothing from a PR is checked out or executed; its files are read as data.
-# A re-run replays the original run's workflow file, so the gate is restarted by toggling `review:refresh` with a
-# short-lived token of the same GitHub App Security Refresh uses (GATE_REFRESH_APP_ID, GATE_REFRESH_APP_PRIVATE_KEY,
-# pull-requests: write, this repository only): that fresh event runs the current review-gate.yml. Without those
-# secrets a run newer than the default branch's last review-gate.yml commit is re-run; an older one, or one GitHub
-# refuses to re-run (over 30 days old or 50 attempts), is listed and this run fails.
-# An unreadable upstream re-runs nothing and fails this run.
+# It never re-runs a run: a re-run replays the original run's workflow file, which may predate the vendored check.
+# It toggles `review:refresh` with a short-lived token of the same GitHub App Security Refresh uses
+# (GATE_REFRESH_APP_ID, GATE_REFRESH_APP_PRIVATE_KEY, pull-requests: write, this repository only): that fresh event
+# runs the current review-gate.yml. Without those secrets, each behind PR is listed and this run fails.
+# An unreadable upstream starts nothing and fails this run.
 name: Review Gate Refresh
 
 on:
@@ -35,8 +34,7 @@ jobs:
       # a secret cannot be tested in a step `if`; "true" only when both are set in this repo
       HAS_GATE_REFRESH_APP: ${{ secrets.GATE_REFRESH_APP_ID != '' && secrets.GATE_REFRESH_APP_PRIVATE_KEY != '' }}
     permissions:
-      actions: write # re-run Review Gate
-      contents: read # load the scripts and the gate's last commit from the default branch; read PR heads' trees
+      contents: read # load the scripts from the default branch; read PR heads' trees
       pull-requests: read # list open PRs and read their heads
     steps:
       - name: Mint a short-lived App token for the gate nudge
@@ -47,7 +45,7 @@ jobs:
           app-id: ${{ secrets.GATE_REFRESH_APP_ID }}
           private-key: ${{ secrets.GATE_REFRESH_APP_PRIVATE_KEY }}
           permission-pull-requests: write
-      - name: Re-run green gates whose vendored skill fell behind
+      - name: Re-fire green gates whose vendored skill fell behind
         env:
           GH_TOKEN: ${{ github.token }}
           NUDGE_TOKEN: ${{ steps.app.outputs.token }}
@@ -62,4 +60,4 @@ jobs:
             gh api "repos/$REPO/contents/scripts/$name?ref=$DEFAULT_BRANCH" | jq -r '.content // empty' | base64 -d > "/tmp/$name"
             [ -s "/tmp/$name" ] || { echo "::error::review gate refresh: could not load scripts/$name from $DEFAULT_BRANCH"; exit 1; }
           done
-          DEFAULT_BRANCH="$DEFAULT_BRANCH" python3 -I /tmp/refresh-review-gate.py
+          python3 -I /tmp/refresh-review-gate.py
