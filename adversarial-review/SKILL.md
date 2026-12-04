@@ -1,7 +1,7 @@
 ---
 name: adversarial-review
 description: Run the adversarial PR review loop with Codex-first spend and inline line-item PR comments. Use whenever you open or push a PR, say a PR is ready, hand work to a traffic cop, need a code review, or fall through reviewers after Codex/Cursor quota failures. Prefer this skill over remembering review order from AGENTS.md prose.
-version: 2.8.0
+version: 2.9.0
 author: Bernier LLC
 ---
 
@@ -52,6 +52,25 @@ Every P0/P1 finding must become a **GitHub review thread on the relevant line**,
 - P2: one-line each; fix now in this PR, no defer. A Tracker row only when the fix is a separate planned unit (a plan file exists), with a PR reply linking it.
 
 Every review brief opens with the redundancy question: *does this reimplement something the framework, a dependency, or this repo already provides?*
+
+## Probe isolation (reviewer brief)
+
+A reviewer reads and runs code; it never writes to GitHub or any other live service. Reviewers report findings to the author, and the author posts the batch (see "Batched findings"). Incident behind this rule (2026-12-04, bernierllc/nevar-platform-ops#218): in round 10 of a guard review, a read-only Codex probe got past its shell stub, found the real `gh` and sent a live DELETE on a repository ruleset. GitHub returned 404 and the ruleset was intact.
+
+Every reviewer brief carries these rules, and the reviewer follows them for every command it runs:
+
+1. Every probe runs with an isolated PATH that holds no `gh`, and with no `GH_TOKEN` or `GITHUB_TOKEN` in its environment.
+2. A probe of a guard runs against a fixture (a stub command, a recorded payload, a temporary repo), never against a live endpoint.
+3. Where the harness allows it, the reviewer runs every probe through the env line below. Where it does not, the reviewer runs no command that could reach a live endpoint and names the probes it skipped in its report.
+
+The env line, copied into the brief verbatim:
+
+```bash
+probe_bin="$(mktemp -d)"; for t in bash sh python3 git grep sed awk cat ls find diff head tail wc sort tr mktemp; do ln -s "$(command -v "$t")" "$probe_bin/$t"; done
+probe() { env -i HOME="$(mktemp -d)" PATH="$probe_bin" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 LANG=C.UTF-8 bash --noprofile --norc -c "$1"; }
+```
+
+Run each probe as `probe '<command>'`. To give a guard probe a stub `gh`, put the stub in a fixture directory inside the probe and prepend it there (`PATH="$fixture_bin:$PATH"`); with no real `gh`, no token in the environment and a fresh `HOME` (so no stored `gh` login or git credential is found), a probe that gets past its stub fails closed instead of reaching GitHub.
 
 ## Required specialists and the security pass
 
