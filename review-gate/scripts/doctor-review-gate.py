@@ -267,6 +267,16 @@ def local_checks(root: Path) -> tuple[int, int]:
               "install-workflow.py --force and merge it to the default branch")
     else:
         print(f"OK workflow {gate_refresh.relative_to(root)}")
+    # opt-in (--doctor-job), so only an installed copy is compared; a hand edit here is reverted by --force (5.2.0)
+    doctor_wf = workflows / "review-gate-doctor.yml"
+    if doctor_wf.is_file():
+        if doctor_wf.read_bytes() != template.with_name(doctor_wf.name).read_bytes():
+            problems += 1
+            print(f"WARN {doctor_wf.relative_to(root)} differs from this skill's template; set the runner with the "
+                  "CI_RUNNER Actions variable instead of editing it, re-run install-workflow.py --doctor-job --force "
+                  "and merge it to the default branch")
+        else:
+            print(f"OK workflow {doctor_wf.relative_to(root)}")
     refresh = workflows / "review-gate-security-refresh.yml"
     refresh_template = template.with_name(refresh.name)
     scan_wf = workflows / SCAN_MARKER

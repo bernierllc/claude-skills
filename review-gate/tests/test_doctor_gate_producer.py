@@ -118,6 +118,36 @@ NO_GATE = {".github/workflows/ci.yml": "name: CI\non: pull_request\n"}
 YML = ".github/workflows/review-gate.yml"
 PROBE = f"repos/{REPO}/contents/{YML}?ref=main"
 
+class DoctorJobDrift(unittest.TestCase):
+    """5.2.0: the opt-in doctor workflow is compared too, so a hand edit (e.g. the runner) is seen before --force
+    reverts it; and every template reads its runner from vars.CI_RUNNER instead of hardcoding one."""
+    DOCTOR_WF_REL = ".github/workflows/review-gate-doctor.yml"
+
+    def doctor(self, files):
+        return run_doctor(fixture([ruleset(1)], workflows=GATE), files=files)[0]
+
+    def test_absent_doctor_workflow_is_not_mentioned(self):
+        proc = self.doctor({YML: GATE_YML})
+        self.assertNotIn(self.DOCTOR_WF_REL, proc.stdout)
+
+    def test_matching_doctor_workflow_is_ok(self):
+        proc = self.doctor({YML: GATE_YML, self.DOCTOR_WF_REL: DOCTOR_YML})
+        self.assertIn(f"OK workflow {self.DOCTOR_WF_REL}", proc.stdout)
+
+    def test_hand_edited_runner_warns(self):
+        edited = DOCTOR_YML.replace("${{ vars.CI_RUNNER || 'ubuntu-latest' }}", "self-hosted")
+        self.assertNotEqual(edited, DOCTOR_YML)
+        proc = self.doctor({YML: GATE_YML, self.DOCTOR_WF_REL: edited})
+        self.assertTrue(any(self.DOCTOR_WF_REL in ln and "CI_RUNNER" in ln for ln in lines(proc, "WARN ")), proc.stdout)
+
+    def test_every_template_job_reads_the_runner_variable(self):
+        for tpl in sorted((SKILL / "templates").glob("*.yml")):
+            for ln in tpl.read_text().splitlines():
+                if ln.strip().startswith("runs-on:"):
+                    with self.subTest(template=tpl.name):
+                        self.assertIn("vars.CI_RUNNER ||", ln)
+
+
 @unittest.skipUnless(SCAN_TEMPLATE.is_file(), "nevar-security-review not beside this skill (a consuming repo)")
 class SecurityLaneState(unittest.TestCase):
     """P13-3: what the doctor says about the security lane. Never a new failure; activation is enforcement."""
