@@ -166,7 +166,10 @@ def _workflows(w, repo, ref):
     except w.Ambiguous as exc:
         if "HTTP 404" not in str(exc):
             raise
-        _entries(w, repo, "", ref)  # raises (so the lane fails closed) when the root is not readable at `ref` either
+        # readability probe only: the root need not be complete (a repo with >= 1000 root entries is still fine),
+        # but it must read as a directory listing at `ref`; w._api_json raises (the lane fails closed) when it does not
+        if not isinstance(w._api_json(f"repos/{repo}/contents/?{urllib.parse.urlencode({'ref': ref})}"), list):
+            raise w.Ambiguous(f"the repository root on {ref} is not a directory listing")
         return {}
 
 

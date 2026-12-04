@@ -1073,6 +1073,11 @@ class MergeGuardSecurityLane(unittest.TestCase):
         msg = self.guard(fixture(contents={".github/workflows?ref=main": {"http": 404}, "?ref=main": {"http": 404}}))
         self.assertIn("security lane exited 2", msg)
 
+    def test_a_repo_with_a_full_size_root_and_no_workflows_directory_allows(self):
+        # the root probe only proves readability; the 1000-entry Contents cap must not turn it into a block
+        big = [{"name": f"f{i}", "type": "file", "sha": "0" * 40} for i in range(1000)]
+        self.assertIsNone(self.guard(fixture(contents={".github/workflows?ref=main": {"http": 404}, "?ref=main": big})))
+
     def test_other_errors_listing_workflows_still_block(self):
         self.assertIn("security lane exited 2", self.guard(fixture(contents={".github/workflows?ref=main": {"http": 502}})))
 
