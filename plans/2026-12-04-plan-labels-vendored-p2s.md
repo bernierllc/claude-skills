@@ -34,7 +34,7 @@ Root cause: the link grammar implements one of CommonMark's two link forms.
 
 ### F3. The installer copies the source repo's `enforce` marker into the consumer
 
-`install-workflow.py` `replace_dir()` runs `shutil.copytree(src, new, ignore=SKIP, dirs_exist_ok=True)` with `SKIP = shutil.ignore_patterns(".*", "__pycache__", "tests")`. `enforce` is not in SKIP, so a source copy that carries the marker (any enforcing repo, such as nevar-plan, used as the source) installs it into the consumer. The hook then runs `--staged` (blocking) instead of `--report`. SKILL.md says `--enable` is the only supported way to create the marker; this path bypasses it. The follow-on `if (dest / "enforce").is_file(): shutil.copy2(...)` correctly keeps a consumer's own marker on `--force`, and must stay.
+`install-workflow.py` `replace_dir()` runs `shutil.copytree(src, new, ignore=SKIP, dirs_exist_ok=True)` with `SKIP = shutil.ignore_patterns(".*", "__pycache__", "tests")`. `enforce` is not in SKIP, so a source copy that carries the marker (any enforcing repo, such as nevar-plan, used as the source) installs it into the consumer. Once the copied marker is staged, the hook runs `--staged` (blocking) instead of `--report`. SKILL.md says `--enable` is the only supported way to create the marker; this path bypasses it. The follow-on `if (dest / "enforce").is_file(): shutil.copy2(...)` correctly keeps a consumer's own marker on `--force`, and must stay.
 
 Repro: installing from a source copy that has `enforce` into a fresh repo leaves `.claude/skills/plan-labels/enforce` in the consumer.
 
@@ -44,14 +44,15 @@ Root cause: the copy ignores by pattern list, and the marker was never added to 
 
 1. **Characterize first.** Add failing tests that pin each finding as reproduced above:
    - `tests/test_check_plan_labels.py`: a heading-line link to a missing file is reported; a heading-line link in a `Future` section to an `approved` plan is a `[label-location]` violation; a plan linked only from a heading counts as listed and is checked.
-   - `tests/test_check_plan_labels.py`: full, collapsed and shortcut reference links to existing plans count as listed and produce no violation; a reference whose definition points at a missing file is reported; labels match case-insensitively with internal whitespace collapsed (CommonMark label normalization); a definition inside a fenced code block is ignored (the 1.1.0 fence handling already covers inline links).
-   - `tests/test_install_and_hook.py`: a fresh install from a source copy that contains `enforce` leaves no marker; `--force` over a consumer without a marker leaves none; `--force` over a consumer with its own marker keeps it.
+   - `tests/test_check_plan_labels.py`: full, collapsed and shortcut reference links to existing plans count as listed and produce no violation; a reference whose definition points at a missing file is reported; labels match after CommonMark normalization (Unicode case fold, internal whitespace collapsed); the first of duplicate definitions wins; a definition with an optional title, or split across lines, parses whole and its title is never scanned as a reference; a definition inside a fenced or indented code block is ignored; an unused definition does not count as listing a plan; a use in a `Future` section whose definition sits in another section is judged by the use's section.
+   - `tests/test_check_plan_labels.py`: reference links from a plan to a reference document keep that document reachable; in `--staged` mode, removing or retargeting the last reference link to a plan, or changing only an unstaged definition, gives the same result inline links give today (`run()` and `staged_scope()` both read `links()`).
+   - `tests/test_install_and_hook.py`: a fresh install from a source copy that contains `enforce` leaves no marker, including a vendored-from-vendored install, and after staging that install the `hooks.json` hook still runs `--report`; `--force` over a consumer without a marker leaves none; `--force` over a consumer with its own marker keeps it.
 2. **F1.** In `check_roadmap()`, update the section stack for a heading line, then fall through to the same link checks every other line gets. The heading's own section applies to its link.
-3. **F2.** Parse link reference definitions (`^ {0,3}\[label\]:\s*<?dest>?`, outside fences) into a label map first; then resolve full, collapsed and shortcut references at the use line, feeding both `links()` and `check_roadmap()` so the "listed" set and the validated set are the same set. A definition is validated like an inline link.
+3. **F2.** Parse link reference definitions (`^ {0,3}\[label\]:\s*<?dest>?` with an optional title, outside fenced and indented code; first definition wins) into a lookup table only. Emit and validate a link at each full, collapsed or shortcut reference *use*, with the use's line and section, feeding both `links()` and `check_roadmap()` so the "listed" set and the validated set are the same set. A definition with no use emits nothing.
 4. **F3.** Add `"enforce"` to `SKIP` in `install-workflow.py`; keep the existing preservation of the consumer's own marker. Update the SKILL.md sentence on the marker to say the installer never copies it.
-5. **Version.** plan-labels 1.1.1 (patch: the documented contract is unchanged; reference-link support is what the contract already promised, "linked from ROADMAP"). Bump `SKILL.md` and `hooks.json`, run `python3 scripts/generate-manifest.py`, commit `skills-manifest.json`. `python3 scripts/check-version-bumps.py origin/main` passes.
+5. **Version.** plan-labels 1.2.0 (minor: reference-link support is additive behavior, and F1/F3 change lint and install results, so this is not a no-behavior-change patch under the repo's CLAUDE.md). Bump `SKILL.md` and `hooks.json`, run `python3 scripts/generate-manifest.py`, commit `skills-manifest.json`. `python3 scripts/check-version-bumps.py origin/main` passes.
 6. **Review and merge.** Adversarial review per the repo's skill path; the claude-skills cop merges.
-7. **Consumers re-vendor** with `install-workflow.py --force` from the merged 1.1.1, through each repo's own cop. Vendored trees are never hand-patched.
+7. **Consumers re-vendor** with `install-workflow.py --force` from the merged 1.2.0, through each repo's own cop. Vendored trees are never hand-patched.
 
 ## Affected surfaces
 
@@ -60,18 +61,18 @@ Root cause: the copy ignores by pattern list, and the marker was never added to 
 | `plan-labels/scripts/check-plan-labels.py` | F1, F2 |
 | `plan-labels/scripts/install-workflow.py` | F3 |
 | `plan-labels/tests/test_check_plan_labels.py`, `test_install_and_hook.py` (helpers in `helpers.py`) | new characterization tests; `test_no_maintainer_defaults.py` must still pass |
-| `plan-labels/SKILL.md`, `plan-labels/hooks.json` | version 1.1.1; marker sentence |
+| `plan-labels/SKILL.md`, `plan-labels/hooks.json` | version 1.2.0; marker sentence |
 | `skills-manifest.json` | regenerated |
-| bernierllc/nevar-aec-catalog#28 (vendors 1.1.0, no marker) | re-vendor 1.1.1 before or after merge, per its cop; threads r4801188049, r4801188063, r4801188073 close against this plan's Tracker row |
-| bernierllc/nevar-plan (vendored 1.1.0, `enforce` committed, enforcing) | re-vendor 1.1.1; its own marker stays (step 1 test pins this) |
-| bernierllc/tools (vendored 1.0.0, no marker) | re-vendor 1.1.1 on its next plan-labels update |
-| agents-environment-config `plans/2026-12-03-plan-label-lint.md` (SRA-P42) | no change; consumer adoption steps there pick up 1.1.1 |
+| bernierllc/nevar-aec-catalog#28 (vendors 1.1.0, no marker) | re-vendor 1.2.0 before or after merge, per its cop; threads r4801188049, r4801188063, r4801188073 close against this plan's Tracker row |
+| bernierllc/nevar-plan (vendored 1.1.0, `enforce` committed, enforcing) | re-vendor 1.2.0; its own marker stays (step 1 test pins this) |
+| bernierllc/tools (vendored 1.0.0, no marker) | re-vendor 1.2.0 on its next plan-labels update |
+| agents-environment-config `plans/2026-12-03-plan-label-lint.md` (SRA-P42) | no change; consumer adoption steps there pick up 1.2.0 |
 
 ## Done when
 
-- The three repros above exit with the correct result on 1.1.1, each pinned by a test that failed on 1.1.0.
+- The three repros above exit with the correct result on 1.2.0, each pinned by a test that failed on 1.1.0.
 - The full plan-labels suite and the repo gates (version bump, manifest) pass in CI.
-- The claude-skills cop has merged 1.1.1, and this plan's Tracker row links the merge.
+- The claude-skills cop has merged 1.2.0, and this plan's Tracker row links the merge.
 - Each consumer listed above has a re-vendor PR or a recorded decision from its cop.
 
 ## Out of scope
