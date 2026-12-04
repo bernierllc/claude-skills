@@ -89,7 +89,7 @@ def _scalar(raw):
     raw = _strip_comment(raw)
     if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "'\"":
         inner = raw[1:-1]
-        return inner.replace("''", "'") if raw[0] == "'" else re.sub(r'\\(.)', r"\1", inner)
+        return inner.replace("''", "'") if raw[0] == "'" else re.sub(r'\\(["\\])', r"\1", inner)  # only \" and \\; other escapes stay as written
     return raw
 
 

@@ -129,7 +129,8 @@ class CheckHandovers(unittest.TestCase):
 
     def test_escaped_quotes_keep_the_whole_value(self):
         for raw, want in (("'provider''s API ships # all parts'  # note", "provider's API ships # all parts"),
-                          ('"the \\"v2\\" runtime ships" # note', 'the "v2" runtime ships')):
+                          ('"the \\"v2\\" runtime ships" # note', 'the "v2" runtime ships'),
+                          ('"first\\nsecond c:\\\\x"', 'first\\nsecond c:\\x')):
             with self.subTest(raw=raw):
                 code, out = self.repo().standard(fields={"trigger": raw}).result()
                 self.assertEqual(code, 0, out["failures"])
