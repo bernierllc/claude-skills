@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-04T03:37:50.162588+00:00",
+  "generatedAt": "2026-12-04T04:36:25.842314+00:00",
   "skills": {
     "adversarial-review": {
       "version": "2.8.0",
@@ -98,6 +98,11 @@
     "orchata": {
       "version": "2.1.0",
       "description": "Use when the user wants a task or project planned and executed end-to-end with multi-agent orchestration — \"orchestrate this\", \"/orchata\", \"plan and build this\", \"run this with subagents\", or any request to take a feature/project from intake through planning, parallel implementation, and verification while only involving the human for items that genuinely need their hands. Encodes intake questions, model-tier selection, escalation punch lists, and a self-improvement friction loop (through the feedback-loop skill).",
+      "author": "Bernier LLC"
+    },
+    "plan-labels": {
+      "version": "1.0.0",
+      "description": "Use when a repo keeps plan files (plans/, .plans/, docs/**/plans/, packages/*/plans/) and needs every plan to carry a valid status label, an owner and a ROADMAP link, when wiring the plan-label lint into a repo's CI and pre-commit hook, or when a commit or CI run fails with a `[status]`, `[owner]`, `[done]`, `[listed]`, `[label-location]` or `[pseudo-label]` plan-labels error. One stdlib Python check, run whole-tree in CI and on the git index at pre-commit, with a --report mode for sweeps.",
       "author": "Bernier LLC"
     },
     "plan-review": {
