@@ -54,6 +54,18 @@ jobs:
         working-directory: playwright-test-generator/scripts
         run: npm test
 
+  probe-jail:
+    # Linux has no jail (the env line refuses there), so the leak checks run only here. Free on a public repo.
+    name: adversarial-review probe jail (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: adversarial-review tests with the jail required
+        env:
+          PROBE_JAIL_REQUIRED: "1"
+        run: python3 -B -m unittest discover -v -s adversarial-review/tests -p 'test_*.py'
+
   consistency:
     name: Version + manifest consistency
     runs-on: ubuntu-latest

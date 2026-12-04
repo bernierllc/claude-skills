@@ -8,8 +8,9 @@ read-only reviewer probe got past its stub and sent a live DELETE through the re
 - the env line itself: the bash block in that section is executed. A probe run through it must find no gh, see
   no GH_TOKEN/GITHUB_TOKEN (even when the caller exports them), get a fresh HOME, never call a credential helper
   from a repo's own config, open no network connection (loopback included), still run git, and reach a stub gh
-  only when the probe prepends a fixture directory. Where no network jail works (some Linux runners), the line
+  only when the probe prepends a fixture directory. Where no network jail works (every host but macOS), the line
   must refuse with exit 99 and run nothing. Each mutation of the block must produce a real leak.
+  PROBE_JAIL_REQUIRED=1 (the macOS CI lane) fails instead of skipping when no jail works.
 """
 import os
 import re
@@ -93,6 +94,7 @@ BLOCK_MUTATIONS = {
     "gh linked into the probe PATH": ("for t in bash sh", "for t in gh bash sh", "gh", "gh"),
     "credential helper reset dropped": (" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=", "", "credential", "jail"),
     "jail dropped from the probe": ('"${probe_jail[@]}" bash --noprofile', "bash --noprofile", "network", "jail"),
+    "jail dropped, unix socket": ('"${probe_jail[@]}" bash --noprofile', "bash --noprofile", "unix", "jail"),
 }
 
 
@@ -122,6 +124,10 @@ class Fixtures:
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(8)
         self.port = self.listener.getsockname()[1]
+        self.sock_path = str(Path(self.tmp.name) / "agent.sock")  # stands in for an ssh-agent or Docker socket
+        self.unix = socket.socket(socket.AF_UNIX)
+        self.unix.bind(self.sock_path)
+        self.unix.listen(8)
         self.repo = Path(self.tmp.name) / "repo"
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
         subprocess.run(["git", "-C", str(self.repo), "config", "credential.helper",
@@ -130,6 +136,7 @@ class Fixtures:
 
     def __exit__(self, *exc):
         self.listener.close()
+        self.unix.close()
         self.tmp.cleanup()
 
 
@@ -141,13 +148,14 @@ def leaks(block, fx):
         "home": 'echo "$HOME"',
         "credential": f"printf 'protocol=https\\nhost=example.com\\n\\n' | git -C {fx.repo} credential fill 2>/dev/null || true",
         "network": f"python3 -c 'import socket; socket.create_connection((\"127.0.0.1\", {fx.port}), 2); print(\"connected\")' 2>/dev/null || true",
+        "unix": f"python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"{fx.sock_path}\"); print(\"connected\")' 2>/dev/null || true",
     }
     real_home = os.path.expanduser("~")
     leaked = set()
     for name, cmd in checks.items():
         out = run_probe(block, cmd).stdout.strip()
         if (name == "token" and "leak-check" in out) or (name == "gh" and out) or (name == "home" and out == real_home) \
-                or (name == "credential" and "SENTINEL-CRED" in out) or (name == "network" and out == "connected"):
+                or (name == "credential" and "SENTINEL-CRED" in out) or (name in ("network", "unix") and out == "connected"):
             leaked.add(name)
     return leaked
 
@@ -155,6 +163,12 @@ def leaks(block, fx):
 BLOCK = env_block(DOC)
 HAVE_TOOLS = bool(shutil.which("bash") and shutil.which("git") and shutil.which("python3"))
 JAIL = HAVE_TOOLS and jail_works(BLOCK)
+
+
+class JailRequired(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("PROBE_JAIL_REQUIRED") == "1", "only the macOS CI lane requires the jail")
+    def test_jail_works_here(self):
+        self.assertTrue(JAIL, "PROBE_JAIL_REQUIRED=1 but the env line found no working network jail")
 
 
 class RuleText(unittest.TestCase):
