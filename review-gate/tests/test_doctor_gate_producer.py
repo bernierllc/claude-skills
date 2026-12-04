@@ -120,8 +120,8 @@ PROBE = f"repos/{REPO}/contents/{YML}?ref=main"
 
 class DoctorJobDrift(unittest.TestCase):
     """5.2.0: the opt-in doctor workflow is compared too, so a hand edit (e.g. the runner) is seen before --force
-    reverts it; every privileged template reads its runner from vars.CI_RUNNER, and the doctor job, which runs
-    PR code, stays GitHub-hosted so it never shares a self-hosted runner with them."""
+    reverts it. 5.2.1: no template job reads vars.CI_RUNNER; every job holds a credential or runs PR code, so all
+    stay GitHub-hosted."""
     DOCTOR_WF_REL = ".github/workflows/review-gate-doctor.yml"
 
     def doctor(self, files):
@@ -141,16 +141,19 @@ class DoctorJobDrift(unittest.TestCase):
         proc = self.doctor({YML: GATE_YML, self.DOCTOR_WF_REL: edited})
         self.assertTrue(any(self.DOCTOR_WF_REL in ln and "CI_RUNNER" in ln for ln in lines(proc, "WARN ")), proc.stdout)
 
-    def test_every_template_job_reads_the_runner_variable(self):
+    def test_no_template_job_reads_the_runner_variable(self):
+        # 5.2.1: every review-gate job holds a write token or GATE_REFRESH_APP_* secrets (or, the doctor, runs PR code),
+        # so each stays on a GitHub-hosted runner; vars.CI_RUNNER may name a third-party or self-hosted one (ops#267)
+        hosted = {"ubuntu-latest", "ubuntu-24.04"}
         for tpl in sorted((SKILL / "templates").glob("*.yml")):
-            for ln in tpl.read_text().splitlines():
-                if ln.strip().startswith("runs-on:"):
-                    with self.subTest(template=tpl.name):
-                        if tpl.name == "review-gate-doctor.yml":
-                            # runs PR code: must never land on the privileged jobs' (possibly self-hosted) runner
-                            self.assertEqual(ln.strip(), "runs-on: ubuntu-latest")
-                        else:
-                            self.assertIn("vars.CI_RUNNER ||", ln)
+            text = tpl.read_text()
+            with self.subTest(template=tpl.name):
+                self.assertNotIn("vars.CI_RUNNER", text)
+                labels = [ln.split("runs-on:", 1)[1].split("#", 1)[0].strip()
+                          for ln in text.splitlines() if ln.strip().startswith("runs-on:")]
+                self.assertTrue(labels)
+                for label in labels:
+                    self.assertIn(label, hosted)
 
 
 @unittest.skipUnless(SCAN_TEMPLATE.is_file(), "nevar-security-review not beside this skill (a consuming repo)")
