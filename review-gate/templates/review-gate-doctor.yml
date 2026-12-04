@@ -22,6 +22,8 @@ permissions:
 
 jobs:
   doctor:
+    # GitHub-hosted on purpose: this job runs the PR's own code, so it never shares CI_RUNNER's runner with the
+    # privileged gate and refresh jobs (a persistent self-hosted host would let a PR reach their credentials)
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
