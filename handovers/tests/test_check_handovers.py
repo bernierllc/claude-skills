@@ -127,6 +127,14 @@ class CheckHandovers(unittest.TestCase):
                 self.assertEqual(code, 0, out["failures"])
                 self.assertEqual(len(out["open"]), 1)
 
+    def test_escaped_quotes_keep_the_whole_value(self):
+        for raw, want in (("'provider''s API ships # all parts'  # note", "provider's API ships # all parts"),
+                          ('"the \\"v2\\" runtime ships" # note', 'the "v2" runtime ships')):
+            with self.subTest(raw=raw):
+                code, out = self.repo().standard(fields={"trigger": raw}).result()
+                self.assertEqual(code, 0, out["failures"])
+                self.assertEqual(out["open"][0]["trigger"], want)
+
     def test_git_subdirectory_root_skips_ignored_files(self):
         repo = self.repo(git=True)
         repo.write(".gitignore", "app/ignored/\n").write("app/ignored/example.ts", "// INTERIM(hov:x-y)\n")

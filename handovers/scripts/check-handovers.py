@@ -61,10 +61,26 @@ def parse_frontmatter(text):
     return None  # unterminated block
 
 
+def _closing_quote(raw):
+    """Index of the quote closing raw[0], honouring YAML's '' (single) and \\" (double) escapes; -1 if unclosed."""
+    q, i = raw[0], 1
+    while i < len(raw):
+        if q == '"' and raw[i] == "\\":
+            i += 2
+            continue
+        if raw[i] == q:
+            if q == "'" and raw[i + 1:i + 2] == "'":
+                i += 2
+                continue
+            return i
+        i += 1
+    return -1
+
+
 def _strip_comment(raw):
     raw = raw.strip()
     if raw[:1] and raw[:1] in "'\"":
-        end = raw.find(raw[0], 1)
+        end = _closing_quote(raw)
         return raw[:end + 1] if end > 0 else raw  # drop anything after the closing quote, e.g. `"open" # note`
     return re.sub(r"\s+#.*$", "", raw)  # YAML comments need whitespace before `#`; `ifc:a/b#Part` keeps its `#`
 
@@ -72,7 +88,8 @@ def _strip_comment(raw):
 def _scalar(raw):
     raw = _strip_comment(raw)
     if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "'\"":
-        return raw[1:-1]
+        inner = raw[1:-1]
+        return inner.replace("''", "'") if raw[0] == "'" else re.sub(r'\\(.)', r"\1", inner)
     return raw
 
 
