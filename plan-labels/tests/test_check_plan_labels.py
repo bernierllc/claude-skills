@@ -69,6 +69,25 @@ class Classification(Base):
                  "packages/a/b/plans/x.md": "# not packages/*/plans\n"}
         self.assertClean(self.repo(files).check())
 
+    def test_completed_plans_are_archived_and_skipped(self):
+        bad = "no frontmatter, Later\n- [ ] open\n"
+        files = {ROADMAP: listed(), "plans/completed/old.md": bad, "plans/billing/completed/older.md": bad,
+                 "docs/team/plans/completed/x.md": bad}
+        r = self.repo(files)
+        self.assertClean(r.check())
+        r.write({"plans/completed/new.md": bad})
+        r.git("add", "-A")
+        self.assertClean(r.check("--staged"))
+        self.assertIn("1 markdown files", r.check("--report").stdout)  # only the ROADMAP
+
+    def test_node_modules_is_never_walked(self):
+        r = self.repo({ROADMAP: listed("a.md"), "plans/a.md": plan()})
+        bad = "no frontmatter, Tier 2\n"
+        r.write({"packages/x/node_modules/dep/plans/p.md": bad, "plans/node_modules/dep/q.md": bad,
+                 "docs/node_modules/dep/plans/r.md": bad})
+        os.chmod(r.dir / "packages/x/node_modules", 0)  # walking into it would raise: proves it is pruned, not read
+        self.assertClean(r.check())
+
 
 class StatusOwner(Base):
     def test_each_valid_status(self):
@@ -100,6 +119,17 @@ class Done(Base):
 
     def test_closed_and_fenced_tasks_pass(self):
         body = "# p\n\n- [x] ok\n- [X] ok\n\n```\n- [ ] fenced\n```\n~~~\n* [ ] tilde\n~~~\n"
+        self.assertClean(self.one(plan(status="done", body=body)).check())
+
+    def test_inner_shorter_fence_does_not_close_a_longer_one(self):
+        body = "# p\n\n````md\n```\n- [ ] inside the outer fence\n```\n- [ ] still inside\n````\n"
+        self.assertClean(self.one(plan(status="done", body=body)).check())
+        after = body + "- [ ] outside\n"
+        self.assertRule(self.one(plan(status="done", body=after)).check(), "done", "a.md:14")
+
+    def test_fence_closes_only_on_bare_same_char_run(self):
+        # "```js" inside is not a closer (has an info string); a tilde run never closes a backtick fence
+        body = "# p\n\n```\n```js\n~~~\n- [ ] inside\n```\n"
         self.assertClean(self.one(plan(status="done", body=body)).check())
 
     def test_open_task_under_approved_is_fine(self):

@@ -23,7 +23,12 @@ STATUSES = ("approved", "future", "backlog", "done", "superseded")
 REFERENCE_SUFFIXES = ("-spec.md", "-inventory.md", "-notes.md")
 NOT_PLANS = ("ROADMAP.md", "README.md")
 
-FENCE = re.compile(r"^\s*(```|~~~)")
+# CommonMark fences, matching tools' planning-graph linesOf (notion-sync-check): open at a run of 3+ backticks or
+# tildes (a backtick fence's info string has no backtick); close only at a run of the same character, at least as
+# long, with nothing after it.
+OPEN_FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+CLOSE_FENCE = re.compile(r"^\s*(`{3,}|~{3,})[ \t]*$")
+SKIP_DIRS = ("archive", "completed", "node_modules")  # archived plans are out of scope; node_modules is never a plan
 HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
 OPEN_TASK = re.compile(r"^\s*([-*+]|\d+[.)])\s+\[ \]")
 LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.*)$")
@@ -59,7 +64,7 @@ class WorkTree:
             if not os.path.isdir(base):
                 continue
             for d, dirs, names in os.walk(base, onerror=_walk_error):  # followlinks=False: symlinked dirs skipped
-                dirs[:] = [x for x in dirs if x != ".git"]
+                dirs[:] = [x for x in dirs if x != ".git" and x not in SKIP_DIRS]
                 for n in names:
                     self.files.add(posixpath.relpath(os.path.join(d, n), root).replace(os.sep, "/"))
 
@@ -117,7 +122,7 @@ def head_version(path: str) -> str | None:
 def plans_root(path: str) -> str | None:
     """The scan-root directory holding `path`, or None when the path is outside every scan root or archived."""
     parts = path.split("/")
-    if "archive" in parts[:-1]:
+    if any(d in SKIP_DIRS for d in parts[:-1]):
         return None
     if len(parts) >= 2 and parts[0] in ("plans", ".plans"):
         return parts[0]
@@ -173,15 +178,19 @@ def body_lines(text: str):
     """(line number, line) for every line after the frontmatter that is outside a fenced code block."""
     _, start = frontmatter(text)
     lines = text.lstrip("﻿").split("\n")
-    fence = None
+    fence = None  # the opening run, e.g. "````"
     for i in range(start, len(lines)):
         line = lines[i]
-        m = FENCE.match(line)
-        if m:
-            fence = None if fence == m.group(1) else (fence or m.group(1))
+        if fence:
+            m = CLOSE_FENCE.match(line)
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
+                fence = None
             continue
-        if fence is None:
-            yield i + 1, line
+        m = OPEN_FENCE.match(line)
+        if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            fence = m.group(1)
+            continue
+        yield i + 1, line
 
 
 def links(text: str, src: str) -> list[tuple[int, str]]:
