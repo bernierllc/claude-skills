@@ -1,7 +1,7 @@
 ---
 name: adversarial-review
 description: Run the adversarial PR review loop with Codex-first spend and inline line-item PR comments. Use whenever you open or push a PR, say a PR is ready, hand work to a traffic cop, need a code review, or fall through reviewers after Codex/Cursor quota failures. Prefer this skill over remembering review order from AGENTS.md prose.
-version: 2.7.1
+version: 2.8.0
 author: Bernier LLC
 ---
 
@@ -72,6 +72,10 @@ When a PR's `Security Scan` is not green, name the state and route it to its own
 - `hosted-scan-refused`: the spend owner renews the hosted scanner's quota or credentials, or decides. No hosted scanner is installed by default.
 
 The lane reports the aggregate with every lower-ranked failing state it can mask, so one message may name several owners. Details: `review-gate` ("Turning the lane on").
+
+## Interim builds (handovers)
+
+An interim PR (code built in a consuming repo to stand in for a service that has not shipped the part yet) with no handover file, no `INTERIM(hov:<service>-<slug>)` marker in its seam, or no seam contract test is blocked: raise it as a P1 citing the `handovers` skill. When the repo runs `check-handovers`, its failures are P1s too.
 
 ## Batched findings
 
