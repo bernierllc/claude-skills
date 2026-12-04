@@ -155,6 +155,21 @@ def _entries(w, repo, path, ref):
     return {e["name"]: e for e in listing}
 
 
+def _workflows(w, repo, ref):
+    """The default branch's .github/workflows listing; {} only when its absence is positively established.
+
+    A bare "HTTP 404" is not enough: GitHub also answers 404 for an unknown ref and for a token without access, and
+    reading those as "no workflows" would turn the lane off. So a 404 counts as an absent directory only when the
+    repository root is readable at the same ref (the repo, the ref and the token are then all fine)."""
+    try:
+        return _entries(w, repo, ".github/workflows", ref)
+    except w.Ambiguous as exc:
+        if "HTTP 404" not in str(exc):
+            raise
+        _entries(w, repo, "", ref)  # raises (so the lane fails closed) when the root is not readable at `ref` either
+        return {}
+
+
 def _listing(w, path, key):
     """Every item of a paginated GitHub listing, or w.Ambiguous when the pages are malformed or short."""
     pages = w._api_json(path, "--paginate", "--slurp")
@@ -532,12 +547,7 @@ def main():
                 print(f"ADVISORY/UNVERIFIED (model review, not evidence): {line.strip()}")
         claimed = claims(body)
         now = now_utc()
-        try:
-            workflows = _entries(w, repo, ".github/workflows", ref)
-        except w.Ambiguous as exc:
-            if "HTTP 404" not in str(exc):
-                raise
-            workflows = {}  # no workflows directory: the lane is simply not enabled (as remote_policy reads a missing dir)
+        workflows = _workflows(w, repo, ref)
         active = "review-gate-security-scan.yml" in workflows  # (f) default branch only
         why = (_gate_file(w, repo, ref, workflows) or verdict(w, detector, repo, pr, pull, head, ref, workflows, now)
                if active else None)

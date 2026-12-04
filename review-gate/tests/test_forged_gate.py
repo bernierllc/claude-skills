@@ -133,6 +133,11 @@ if "/contents/.claude" in path:  # the policy revision's merge-guard directory: 
     if listing is None:
         print("gh: Not Found (HTTP 404)", file=sys.stderr); sys.exit(1)
     print(json.dumps(listing)); sys.exit(0)
+if path.split("?")[0].endswith("/contents/"):  # the repository root listing, keyed "?ref=<ref>"
+    listing = fixture.get("contents", {}).get("?" + path.split("?", 1)[1], [{"name": "README.md", "type": "file", "sha": "0" * 40}])
+    if isinstance(listing, dict) and "http" in listing:
+        print(f"gh: error (HTTP {listing['http']})", file=sys.stderr); sys.exit(1)
+    print(json.dumps(listing)); sys.exit(0)
 if "/contents/.github" in path:  # the security lane's directory listings, keyed by "<dir>?ref=<ref>"
     key = path.split("/contents/", 1)[1]
     default = ([{"name": "review-gate.yml", "type": "file", "sha": "0" * 40}] if key.startswith(".github/workflows?")
