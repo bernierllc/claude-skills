@@ -1,0 +1,188 @@
+"""install-workflow.py refusals and writes, and the hooks.json pre-commit command in real git repos."""
+from __future__ import annotations
+
+import json
+import os
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(__file__))
+from helpers import GIT_ENV, SKILL, Repo, plan  # noqa: E402
+
+GOOD = {"plans/a.md": plan(), "plans/ROADMAP.md": "- [a](a.md)\n"}
+HOOK = next(h for h in json.loads((SKILL / "hooks.json").read_text())["git"] if h["hook_name"] == "pre-commit")
+
+
+class Base(unittest.TestCase):
+    def repo(self, files=None) -> Repo:
+        r = Repo(files)
+        self.addCleanup(r.close)
+        return r
+
+
+class Install(Base):
+    def test_installs_skill_and_workflow_with_default_branch(self):
+        r = self.repo(GOOD)
+        p = r.install()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        vendored = r.dir / ".claude/skills/plan-labels"
+        self.assertTrue((vendored / "scripts/check-plan-labels.py").is_file())
+        self.assertTrue((vendored / "SKILL.md").is_file())
+        self.assertFalse((vendored / "tests").exists())
+        wf = (r.dir / ".github/workflows/plan-labels.yml").read_text()
+        self.assertIn("branches: [main]", wf)  # no origin/HEAD: falls back to main, with a note
+        self.assertNotIn("__DEFAULT_BRANCH__", wf)
+        self.assertIn("origin/HEAD is not set", p.stdout)
+        self.assertEqual(r.check().returncode, 0)
+
+    def test_default_branch_from_origin_head(self):
+        r = self.repo(GOOD)
+        r.git("update-ref", "refs/remotes/origin/trunk", "HEAD")
+        r.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        self.assertEqual(r.install().returncode, 0)
+        self.assertIn("branches: [trunk]", (r.dir / ".github/workflows/plan-labels.yml").read_text())
+
+    def test_rerun_keeps_existing_and_force_replaces(self):
+        r = self.repo(GOOD)
+        r.install()
+        checker = r.dir / ".claude/skills/plan-labels/scripts/check-plan-labels.py"
+        checker.write_text("# edited\n")
+        p = r.install()
+        self.assertIn("already exists", p.stdout)
+        self.assertIn("unchanged", p.stdout)
+        self.assertEqual(checker.read_text(), "# edited\n")
+        self.assertEqual(r.install("--force").returncode, 0)
+        self.assertEqual(checker.read_bytes(), (SKILL / "scripts/check-plan-labels.py").read_bytes())
+        self.assertFalse((r.dir / ".claude/skills/.plan-labels.old").exists())
+
+    def test_refuses_non_scan_root_plans_dir(self):
+        r = self.repo({"planning/x.md": "# a plan\n"})
+        p = r.install()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("planning/", p.stderr)
+        self.assertFalse((r.dir / ".github").exists())
+        self.assertFalse((r.dir / ".claude").exists())
+
+    def test_plan_named_dir_without_markdown_is_fine(self):
+        self.assertEqual(self.repo({"planner/x.py": "x = 1\n"}).install().returncode, 0)
+
+    def test_refuses_gitignored_plans_dir(self):
+        r = self.repo({".gitignore": "/plans/\n"})
+        r.write(GOOD)
+        p = r.install()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("ignored by git", p.stderr)
+        self.assertFalse((r.dir / ".claude").exists())
+
+    def test_refuses_symlinked_destination(self):
+        r = self.repo(GOOD)
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(outside, ignore_errors=True))
+        os.symlink(outside, r.dir / ".claude")
+        p = r.install()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("symlink", p.stderr)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertFalse((r.dir / ".github").exists())
+
+    def test_refuses_file_where_directory_goes(self):
+        r = self.repo({**GOOD, ".github": "not a dir\n"})
+        p = r.install()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("not a directory", p.stderr)
+        self.assertFalse((r.dir / ".claude").exists())
+
+    def test_bad_args_exit_2(self):
+        self.assertEqual(self.repo().install("--bogus").returncode, 2)
+
+
+class Hook(Base):
+    """The pre-commit command from hooks.json, installed as .git/hooks/pre-commit."""
+
+    def install_hook(self, r: Repo, trailer: str = "") -> None:
+        hook = r.dir / ".git/hooks/pre-commit"
+        hook.write_text(f"#!/bin/sh\n{HOOK['command']}\n{trailer}")
+        hook.chmod(hook.stat().st_mode | stat.S_IEXEC)
+
+    def commit(self, r: Repo, path_env: str | None = None):
+        env = dict(GIT_ENV)
+        if path_env is not None:
+            env["PATH"] = path_env
+        import subprocess
+        return subprocess.run(["git", "commit", "-qm", "x"], cwd=r.dir, env=env, capture_output=True, text=True)
+
+    def vendored_repo(self) -> Repo:
+        r = self.repo(GOOD)
+        self.assertEqual(r.install().returncode, 0)
+        r.git("add", "-A")
+        r.git("commit", "-qm", "vendor")
+        return r
+
+    def test_bad_plan_blocks_commit_even_with_a_later_true(self):
+        r = self.vendored_repo()
+        self.install_hook(r, trailer="true\n")
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        p = self.commit(r)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("[status]", p.stdout + p.stderr)
+
+    def test_good_plan_commits(self):
+        r = self.vendored_repo()
+        self.install_hook(r)
+        r.write({"plans/b.md": plan(), "plans/ROADMAP.md": "- [a](a.md)\n- [b](b.md)\n"})
+        r.git("add", "-A")
+        p = self.commit(r)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_no_copy_and_no_aec_fails_with_install_hint(self):
+        r = self.repo(GOOD)  # nothing vendored
+        self.install_hook(r)
+        r.write({"plans/b.md": plan()})
+        r.git("add", "-A")
+        git_dir = os.path.dirname(os.popen("command -v git").read().strip())
+        p = self.commit(r, path_env=f"{git_dir}:/usr/bin:/bin")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("aec install skill plan-labels", p.stderr)
+
+    def test_linked_worktree_without_copy_fails(self):
+        r = self.repo(GOOD)
+        self.install_hook(r)  # hooks are shared with linked worktrees
+        wt = Path(tempfile.mkdtemp()) / "wt"
+        self.addCleanup(lambda: __import__("shutil").rmtree(wt.parent, ignore_errors=True))
+        r.git("worktree", "add", "-q", str(wt), "-b", "side")
+        (wt / "plans/b.md").write_text("# bad\n")
+        import subprocess
+        git_dir = os.path.dirname(os.popen("command -v git").read().strip())
+        env = {**GIT_ENV, "PATH": f"{git_dir}:/usr/bin:/bin"}
+        subprocess.run(["git", "add", "-A"], cwd=wt, env=env, check=True)
+        p = subprocess.run(["git", "commit", "-qm", "x"], cwd=wt, env=env, capture_output=True, text=True)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("no checker found", p.stderr)
+
+    def test_aec_fallback_passes_exit_codes_through(self):
+        r = self.repo(GOOD)
+        self.install_hook(r)
+        bindir = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(bindir, ignore_errors=True))
+        aec = bindir / "aec"
+        git_dir = os.path.dirname(os.popen("command -v git").read().strip())
+        r.write({"plans/b.md": plan()})
+        r.git("add", "-A")
+        for rc, ok, msg in ((0, True, ""), (1, False, ""), (2, False, "could not run (exit 2)")):
+            with self.subTest(rc=rc):
+                aec.write_text(f"#!/bin/sh\necho \"aec $*\" >&2\nexit {rc}\n")
+                aec.chmod(0o755)
+                p = self.commit(r, path_env=f"{bindir}:{git_dir}:/usr/bin:/bin")
+                self.assertEqual(p.returncode == 0, ok, p.stderr)
+                self.assertIn("run-script skill:plan-labels check-plan-labels.py -- --staged", p.stderr)
+                self.assertIn(msg, p.stderr)
+                if ok:
+                    r.git("reset", "-q", "--soft", "HEAD~1")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -97,6 +97,10 @@ jobs:
         # Fixture repos in temp dirs; -B keeps bytecode out of the skill directory.
         run: python3 -B -m unittest discover -s handovers/tests -p 'test_*.py'
 
+      - name: plan-labels tests
+        # Real temp git repos (index, merges, worktrees, the pre-commit hook); -B keeps bytecode out of the skill.
+        run: python3 -B -m unittest discover -s plan-labels/tests -p 'test_*.py'
+
       - name: nevar-security-review tests
         # Fixture apps serve on 127.0.0.1 only; nothing leaves the runner.
         run: python3 -I -m unittest discover -s nevar-security-review/tests -p 'test_*.py'

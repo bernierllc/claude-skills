@@ -1,0 +1,11 @@
+{
+  "version": "1.0.0",
+  "hooks": [],
+  "git": [
+    {
+      "id": "plan-labels-pre-commit",
+      "hook_name": "pre-commit",
+      "command": "( s=.claude/skills/plan-labels/scripts/check-plan-labels.py; if [ -f \"$s\" ]; then python3 \"$s\" --staged; elif command -v aec >/dev/null 2>&1; then aec run-script skill:plan-labels check-plan-labels.py -- --staged || { rc=$?; [ \"$rc\" -eq 1 ] || echo \"plan-labels: the check could not run (exit $rc). Install it: aec install skill plan-labels\" >&2; exit \"$rc\"; }; else echo \"plan-labels: no checker found (no $s and no aec on PATH). Install it: aec install skill plan-labels\" >&2; exit 1; fi ) || exit 1"
+    }
+  ]
+}
