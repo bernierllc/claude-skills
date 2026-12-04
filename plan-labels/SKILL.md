@@ -1,7 +1,7 @@
 ---
 name: plan-labels
 description: Use when a repo keeps plan files (plans/, .plans/, docs/**/plans/, packages/*/plans/) and needs every plan to carry a valid status label, an owner and a ROADMAP link, when wiring the plan-label lint into a repo's CI and pre-commit hook, or when a commit or CI run fails with a `[status]`, `[owner]`, `[done]`, `[listed]`, `[label-location]` or `[pseudo-label]` plan-labels error. One stdlib Python check, run whole-tree in CI and on the git index at pre-commit, with a --report mode for sweeps.
-version: 1.0.1
+version: 1.1.0
 author: Bernier LLC
 ---
 
@@ -65,6 +65,7 @@ From the repo root:
 python3 .claude/skills/plan-labels/scripts/check-plan-labels.py            # whole working tree (CI)
 python3 .claude/skills/plan-labels/scripts/check-plan-labels.py --staged   # what the commit will contain (pre-commit)
 python3 .claude/skills/plan-labels/scripts/check-plan-labels.py --report   # counts per rule, always exit 0
+python3 .claude/skills/plan-labels/scripts/check-plan-labels.py --enable   # turn on the blocking pre-commit hook (see below)
 ```
 
 Exit codes: `0` clean, `1` violations, `2` the check itself could not run (unreadable file, git error, bad flag). A crash never reads as clean.
@@ -89,17 +90,24 @@ Each violation prints as `path:line: [rule] message. Fix: ...`.
 
    An existing copy is kept unless you pass `--force`.
 3. Run `--report`, fix what it lists (or get the repo's plan sweep to 0 first), then commit both paths. CI runs the committed copy, so a change to the checker is checked by itself.
-4. Install the pre-commit hook: `aec` installs the `git` entry in this skill's `hooks.json` into the repo's active hooks directory.
+4. Install the pre-commit hook: `aec` installs the `git` entry in this skill's `hooks.json` into the repo's active hooks directory. It starts in report-only mode, so installing it never blocks a commit.
+5. Once `--report` reads 0 violations, enable enforcement: run `--enable` and commit the marker file it writes (below).
+
+### The enforce marker
+
+The pre-commit hook blocks only in a repo that has opted in by committing `.claude/skills/plan-labels/enforce`. Without that file the hook runs `--report`, prints the counts and a one-line note to stderr, and lets the commit through. A fresh install on a repo whose plans are not yet clean therefore cannot block anyone.
+
+`check-plan-labels.py --enable` is the only supported way to create the marker. It checks the whole working tree first and refuses (exit 1, listing every violation) while any remain. It also refuses (exit 2) when git ignores the marker path, since an ignored marker would never be committed. On a clean tree it writes the file and names it; commit it. `install-workflow.py --force` keeps an existing marker when it refreshes the vendored copy. To stop enforcing, delete the marker and commit that.
 
 ### The pre-commit hook
 
-The hook runs, in order:
+The hook picks its mode from the enforce marker: `--staged` (blocking) when `.claude/skills/plan-labels/enforce` exists, else `--report`. It then runs, in order:
 
-1. the committed copy at `.claude/skills/plan-labels/scripts/check-plan-labels.py --staged`;
-2. else `aec run-script skill:plan-labels check-plan-labels.py -- --staged`;
-3. else it fails, naming the install command.
+1. the committed copy at `.claude/skills/plan-labels/scripts/check-plan-labels.py`;
+2. else `aec run-script skill:plan-labels check-plan-labels.py -- <mode>`;
+3. else it reports that no checker was found, naming the install command.
 
-It runs in a subshell ending `|| exit 1`, so a failing check cannot be masked by a later command in the same hook file. A checker that cannot run (exit 2, or aec reporting the skill is not installed) fails the commit and says why.
+All of its output goes to stderr. In enforce mode it runs in a subshell ending `|| exit 1`, so a failing check cannot be masked by a later command in the same hook file, and a checker that cannot run (exit 2, aec reporting the skill is not installed, or no checker at all) fails the commit and says why. In report-only mode nothing fails the commit: a checker that cannot run is still named on stderr, next to the note on how to enable enforcement.
 
 ## A repo that already validates plans
 

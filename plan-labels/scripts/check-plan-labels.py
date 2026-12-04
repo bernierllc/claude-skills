@@ -5,6 +5,8 @@ Usage:
   check-plan-labels.py            check the whole working tree (CI runs this)
   check-plan-labels.py --staged   check the tree the commit will produce, read from the git index (pre-commit)
   check-plan-labels.py --report   print counts per rule and exit 0 (sweeps use it to measure)
+  check-plan-labels.py --enable   write the enforce marker that makes the pre-commit hook block, only when the
+                                  whole tree checks clean; commit the marker it names
 
 Exit codes: 0 clean, 1 violations, 2 the check itself failed (unreadable file, bad flag, git error), so a crash
 never reads as clean. Python 3.9+, stdlib only. Run from the repo root.
@@ -28,6 +30,7 @@ NOT_PLANS = ("ROADMAP.md", "README.md")
 # long, with nothing after it.
 OPEN_FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 CLOSE_FENCE = re.compile(r"^\s*(`{3,}|~{3,})[ \t]*$")
+ENFORCE_MARKER = ".claude/skills/plan-labels/enforce"  # committed opt-in: the pre-commit hook blocks only when present
 SKIP_DIRS = ("archive", "completed", "node_modules")  # archived plans are out of scope; node_modules is never a plan
 HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
 OPEN_TASK = re.compile(r"^\s*([-*+]|\d+[.)])\s+\[ \]")
@@ -392,10 +395,36 @@ def touches_scan_root() -> bool:
     return any(plans_root(p) for p in out.split("\0") if p)
 
 
+def enable(res: Result) -> int:
+    """Write the enforce marker, but only on a clean whole tree: enforcing over an unclean baseline blocks every
+    commit that touches a plan."""
+    if res.violations:
+        for path, n, rule, msg, _ in sorted(res.violations):
+            print(f"{path}:{n}: [{rule}] {msg}")
+        print(f"plan-labels: not enabled: {len(res.violations)} violation(s). Fix them until --report reads 0, "
+              "then rerun --enable.", file=sys.stderr)
+        return 1
+    try:
+        ign = subprocess.run(["git", "check-ignore", "-q", "--no-index", ENFORCE_MARKER], capture_output=True)
+        if ign.returncode not in (0, 1):
+            raise CheckError(f"git check-ignore failed: {ign.stderr.decode(errors='replace').strip()}")
+        if ign.returncode == 0:
+            raise CheckError(f"{ENFORCE_MARKER} is ignored by git, so it could not be committed. "
+                             f"`git check-ignore -v --no-index {ENFORCE_MARKER}` names the rule")
+        os.makedirs(os.path.dirname(ENFORCE_MARKER), exist_ok=True)
+        with open(ENFORCE_MARKER, "w", encoding="utf-8") as f:
+            f.write("plan-labels: the pre-commit hook blocks plan-label violations while this file is committed.\n")
+    except (CheckError, OSError) as e:
+        print(f"check-plan-labels: error: {e}", file=sys.stderr)
+        return 2
+    print(f"plan-labels: enabled. Commit {ENFORCE_MARKER}; from then on the pre-commit hook blocks violations.")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     flags = set(argv)
-    unknown = flags - {"--staged", "--report"}
-    if unknown or len(argv) != len(flags):
+    unknown = flags - {"--staged", "--report", "--enable"}
+    if unknown or len(argv) != len(flags) or ("--enable" in flags and len(flags) > 1):
         print(f"check-plan-labels: unknown or repeated argument(s): {' '.join(sorted(unknown) or argv)}\n{__doc__}",
               file=sys.stderr)
         return 2
@@ -412,6 +441,8 @@ def main(argv: list[str]) -> int:
         print(f"check-plan-labels: error: {e}", file=sys.stderr)
         return 2
     plans = sum(1 for p in tree.files if p.endswith(".md") and plans_root(p))
+    if "--enable" in flags:
+        return enable(res)
     if "--report" in flags:
         counts = Counter(v[2] for v in res.violations)
         print(f"plan-labels report: {plans} markdown files under scan roots, {len(res.violations)} violations")
