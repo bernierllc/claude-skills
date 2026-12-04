@@ -3,14 +3,16 @@
 #
 # Runs this repo's OWN vendored doctor (.claude/skills/review-gate, committed by `aec install skill
 # review-gate`) with --strict: fails when review-gate.yml or a vendored scripts/ file is missing or differs
-# from that copy of the skill. Nothing is cloned or downloaded at run time (3.2.19): the check depends only
-# on this repo's commit, so a claude-skills release never turns it red on its own. To catch a vendored copy
-# that is older than a release, run doctor-review-gate.py from that release; it fails on version parity.
-# Label and ruleset checks stay warnings: the job has no token that can read rulesets.
+# from that copy of the skill. Nothing is cloned at run time, but since 5.0.0 the doctor reads the
+# upstream release's contentDigest, so a claude-skills release turns this job red until the repo
+# re-vendors (`aec install skill review-gate`). Label and ruleset checks stay warnings: the job has no
+# token that can read rulesets.
 #
 # NOT a required check. Making it one is the repo owner's branch-protection decision.
 # Cost: one ~10 s job per PR push. Free on public repos; a private repo is billed 1 minute per run.
-# Safe on pull_request: read-only token, no secrets, and the doctor only reads files (bytes and an AST parse).
+# Trust boundary: this job runs Python from the PR's own head (the vendored doctor), so a PR can change what
+# the doctor does. That is acceptable only because the job has a read-only token and no secrets, and because
+# this check is advisory, not required. Never add a secret, a write permission or a required-check status here.
 name: Review Gate doctor
 
 on: pull_request
@@ -23,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: |

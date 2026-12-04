@@ -191,25 +191,48 @@ SCAN_MARKER_REL = f".github/workflows/{SCAN_MARKER}"
 REFRESH_SECRETS = ("GATE_REFRESH_APP_ID", "GATE_REFRESH_APP_PRIVATE_KEY")
 
 
-def refresh_secret_states(full: str | None) -> None:
-    """NOTE lines naming each refresh App secret (Review Gate Refresh and Security Refresh) as configured, absent or unverified. Names only, never a
-    value, never a failure. Only a complete repo-level listing is believed; a 403, a 404 (an organization-level secret
-    is not listed here either), an unreadable body, a malformed entry or a listing cut at one page is unverified. With
-    no resolvable repository (full is None: gh missing, unauthenticated or no repo) both are unverified."""
+def _secret_names(full: str | None, path: str) -> tuple[set[str] | None, str]:
+    """(names, "") from one complete secrets listing, else (None, why). Names only; values are never readable."""
     if full is None:
-        status, body, reason = None, None, "the repository could not be resolved through gh"
-    else:
-        status, body, reason = gh_api(f"repos/{full}/actions/secrets?per_page=100")
+        return None, "the repository could not be resolved through gh"
+    status, body, reason = gh_api(f"repos/{full}/{path}?per_page=100")
     listed = body.get("secrets") if isinstance(body, dict) else None
     total = body.get("total_count") if isinstance(body, dict) else None
     names = ({i["name"] for i in listed} if all(isinstance(i, dict) and isinstance(i.get("name"), str) for i in listed)
              else None) if isinstance(listed, list) else None
-    complete = status == 200 and names is not None and isinstance(total, int) and total == len(listed)
+    if status == 200 and names is not None and type(total) is int and total == len(listed):  # JSON true/false is not a count
+        return names, ""
+    return None, reason if status != 200 else "the listing is unreadable or incomplete"
+
+
+def refresh_secret_states(full: str | None, security_refresh: bool = False) -> int:
+    """One line per refresh App secret (Review Gate Refresh and Security Refresh use both): configured, absent or
+    unverified, counting repo-level secrets and the organization secrets visible to this repo. Returns the FAIL
+    count: 1 per secret that is absent while Security Refresh is installed, because its scheduled refresh skips the
+    mint with only a warning without them (5.1.0, CS-VENDORED-BEHIND-BLOCKS step 7). Anything else is a NOTE. Only a
+    complete listing is believed: a 403, a 404, an unreadable body, a malformed entry or a listing cut at one page is
+    unverified, and unverified never fails (CI's GITHUB_TOKEN cannot list secrets, so the doctor job would otherwise
+    go red in every repo that vendors Security Refresh)."""
+    repo_names, repo_why = _secret_names(full, "actions/secrets")
+    org_names, org_why = _secret_names(full, "actions/organization-secrets")
+    failures = 0
     for secret in REFRESH_SECRETS:
-        state = ("configured" if secret in names else "absent") if complete else "unverified"
-        why = "" if complete else f" ({reason if status != 200 else 'the listing is unreadable or incomplete'})"
-        print(f"NOTE gate refresh secret {secret} {state}{why}"
-              + (" at repo level; an organization-level secret is not listed here" if state == "absent" else ""))
+        if secret in (repo_names or ()) or secret in (org_names or ()):
+            print(f"NOTE gate refresh secret {secret} configured")
+        elif repo_names is not None and org_names is not None:
+            if security_refresh:
+                failures += 1
+                print(f"FAIL gate refresh secret {secret} absent: neither a repo secret nor an organization secret "
+                      "visible to this repo, and review-gate-security-refresh.yml is installed, so its scheduled "
+                      "refresh skips silently. Grant the organization secret to this repo, or set a repo secret")
+            else:
+                print(f"NOTE gate refresh secret {secret} absent at repo and organization level")
+        else:
+            why = "; ".join(f"{where}: {w}" for where, w in (("repo", repo_why), ("organization", org_why)) if w)
+            print(f"NOTE gate refresh secret {secret} unverified ({why})"
+                  + ("; Security Refresh is installed, so run the doctor with a token that can list secrets"
+                     if security_refresh else ""))
+    return failures
 
 
 def local_checks(root: Path) -> tuple[int, int]:
@@ -359,7 +382,9 @@ def main(argv: list[str] | None = None) -> int:
     root = Path.cwd()
     problems, failures = local_checks(root)
     parity = vendored_skill_parity(root)
-    remote_failures = remote_checks(expect_gate=EXPECT_GATE_FLAG in args)
+    remote_failures = remote_checks(
+        expect_gate=EXPECT_GATE_FLAG in args,
+        security_refresh=(root / ".github" / "workflows" / "review-gate-security-refresh.yml").is_file())
     print(RERUN_HINT)
     if not parity:
         return 1  # a stale vendored skill fails with or without --strict
@@ -370,7 +395,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"FAIL --strict: {problems} workflow/vendored-script problem(s) above")
         return 1
     if remote_failures:
-        print(f"FAIL {remote_failures} required-check problem(s) above")
+        print(f"FAIL {remote_failures} remote check problem(s) above")
         return 1
     return 0
 
@@ -447,21 +472,20 @@ def list_rulesets(full: str) -> tuple[list | None, str]:
         page += 1
 
 
-def remote_checks(*, expect_gate: bool = False) -> int:
-    """Label, ruleset and Review Gate producer checks through gh. Returns the number of FAIL lines printed:
-    only the producer check can fail, and only with --expect-default-branch-gate; everything else warns."""
+def remote_checks(*, expect_gate: bool = False, security_refresh: bool = False) -> int:
+    """Label, ruleset, refresh-secret and Review Gate producer checks through gh. Returns the number of FAIL lines
+    printed: a refresh App secret absent while Security Refresh is installed, or (only with
+    --expect-default-branch-gate) a default branch that cannot produce the required check; everything else warns."""
     if shutil.which("gh") is None:  # the local checks above still ran; the rest needs the GitHub CLI
         print("WARN gh (GitHub CLI) not found; skip label and ruleset checks")
-        refresh_secret_states(None)
-        return 0
+        return refresh_secret_states(None, security_refresh)
     # gh doesn't expand {owner}/{repo} in all versions; resolve explicitly.
     repo = gh("repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner")
     if repo.returncode != 0:
         print("WARN could not resolve repo via gh; skip ruleset check")
-        refresh_secret_states(None)
-        return 0
+        return refresh_secret_states(None, security_refresh)
     full = repo.stdout.strip()
-    refresh_secret_states(full)
+    secret_failures = refresh_secret_states(full, security_refresh)
     labels = gh_json(["label", "list", "-R", full, "--search", MAIN_REVIEW_LABEL, "--json", "name"])
     if not (isinstance(labels, list) and all(isinstance(lb, dict) and isinstance(lb.get("name"), str)
                                              for lb in labels)):
@@ -480,7 +504,7 @@ def remote_checks(*, expect_gate: bool = False) -> int:
     rulesets, reason = list_rulesets(full)
     if rulesets is None:
         print(f"WARN could not list rulesets ({reason}); the ruleset and Review Gate producer checks are skipped")
-        return 0
+        return secret_failures
 
     branch_state = {
         b: {"resolution": False, "gate": False, "seen": False} for b in MERGE_BRANCHES
@@ -587,7 +611,7 @@ def remote_checks(*, expect_gate: bool = False) -> int:
     if other_contexts or gate_branches:
         print("NOTE required checks are read only from rulesets covering main/staging; other branches are out of "
               "scope")
-    return gate_producer_check(full, default_branch, default_known, gate_branches, expect_gate)
+    return secret_failures + gate_producer_check(full, default_branch, default_known, gate_branches, expect_gate)
 
 
 def gate_producer_check(full: str, default_branch: str, default_known: bool, gate_branches: list[str],

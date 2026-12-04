@@ -412,7 +412,9 @@ class DoctorJob(unittest.TestCase):
         self.assertEqual(wf[True], "pull_request")  # YAML 1.1 reads the `on` key as True
         self.assertEqual(wf["permissions"], {"contents": "read"})
         steps = wf["jobs"]["doctor"]["steps"]
-        self.assertEqual(steps[0]["uses"], "actions/checkout@v7")
+        self.assertRegex(steps[0]["uses"], r"^actions/checkout@[0-9a-f]{40}$")  # pinned: the job runs PR-head Python
+        self.assertIn("# Trust boundary:", text)
+        self.assertIn("Never add a secret, a write permission or a required-check status here.", text)
         self.assertEqual(steps[0]["with"], {"persist-credentials": False})
         run = steps[1]["run"]
         self.assertIn("python3 .claude/skills/review-gate/scripts/doctor-review-gate.py --strict", run)
