@@ -200,6 +200,13 @@ class PseudoLabels(Base):
         self.assertClean(p)
         self.assertIn("vendor's own phase name", p.stdout)
 
+    def test_allow_in_frontmatter(self):
+        doc = plan(extra="title: Later phase <!-- plan-labels: allow vendor phase name -->\n")
+        p = self.one(doc).check()
+        self.assertClean(p)
+        self.assertIn("vendor phase name", p.stdout + p.stderr)
+        self.assertRule(self.one(plan(extra="title: Later phase\n")).check(), "pseudo-label", "plans/a.md:4")
+
     def test_allow_without_reason_fails(self):
         p = self.one(plan(body="## Later phase <!-- plan-labels: allow -->\n")).check()
         self.assertRule(p, "allow-reason")

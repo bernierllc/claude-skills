@@ -150,7 +150,7 @@ def frontmatter(text: str) -> tuple[dict[str, object] | None, int]:
 
 
 def unquote(v: str) -> str:
-    v = re.sub(r"\s+#.*$", "", v.strip())
+    v = re.sub(r"\s+#.*$", "", ALLOW.sub("", v).strip())
     return v[1:-1] if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"" else v
 
 
@@ -262,9 +262,11 @@ def check_doc(tree, path: str, text: str, k: str, res: Result) -> None:
                 res.add(path, 1, "done", f"`status: superseded` needs `superseded_by:` naming a file that exists "
                         f"(got '{by or '(missing)'}'). Fix: point it at the successor plan")
     if fm is not None and k in ("plan", "roadmap"):
-        for key, val in fm.items():
-            for v in val if isinstance(val, list) else [val]:
-                check_pseudo(path, 1, f"frontmatter value (`{key}`)", str(v), res)
+        _, end = frontmatter(text)
+        for n, line in enumerate(text.lstrip("\ufeff").split("\n")[1:end - 1], start=2):
+            m = re.match(r"^([A-Za-z0-9_-]+)\s*:(.*)$", line)
+            if m and not allow_state(line, path, n, res):
+                check_pseudo(path, n, f"frontmatter value (`{m.group(1)}`)", m.group(2), res)
     if k not in ("plan", "roadmap"):
         return
     for n, line in body_lines(text):

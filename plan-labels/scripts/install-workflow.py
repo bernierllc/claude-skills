@@ -61,6 +61,8 @@ def dest_problem(skill_root: Path, root: Path, dest: Path) -> str | None:
         blocker = root / ancestor
         if ancestor.parts and os.path.lexists(blocker) and not blocker.is_dir():
             return f"{blocker} exists and is not a directory"
+    if dest == root / VENDORED_SKILL and os.path.lexists(dest) and not dest.is_dir():
+        return f"{dest} exists and is not a directory"
     real, src = dest.resolve(), skill_root.resolve()
     if root.resolve() not in real.parents:
         return f"{real} is outside {root.resolve()}"

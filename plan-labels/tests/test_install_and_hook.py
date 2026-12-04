@@ -110,6 +110,14 @@ class Install(Base):
         self.assertIn("not a directory", p.stderr)
         self.assertFalse((r.dir / ".claude").exists())
 
+    def test_refuses_file_where_skill_directory_goes(self):
+        r = self.repo({**GOOD, ".claude/skills/plan-labels": "not a dir\n"})
+        p = r.install("--force")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("not a directory", p.stderr)
+        self.assertEqual((r.dir / ".claude/skills/plan-labels").read_text(), "not a dir\n")
+        self.assertFalse((r.dir / ".github").exists())
+
     def test_bad_args_exit_2(self):
         self.assertEqual(self.repo().install("--bogus").returncode, 2)
 
