@@ -44,6 +44,10 @@ class CheckError(Exception):
 
 # ---------- trees: where file contents come from ----------
 
+def _walk_error(e: OSError) -> None:
+    raise CheckError(f"cannot list {e.filename}: {e.strerror}")  # a directory we cannot read must never pass clean
+
+
 class WorkTree:
     """The working tree under the current directory."""
 
@@ -54,7 +58,7 @@ class WorkTree:
             base = os.path.join(root, top)
             if not os.path.isdir(base):
                 continue
-            for d, dirs, names in os.walk(base):  # followlinks=False: a symlinked dir is not walked
+            for d, dirs, names in os.walk(base, onerror=_walk_error):  # followlinks=False: symlinked dirs skipped
                 dirs[:] = [x for x in dirs if x != ".git"]
                 for n in names:
                     self.files.add(posixpath.relpath(os.path.join(d, n), root).replace(os.sep, "/"))
@@ -243,7 +247,8 @@ def check_doc(tree, path: str, text: str, k: str, res: Result) -> None:
         elif status not in STATUSES:
             res.add(path, 1, "status", f"`status: {status or '(missing)'}` is not one of {', '.join(STATUSES)}. Fix: set "
                     "one; `future` or `backlog` parks the whole plan")
-        if fm is None or not str(fm.get("owner", "")).strip():
+        owner = fm.get("owner", "") if fm is not None else ""
+        if not any(str(o).strip() for o in (owner if isinstance(owner, list) else [owner])):
             res.add(path, 1, "owner", "no `owner:` in the frontmatter. Fix: name the owning role or team")
         if status in ("done", "superseded"):
             for n, line in body_lines(text):
@@ -281,7 +286,7 @@ def check_doc(tree, path: str, text: str, k: str, res: Result) -> None:
                 res.add(path, n, "label-location", "a Future/Backlog label in a body `Status:` line. Fix: park the "
                         "plan with `status:` in the frontmatter, or a step with a `(Future)`/`(Backlog)` heading suffix")
             check_pseudo(path, n, f"`{s.group(1)}:` line", s.group(2), res)
-        if k == "plan" and not h and BOLD_PARK.match(line):
+        if k == "plan" and BOLD_PARK.match(line):
             res.add(path, n, "label-location", "a bold Future/Backlog prefix. Fix: park the step with a "
                     "`(Future)`/`(Backlog)` suffix on its heading, or the plan with `status:` in the frontmatter")
         if k == "roadmap":
@@ -293,13 +298,18 @@ def check_doc(tree, path: str, text: str, k: str, res: Result) -> None:
 def check_roadmap(tree, path: str, text: str, docs: dict[str, tuple[str, str]], res: Result) -> None:
     """Rule 4 (every relative .md link resolves) and rule 5 (a Future/Backlog section lists only plans that say so)."""
     section: set[str] = set()
+    stack: list[tuple[int, set[str]]] = []  # (heading level, park words); a deeper heading stays inside its parent
     line_of: dict[int, list[str]] = {}
     for n, t in links(text, path):
         line_of.setdefault(n, []).append(t)
     for n, line in body_lines(text):
         h = HEADING.match(line)
         if h:
-            section = {w.lower() for w in PARK_WORD.findall(h.group(2))}
+            level = len(h.group(1))
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            stack.append((level, {w.lower() for w in PARK_WORD.findall(h.group(2))}))
+            section = set().union(*(s for _, s in stack))
             continue
         for target in line_of.get(n, []):
             if not tree.exists(target):

@@ -58,6 +58,21 @@ class Install(Base):
         self.assertEqual(checker.read_bytes(), (SKILL / "scripts/check-plan-labels.py").read_bytes())
         self.assertFalse((r.dir / ".claude/skills/.plan-labels.old").exists())
 
+    def test_rerun_from_the_vendored_copy_writes_the_workflow(self):
+        import subprocess
+        r = self.repo(GOOD)
+        self.assertEqual(r.install().returncode, 0)
+        vendored = r.dir / ".claude/skills/plan-labels/scripts/install-workflow.py"
+        for args in ([], ["--force"]):
+            with self.subTest(args=args):
+                (r.dir / ".github/workflows/plan-labels.yml").unlink()
+                p = subprocess.run([sys.executable, "-B", str(vendored), *args], cwd=r.dir, capture_output=True,
+                                   text=True, env=GIT_ENV)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertIn("in place", p.stdout)
+                self.assertTrue((r.dir / ".github/workflows/plan-labels.yml").is_file())
+                self.assertTrue((r.dir / ".claude/skills/plan-labels/SKILL.md").is_file())
+
     def test_refuses_non_scan_root_plans_dir(self):
         r = self.repo({"planning/x.md": "# a plan\n"})
         p = r.install()

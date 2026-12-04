@@ -64,7 +64,7 @@ def dest_problem(skill_root: Path, root: Path, dest: Path) -> str | None:
     real, src = dest.resolve(), skill_root.resolve()
     if root.resolve() not in real.parents:
         return f"{real} is outside {root.resolve()}"
-    if src in real.parents or real in src.parents or real == src:
+    if real != src and (src in real.parents or real in src.parents):  # real == src: run from the vendored copy
         return f"it overlaps this installer's own skill at {src}"
     return None
 
@@ -159,7 +159,9 @@ def main(argv: list[str]) -> int:
         print(f"error: {problem}. Nothing was written.", file=sys.stderr)
         return 1
 
-    if skill_dest.exists() and not force:
+    if skill_dest.resolve() == skill_root.resolve():
+        print(f"in place: {skill_dest} is the copy running this installer")
+    elif skill_dest.exists() and not force:
         print(f"already exists: {skill_dest} (pass --force to replace it)")
     else:
         replace_dir(skill_root, skill_dest)

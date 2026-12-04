@@ -83,6 +83,9 @@ class StatusOwner(Base):
     def test_missing_and_empty_owner(self):
         self.assertRule(self.one("---\nstatus: approved\n---\n").check(), "owner")
         self.assertRule(self.one(plan(owner='""')).check(), "owner")
+        self.assertRule(self.one(plan(owner="[]")).check(), "owner")
+        self.assertRule(self.one(plan(owner="[ , ]")).check(), "owner")
+        self.assertClean(self.one(plan(owner="[ops, docs]")).check())
 
     def test_quoted_values_and_trailing_comments(self):
         self.assertClean(self.one("---\nstatus: \"approved\"  # yes\nowner: 'ops'\n---\n").check())
@@ -151,7 +154,7 @@ class LabelLocation(Base):
                 self.assertRule(self.one(plan(body=f"# p\n\n{line}\n")).check(), "label-location")
 
     def test_bold_prefix(self):
-        for line in ("**Backlog** do it later", "- **Future**: x", "1. __backlog__ y"):
+        for line in ("**Backlog** do it later", "- **Future**: x", "1. __backlog__ y", "## **Backlog** Step 1"):
             with self.subTest(line=line):
                 self.assertRule(self.one(plan(body=f"# p\n\n{line}\n")).check(), "label-location")
 
@@ -160,6 +163,13 @@ class LabelLocation(Base):
         self.assertRule(self.one(plan(), roadmap=rm).check(), "label-location", "plans/ROADMAP.md:5")
         self.assertClean(self.one(plan(status="backlog"), roadmap=rm).check())
         self.assertRule(self.one(plan(status="future"), roadmap=rm).check(), "label-location")
+
+    def test_roadmap_subheading_stays_inside_park_section(self):
+        rm = "# Roadmap\n\n## Future\n\n### Payments\n\n- [A](a.md)\n\n## Now\n\n- [B](b.md)\n"
+        r = self.repo({"plans/a.md": plan(), "plans/b.md": plan(), ROADMAP: rm})
+        p = r.check()
+        self.assertRule(p, "label-location", "plans/ROADMAP.md:7")
+        self.assertNotIn("ROADMAP.md:11", p.stdout)  # an equal-level heading ends the section
 
     def test_word_in_prose_is_fine(self):
         self.assertClean(self.one(plan(body="# p\n\nThe future of billing is backlog-free.\n")).check())
@@ -217,6 +227,14 @@ class Modes(Base):
         p = r.check()
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
         self.assertIn("cannot read", p.stderr)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root lists mode-000 directories")
+    def test_unreadable_directory_exits_2(self):
+        r = self.repo({"plans/secret/x.md": "# bad\n", ROADMAP: listed()})
+        os.chmod(r.dir / "plans/secret", 0)
+        p = r.check()
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("cannot list", p.stderr)
 
     def test_staged_outside_git_exits_2(self):
         import tempfile
