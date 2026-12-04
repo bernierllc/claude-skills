@@ -113,6 +113,7 @@ REFRESH_WF_REL = ".github/workflows/review-gate-security-refresh.yml"
 SCAN_TEMPLATE = SKILL.parent / "nevar-security-review" / "templates" / "review-gate-security-scan.yml"
 REFRESH_YML = (SKILL / "templates" / "review-gate-security-refresh.yml").read_text()
 SECRETS = f"repos/{REPO}/actions/secrets?per_page=100"
+ORG_SECRETS = f"repos/{REPO}/actions/organization-secrets?per_page=100"
 NO_GATE = {".github/workflows/ci.yml": "name: CI\non: pull_request\n"}
 YML = ".github/workflows/review-gate.yml"
 PROBE = f"repos/{REPO}/contents/{YML}?ref=main"
@@ -168,49 +169,89 @@ class SecurityLaneState(unittest.TestCase):
         self.assertIn("NOTE gate refresh secret GATE_REFRESH_APP_ID", proc.stdout)  # Review Gate Refresh uses it too
 
     def secret_lines(self, proc):
-        return {ln.split()[4]: ln.split()[5] for ln in proc.stdout.splitlines()
-                if ln.startswith("NOTE gate refresh secret ")}
+        return {ln.split()[4]: ln.split()[5].rstrip(":") for ln in proc.stdout.splitlines()
+                if ln.startswith(("NOTE gate refresh secret ", "FAIL gate refresh secret "))}
+
+    @staticmethod
+    def listing(*names):
+        return {"status": 200, "body": {"total_count": len(names), "secrets": [{"name": n} for n in names]}}
+
+    BOTH = ("GATE_REFRESH_APP_ID", "GATE_REFRESH_APP_PRIVATE_KEY")
 
     def test_secret_names_are_configured_or_absent_when_the_token_can_list_them(self):
-        body = {"total_count": 1, "secrets": [{"name": "GATE_REFRESH_APP_ID"}]}
-        proc = self.doctor(self.ON, {SECRETS: {"status": 200, "body": body}})
+        proc = self.doctor({YML: GATE_YML}, {SECRETS: self.listing("GATE_REFRESH_APP_ID"), ORG_SECRETS: self.listing()})
         self.assertEqual(self.secret_lines(proc), {"GATE_REFRESH_APP_ID": "configured", "GATE_REFRESH_APP_PRIVATE_KEY": "absent"})
+        self.assertEqual(proc.returncode, 0, proc.stdout)  # Security Refresh is not installed: absent is a NOTE
+
+    def test_an_organization_secret_visible_to_the_repo_counts_as_configured(self):
+        proc = self.doctor(self.ON, {SECRETS: self.listing(), ORG_SECRETS: self.listing(*self.BOTH, "OTHER")})
+        self.assertEqual(self.secret_lines(proc), dict.fromkeys(self.BOTH, "configured"), proc.stdout)
         self.assertEqual(proc.returncode, 0, proc.stdout)
 
-    def test_a_403_a_404_and_no_token_are_unverified_never_configured_or_absent(self):
-        for name, extra in (("403", {SECRETS: {"status": 403, "body": {"message": "Resource not accessible"}}}),
-                            ("404", {SECRETS: {"status": 404, "body": {"message": "Not Found"}}}),
-                            ("no response", {SECRETS: {"transient": True}}),
-                            ("unlisted", {SECRETS: {"status": 200, "body": {"total_count": 150, "secrets": []}}}),
-                            ("junk", {SECRETS: {"status": 200, "body": ["x"]}})):
-            with self.subTest(name):
-                proc = self.doctor(self.ON, extra)
-                self.assertEqual(self.secret_lines(proc), {"GATE_REFRESH_APP_ID": "unverified", "GATE_REFRESH_APP_PRIVATE_KEY": "unverified"}, proc.stdout)
-                self.assertEqual(proc.returncode, 0, proc.stdout)
+    def test_one_listing_naming_the_secret_is_enough_even_when_the_other_is_unreadable(self):
+        proc = self.doctor(self.ON, {SECRETS: {"status": 403, "body": {"message": "Resource not accessible"}},
+                                     ORG_SECRETS: self.listing(*self.BOTH)})
+        self.assertEqual(self.secret_lines(proc), dict.fromkeys(self.BOTH, "configured"), proc.stdout)
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+
+    def test_security_refresh_installed_and_a_secret_absent_at_both_levels_fails(self):
+        # the nevar-ai shape: the App credentials exist only under other names, so the neutral names are not visible
+        proc = self.doctor(self.ON, {SECRETS: self.listing("GATE_REFRESH_APP_ID"),
+                                     ORG_SECRETS: self.listing("BERNIERLLC_GATE_REFRESH_APP_PRIVATE_KEY")})
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        fails = lines(proc, "FAIL gate refresh secret ")
+        self.assertEqual(len(fails), 1, proc.stdout)
+        self.assertIn("GATE_REFRESH_APP_PRIVATE_KEY absent", fails[0])
+        self.assertIn("review-gate-security-refresh.yml is installed", fails[0])
+        self.assertIn("FAIL 1 remote check problem(s) above", proc.stdout)
+
+    def test_both_absent_with_security_refresh_installed_fails_twice_with_or_without_strict(self):
+        extra = {SECRETS: self.listing(), ORG_SECRETS: self.listing()}
+        for args in ((), ("--strict",)):
+            with self.subTest(args=args):
+                proc = run_doctor(fixture([ruleset(1)], workflows=GATE, extra=extra), *args, files=self.ON)[0]
+                self.assertEqual(proc.returncode, 1, proc.stdout)
+                self.assertEqual(len(lines(proc, "FAIL gate refresh secret ")), 2, proc.stdout)
+
+    def test_a_403_a_404_and_no_token_are_unverified_never_configured_absent_or_failed(self):
+        for name, bad in (("403", {"status": 403, "body": {"message": "Resource not accessible"}}),
+                          ("404", {"status": 404, "body": {"message": "Not Found"}}),
+                          ("no response", {"transient": True}),
+                          ("unlisted", {"status": 200, "body": {"total_count": 150, "secrets": []}}),
+                          ("junk", {"status": 200, "body": ["x"]})):
+            for where, extra in (("repo", {SECRETS: bad, ORG_SECRETS: self.listing()}),
+                                 ("organization", {SECRETS: self.listing(), ORG_SECRETS: bad})):
+                with self.subTest(name, where=where):
+                    proc = self.doctor(self.ON, extra)
+                    self.assertEqual(self.secret_lines(proc), dict.fromkeys(self.BOTH, "unverified"), proc.stdout)
+                    self.assertEqual(proc.returncode, 0, proc.stdout)
+                    self.assertTrue(all(f"{where}: " in ln and "token that can list secrets" in ln
+                                        for ln in lines(proc, "NOTE gate refresh secret ")), proc.stdout)
 
     def test_a_malformed_entry_in_a_full_length_list_is_unverified(self):
         for name, secrets in (("empty object", [{}]), ("non-string name", [{"name": 7}]), ("not an object", ["x"])):
             with self.subTest(name):
                 body = {"total_count": 1, "secrets": secrets}
-                proc = self.doctor(self.ON, {SECRETS: {"status": 200, "body": body}})
-                self.assertEqual(self.secret_lines(proc), {"GATE_REFRESH_APP_ID": "unverified", "GATE_REFRESH_APP_PRIVATE_KEY": "unverified"}, proc.stdout)
+                proc = self.doctor(self.ON, {SECRETS: {"status": 200, "body": body}, ORG_SECRETS: self.listing()})
+                self.assertEqual(self.secret_lines(proc), dict.fromkeys(self.BOTH, "unverified"), proc.stdout)
+                self.assertEqual(proc.returncode, 0, proc.stdout)
 
     def test_an_unresolvable_repository_still_reports_both_secrets_as_unverified(self):
         fx = {**fixture([ruleset(1)], workflows=GATE), "repo": None}
         proc, calls = run_doctor(fx, files=self.ON)
-        self.assertEqual(self.secret_lines(proc), {"GATE_REFRESH_APP_ID": "unverified", "GATE_REFRESH_APP_PRIVATE_KEY": "unverified"}, proc.stdout)
+        self.assertEqual(self.secret_lines(proc), dict.fromkeys(self.BOTH, "unverified"), proc.stdout)
         self.assertEqual(proc.returncode, 0, proc.stdout)
-        self.assertEqual([c for c in calls if "actions/secrets" in c], [])
+        self.assertEqual([c for c in calls if "secrets" in c], [])
 
     def test_an_unresolvable_repository_reports_both_secrets_unverified_while_the_lane_is_off(self):
         fx = {**fixture([ruleset(1)], workflows=GATE), "repo": None}
         proc, _ = run_doctor(fx, files={YML: GATE_YML})
-        self.assertEqual(self.secret_lines(proc), {"GATE_REFRESH_APP_ID": "unverified", "GATE_REFRESH_APP_PRIVATE_KEY": "unverified"}, proc.stdout)
+        self.assertEqual(self.secret_lines(proc), dict.fromkeys(self.BOTH, "unverified"), proc.stdout)
 
     def test_no_secret_value_is_ever_requested_or_printed(self):
-        _, calls = run_doctor(fixture([ruleset(1)], workflows=GATE, extra={SECRETS: {"status": 200, "body": {"total_count": 0, "secrets": []}}}),
+        _, calls = run_doctor(fixture([ruleset(1)], workflows=GATE, extra={SECRETS: self.listing(), ORG_SECRETS: self.listing()}),
                               files=self.ON)
-        self.assertEqual([c for c in calls if "actions/secrets" in c], [SECRETS])
+        self.assertEqual([c for c in calls if "secrets" in c], [SECRETS, ORG_SECRETS])
 
 
 class WithTheOption(unittest.TestCase):
@@ -221,7 +262,7 @@ class WithTheOption(unittest.TestCase):
         self.assertEqual(len(fails), 1, proc.stdout)
         for n in ("merge review-gate.yml to main before requiring the check", *needles):
             self.assertIn(n, fails[0])
-        self.assertIn("FAIL 1 required-check problem(s) above", proc.stdout)
+        self.assertIn("FAIL 1 remote check problem(s) above", proc.stdout)
         return fails[0]
 
     def test_gate_on_the_default_branch_passes(self):
