@@ -111,6 +111,31 @@ class VendoredBehind(unittest.TestCase):
                                  f"chore(review-gate): update vendored skill to {self.up.version}")
                 self.assertEqual(fx.SHARED.tracked_digest(self.repo / VENDORED), fx.SHARED.dir_digest(self.up.skill))
 
+    def test_a_clone_main_repo_with_no_vendored_copy_goes_red_at_publication_and_the_update_command_clears_it(self):
+        """Program Cop ruling on #191: the clone-main doctor job runs upstream main's doctor --strict, so publishing
+        a release whose review-gate.yml changed turns that non-required check red with a fix line; the update PR's
+        command (the one every update PR runs) vendors the skill and the doctor passes."""
+        self.install(self.up.skill)  # installed from an earlier release: its gate differs, no refresh workflow
+        gate = self.repo / ".github" / "workflows" / "review-gate.yml"
+        gate.write_text(gate.read_text() + "# an earlier release's gate\n")
+        (self.repo / ".github" / "workflows" / "review-gate-refresh.yml").unlink(missing_ok=True)
+        (self.repo / DOCTOR_JOB).parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / DOCTOR_JOB).write_text(CLONE_MAIN_JOB)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "init")
+        self.assertFalse((self.repo / VENDORED).exists())
+        red = self.doctor(self.up.skill, "--strict")  # what the clone-main job runs, from upstream main
+        self.assertEqual(red.returncode, 1, red.stdout)
+        self.assertIn("FAIL .github/workflows/review-gate.yml differs from this skill's template; re-run "
+                      "install-workflow.py --force", red.stdout)
+        run = subprocess.run(["bash", "-c", fx.SHARED.fix_command(self.up.version)], cwd=self.repo, env=self.up.env,
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        after = self.doctor(None, "--strict")  # now the vendored doctor job
+        self.assertEqual(after.returncode, 0, after.stdout)
+        self.assertEqual((self.repo / DOCTOR_JOB).read_bytes(), TEMPLATE_DOCTOR_JOB)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
     def test_the_command_commits_nothing_outside_what_it_wrote(self):
         self.behind(doctor_job="vendored")
         (self.repo / "README.md").write_text("an unrelated tracked edit\n")
