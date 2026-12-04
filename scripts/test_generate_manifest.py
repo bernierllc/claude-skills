@@ -3,6 +3,7 @@
 Run: python3 -m unittest discover -s scripts -p 'test_*.py'
 """
 import importlib.util
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,10 +15,17 @@ generate_manifest = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(generate_manifest)
 
 
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout
+
+
 def write_skill(root: Path, rel: str, name: str) -> None:
+    if not (root / ".git").exists():
+        git(root, "init", "-q")
     path = root / rel / "SKILL.md"
     path.parent.mkdir(parents=True)
     path.write_text(f"---\nname: {name}\nversion: 1.0.0\n---\n")
+    git(root, "add", "-A")
 
 
 class BuildSkills(unittest.TestCase):
@@ -36,6 +44,57 @@ class BuildSkills(unittest.TestCase):
             write_skill(root, "a", "a")
             write_skill(root, "b", "b")
             self.assertEqual(set(generate_manifest.build_skills(root)), {"a", "b"})
+
+
+class ContentDigest(unittest.TestCase):
+    """The digest consumer gates compare their vendored copy with (CS-VENDORED-BEHIND-BLOCKS step 1)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        write_skill(self.root, "s", "s")
+        (self.root / "s/scripts").mkdir()
+        (self.root / "s/scripts/run.py").write_text("print(1)\n")
+        git(self.root, "add", "-A")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def digest(self) -> str:
+        return generate_manifest.build_skills(self.root)["s"]["contentDigest"]
+
+    def test_blob_ids_are_gits(self):
+        cvs = generate_manifest.check_vendored_skill
+        self.assertEqual(cvs.blob_id(b"print(1)\n"), git(self.root, "hash-object", "s/scripts/run.py").strip())
+
+    def test_equals_the_digest_of_a_clean_copy(self):
+        # What the doctor hashes on disk in a consumer repo is the same function of the same files.
+        self.assertEqual(self.digest(), generate_manifest.check_vendored_skill.dir_digest(self.root / "s"))
+        self.assertRegex(self.digest(), r"^sha256:[0-9a-f]{64}$")
+
+    def test_any_file_change_changes_it(self):
+        before = self.digest()
+        (self.root / "s/scripts/run.py").write_text("print(2)\n")
+        self.assertNotEqual(self.digest(), before)
+
+    def test_untracked_and_dot_files_do_not_count(self):
+        before = self.digest()
+        (self.root / "s/node_modules").mkdir()
+        (self.root / "s/node_modules/x.js").write_text("junk")
+        (self.root / "s/.DS_Store").write_text("junk")
+        (self.root / "s/scripts/__pycache__").mkdir()
+        (self.root / "s/scripts/__pycache__/run.pyc").write_text("junk")
+        self.assertEqual(self.digest(), before)
+
+    def test_check_names_a_files_only_change(self):
+        import contextlib, io, json
+        out = self.root / "skills-manifest.json"
+        out.write_text(json.dumps({"skills": generate_manifest.build_skills(self.root)}))
+        (self.root / "s/scripts/run.py").write_text("print(2)\n")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(generate_manifest.check(self.root, out), 1)
+        self.assertIn("(files changed)", buf.getvalue())
 
 
 if __name__ == "__main__":

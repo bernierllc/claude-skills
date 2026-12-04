@@ -1,0 +1,98 @@
+"""A fake upstream for the vendored-behind tests: `gh` and `aec` on PATH, no network.
+
+`gh api <manifest> -H Accept: raw` serves a skills-manifest.json whose review-gate entry names the version and
+contentDigest given; every other gh call fails (the doctor reads that as unverified, never a FAIL). `aec install
+skill review-gate` replaces .claude/skills/review-gate with a copy of the upstream skill directory, as the real aec
+does from its claude-skills submodule; `aec update` is a no-op. Both are stand-ins for tools outside this repo.
+The anonymous fallback is pointed at a closed local port, so an unreadable upstream stays unreadable.
+"""
+import importlib.util
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+SKILL = Path(__file__).resolve().parents[1]
+
+
+def shared():
+    spec = importlib.util.spec_from_file_location("check_vendored_skill", SKILL / "scripts" / "check-vendored-skill.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+SHARED = shared()
+
+FAKE_GH = f"""#!{sys.executable}
+import os, sys
+a = sys.argv[1:]
+if a[:2] == ["api", {SHARED.UPSTREAM_MANIFEST!r}] and os.path.exists(os.environ["FAKE_MANIFEST"]):
+    sys.stdout.buffer.write(open(os.environ["FAKE_MANIFEST"], "rb").read()); sys.exit(0)
+print("gh: HTTP 404", file=sys.stderr); sys.exit(1)
+"""
+
+FAKE_AEC = f"""#!{sys.executable}
+import os, shutil, sys
+a = sys.argv[1:]
+if a == ["update"]:
+    sys.exit(0)
+if a == ["install", "skill", "review-gate"]:
+    dest = os.path.join(os.getcwd(), ".claude", "skills", "review-gate")
+    shutil.rmtree(dest, ignore_errors=True)
+    shutil.copytree(os.environ["FAKE_UPSTREAM_SKILL"], dest, ignore=shutil.ignore_patterns(".*", "__pycache__"))
+    sys.exit(0)
+print("unexpected aec call: " + " ".join(a), file=sys.stderr); sys.exit(2)
+"""
+
+
+def copy_skill(dest):
+    shutil.copytree(SKILL, dest, ignore=shutil.ignore_patterns(".*", "__pycache__"))
+    return Path(dest)
+
+
+def skill_version(skill_dir):
+    for line in (Path(skill_dir) / "SKILL.md").read_text().splitlines()[1:]:
+        if line.startswith("version:"):
+            return line.split(":", 1)[1].strip()
+    raise AssertionError("no version")
+
+
+def restamp(skill_dir, version):
+    """Rewrite the version in SKILL.md and hooks.json only (a metadata bump)."""
+    current = skill_version(skill_dir)
+    for name in ("SKILL.md", "hooks.json"):
+        f = Path(skill_dir) / name
+        f.write_text(f.read_text().replace(current, version, 1))
+
+
+class Upstream:
+    """A temp upstream skill (a copy of this one) published with its real digest, plus the env that serves it."""
+
+    def __init__(self, tmp):
+        self.tmp = Path(tmp)
+        self.skill = copy_skill(self.tmp / "upstream" / "review-gate")
+        self.version = skill_version(self.skill)
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        for name, text in (("gh", FAKE_GH), ("aec", FAKE_AEC)):
+            (bin_dir / name).write_text(text)
+            (bin_dir / name).chmod(0o755)
+        (bin_dir / "python3").symlink_to(sys.executable)
+        self.manifest = self.tmp / "manifest.json"
+        self.publish()
+        dead = "http://127.0.0.1:9"  # discard port: the anonymous read fails fast
+        self.env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin",
+                    "FAKE_MANIFEST": str(self.manifest), "FAKE_UPSTREAM_SKILL": str(self.skill),
+                    "HTTPS_PROXY": dead, "https_proxy": dead, "NO_PROXY": "", "no_proxy": "",
+                    "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+
+    def publish(self, version=None, digest=None, raw=None):
+        body = raw if raw is not None else json.dumps({"skills": {"review-gate": {
+            "version": version or self.version, "contentDigest": digest or SHARED.dir_digest(self.skill)}}})
+        self.manifest.write_text(body)
+
+    def unreadable(self):
+        self.manifest.unlink(missing_ok=True)

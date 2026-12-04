@@ -85,6 +85,8 @@ def run_doctor(fx, *args, files=None):
         bin_dir, cwd = Path(tmp, "bin"), Path(tmp, "repo")
         bin_dir.mkdir()
         cwd.mkdir()
+        # a current local install, so these remote-check tests are not failed by the local gate-file checks
+        subprocess.run([sys.executable, str(INSTALLER)], cwd=cwd, capture_output=True, check=True)
         for rel, text in (files or {}).items():
             (cwd / rel).parent.mkdir(parents=True, exist_ok=True)
             (cwd / rel).write_text(text)

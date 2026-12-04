@@ -2,8 +2,6 @@
 """Copy the review-gate workflow + trusted checker into the current repo."""
 from __future__ import annotations
 
-import ast
-import hashlib
 import json
 import os
 import re
@@ -15,73 +13,37 @@ import sys
 import tempfile
 from pathlib import Path
 
-
-# Vendored byte-identical from agents-environment-config. A differing repo copy is replaced (with
-# --force) only when it is a known older aec version; a newer or custom one is KEPT.
-VENDORED = "check-forged-gate-names.py"
-# sha256 of every aec scripts/check-forged-gate-names.py before dba592db (aec #154). 7dff1b48 is
-# aec 46580fa/7561972, the copy review-gate 3.2.0/3.2.1 bundled. Add the old hash on each re-vendor.
-KNOWN_OLD = frozenset({
-    "7dff1b48f058d0e1d6a0089e0376b768ce44d276a5929a9eb2e1b166d1c32f74",  # aec 46580fa, 7561972
-    "f71a599eba2d177c59ac5990a6291475eb48cb2cb6dba730327ba70ed7c5d2db",  # aec b84feda
-    "6524947e719fc820bf371527880cab689c65fe71fe84108e1a4e88e3a8c97330",  # aec 9abcdae
-    "f4b52a7ed9e44a6921ed17dcc8c99076f0baf4734d7f42879c72cff0abdb4932",  # aec bd3b923
-    "38ff18b9ea81d5d952ff7a040207f57308d0610d1882489a8e522e9cd76efcb7",  # aec aa2bbb3
-    "9c9bb27b42012952bfb74f82f17e804bf49b6afdc0a21b7d5471513a200438f5",  # aec a9be4dd
-    "33315bb0adb6e535ff98ee7105e3fe91fec9797a7d67446c634ab94c814163ce",  # aec 5054ef7
-    "06cae65f3e93f2bca211ed248969392d07331a2cd396084d4481ceea56117c65",  # aec dba592db, review-gate 3.2.2/3.2.3
-    "ae587812f39f5fe4e8b67feb2f9289aabae0dbc1ceb7022fae0ec07df4047295",  # aec b4a8c9c pin-less map, review-gate 3.2.4-3.2.19
-    "15044e42b03aa9005ecda101e09f75814c913b091a3011e3b096fb471ab075ce",  # aec 41f6299, review-gate 3.2.20-3.6.0
-    "842398b6969d444707a1d37d1e70575d1b07c96e4ae054000251d4c2b89b18cd",  # c42f5d0, review-gate 3.7.0-3.9.7 (pinned a repo-specific name)
-})
+# the modules it loads live in a vendored, committed skill copy: no __pycache__ there for `git add` to pick up
+sys.dont_write_bytecode = True
 
 
-# Every script copied into a repo's scripts/. doctor-review-gate.py reads this tuple, so the two cannot drift.
-# The workflow loads the first four from the default branch. lint-review-body.py is for authors (it imports
-# the checker beside it); the workflow never runs it.
-VENDORED_SCRIPTS = ("check-review-gate.py", "check-forged-gate-names.py", "check-forged-review-gate.py",
-                    "check-security-scan.py", "lint-review-body.py")
+def _load_shared():
+    """check-vendored-skill.py beside this file, by path: `python3 -I` leaves the script directory off sys.path, and
+    the name has dashes. It owns the detector exemption and the script list, which the gate checks too."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("check_vendored_skill", Path(__file__).with_name("check-vendored-skill.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
+shared = _load_shared()
+VENDORED = shared.DETECTOR
+KNOWN_OLD = shared.KNOWN_OLD
+# Every script copied into a repo's scripts/ (doctor-review-gate.py and the gate read the same tuple).
+VENDORED_SCRIPTS = shared.VENDORED_SCRIPTS
 WRAPPER = "check-forged-review-gate.py"
-# What the bundled wrapper and security lane (check-security-scan.py: job_run_id) call on the detector. Checked by
-# parsing, never by running: the installer runs on a developer machine and must not execute repo code (#105 Codex P1).
-WRAPPER_FUNCS = {"forged": 3, "_gh_run_lookup": 1, "_load_check_runs": 1, "job_run_id": 1}  # name -> positional args used
+# Checked by parsing, never by running: the installer runs on a developer machine and must not execute repo code
+# (#105 Codex P1).
 
 
 def _detector_compatible(path: Path) -> bool:
-    """True when the detector defines what the bundled wrapper calls, with call-compatible
-    signatures, and a PROTECTED dict literal with a non-empty `Review Gate` entry."""
-    try:
-        tree = ast.parse(path.read_bytes())
-    except (SyntaxError, ValueError, RecursionError):  # RecursionError: a very deep expression
-        return False
-    funcs, protected = {}, None
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef):
-            funcs[node.name] = node.args
-        elif isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "PROTECTED" for t in node.targets):
-            protected = node.value
-    for name, used in WRAPPER_FUNCS.items():
-        args = funcs.get(name)
-        if args is None:
-            return False
-        if any(d is None for d in args.kw_defaults):
-            return False  # a required keyword-only arg the wrapper never passes
-        positional = args.posonlyargs + args.args
-        required = len(positional) - len(args.defaults)
-        if not (required <= used <= len(positional) or (args.vararg and required <= used)):
-            return False
-    if not isinstance(protected, ast.Dict):
-        return False
-    entry = next((v for k, v in zip(protected.keys, protected.values)
-                  if isinstance(k, ast.Constant) and k.value == "Review Gate"), None)
-    return isinstance(entry, ast.Set) and bool(entry.elts)
+    return shared._detector_compatible_bytes(path.read_bytes())
 
 
 def keeps_detector(dest: Path) -> bool:
     """True when dest, a detector differing from this skill's, is one --force keeps (newer or custom aec copy)."""
-    return hashlib.sha256(dest.read_bytes()).hexdigest() not in KNOWN_OLD and _detector_compatible(dest)
+    return shared.keeps_detector_bytes(dest.read_bytes())
 
 
 def _backup(dest: Path) -> Path:
@@ -370,6 +332,21 @@ def repo_visibility(root: Path) -> str | None:
 
 
 def main() -> int:
+    if "--print-written" not in sys.argv:
+        return install()
+    # For the fix command: `written=$(... --print-written)` then `git add -- $written`. Everything else goes to
+    # stderr, so stdout is only the repo-relative paths this run wrote, one per line.
+    out, sys.stdout = sys.stdout, sys.stderr
+    written: list[str] = []
+    try:
+        rc = install(written)
+    finally:
+        sys.stdout = out
+    print("\n".join(written))
+    return rc
+
+
+def install(written: list[str] | None = None) -> int:
     skill_root = Path(__file__).resolve().parents[1]
     force = "--force" in sys.argv
     workflow_src = skill_root / "templates" / "review-gate.yml"
@@ -404,7 +381,8 @@ def main() -> int:
     if not refresh_vendored_skill(skill_root, root, force):
         return 1
     for src, dest in plan:
-        _copy(src, dest, force, skill_root, root)
+        if _copy(src, dest, force, skill_root, root) and written is not None:
+            written.append(dest.relative_to(root).as_posix())
     visibility = repo_visibility(root)
     if visibility == "PUBLIC":
         print(PUBLIC_RUNBOOK)

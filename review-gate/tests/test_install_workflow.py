@@ -21,6 +21,18 @@ SKILL = Path(__file__).resolve().parents[1]
 IN_CLAUDE_SKILLS = (SKILL.parent / "skills-manifest.json").is_file()
 NOT_CLAUDE_SKILLS = "needs the claude-skills repo layout (skills-manifest.json beside the skill)"
 INSTALLER = SKILL / "scripts" / "install-workflow.py"
+_spec = importlib.util.spec_from_file_location("upstream_fixture", Path(__file__).with_name("upstream_fixture.py"))
+upstream_fixture = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(upstream_fixture)
+
+
+def upstream_env(test):
+    """An env whose gh serves a manifest naming this skill's version and digest (upstream_fixture.py)."""
+    tmp = tempfile.TemporaryDirectory()
+    test.addCleanup(tmp.cleanup)
+    env = upstream_fixture.Upstream(tmp.name).env
+    env.pop("GH_TOKEN", None)
+    return env
 
 
 def install(repo, *args):
@@ -257,7 +269,7 @@ class DoctorVendoredDrift(unittest.TestCase):
             self.assertEqual(lines, [f"OK vendored script scripts/{n}" for n in installer().VENDORED_SCRIPTS])
 
     @unittest.skipUnless(IN_CLAUDE_SKILLS, NOT_CLAUDE_SKILLS + " and its git history")
-    def test_an_old_checker_and_a_missing_linter_warn(self):
+    def test_an_old_checker_and_a_missing_linter_fail(self):
         old = subprocess.run(["git", "show", "bce2e9c0:review-gate/scripts/check-review-gate.py"],
                              cwd=SKILL, capture_output=True, check=True).stdout  # review-gate 3.2.10
         with tempfile.TemporaryDirectory() as repo:
@@ -265,11 +277,12 @@ class DoctorVendoredDrift(unittest.TestCase):
             (Path(repo) / "scripts" / "check-review-gate.py").write_bytes(old)
             (Path(repo) / "scripts" / "lint-review-body.py").unlink()
             proc, lines = doctor_script_lines(repo)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertIn("WARN scripts/check-review-gate.py differs from the skill; re-run "
+            self.assertEqual(proc.returncode, 1, proc.stdout)  # CS-VENDORED-BEHIND-BLOCKS: block, don't warn
+            self.assertIn("FAIL scripts/check-review-gate.py differs from the skill; re-run "
                           "install-workflow.py --force and merge it to the default branch", lines)
-            self.assertIn("WARN missing scripts/lint-review-body.py; re-run install-workflow.py and merge it "
+            self.assertIn("FAIL missing scripts/lint-review-body.py; re-run install-workflow.py and merge it "
                           "to the default branch", lines)
+            self.assertIn("FAIL 2 gate file(s) above differ from the skill; the gate runs those copies", proc.stdout)
             self.assertIn("OK vendored script scripts/check-forged-review-gate.py", lines)
             # one line per vendored script, taken from the installer's own list
             self.assertEqual(len(lines), len(installer().VENDORED_SCRIPTS), lines)
@@ -299,14 +312,14 @@ def installer():
 
 
 class DoctorStrict(unittest.TestCase):
-    """3.2.14: --strict exits 1 on workflow or vendored-script drift; the default run still exits 0."""
+    """A differing gate file fails with or without --strict (5.0.0; --strict failed it alone in 3.2.14-4.x)."""
 
     def no_gh(self):
         self._path = tempfile.TemporaryDirectory()
         self.addCleanup(self._path.cleanup)
         return {**os.environ, "PATH": self._path.name}  # local checks only, as in CI without a token
 
-    def test_checker_vendored_without_closer_permissions_fails_strict(self):
+    def test_checker_vendored_without_closer_permissions_fails(self):
         src = (SKILL / "scripts" / "check-review-gate.py").read_text()
         start = src.index("def closer_permissions(")
         stale = src[:start] + src[src.index("\ndef ", start + 1) + 1:]  # an old copy without the function
@@ -316,11 +329,11 @@ class DoctorStrict(unittest.TestCase):
             (Path(repo) / "scripts" / "check-review-gate.py").write_text(stale)
             default, _ = doctor_script_lines(repo, self.no_gh())
             strict, lines = doctor_script_lines(repo, self.no_gh(), "--strict")
-            self.assertEqual(default.returncode, 0, default.stdout)
+            self.assertEqual(default.returncode, 1, default.stdout)
             self.assertEqual(strict.returncode, 1, strict.stdout)
-            self.assertIn("WARN scripts/check-review-gate.py differs from the skill; re-run "
+            self.assertIn("FAIL scripts/check-review-gate.py differs from the skill; re-run "
                           "install-workflow.py --force and merge it to the default branch", lines)
-            self.assertIn("FAIL --strict: 1 workflow/vendored-script problem(s) above", strict.stdout)
+            self.assertIn("FAIL 1 gate file(s) above differ from the skill; the gate runs those copies", strict.stdout)
 
     def test_fresh_install_passes_strict(self):
         with tempfile.TemporaryDirectory() as repo:
@@ -328,14 +341,15 @@ class DoctorStrict(unittest.TestCase):
             proc, _ = doctor_script_lines(repo, self.no_gh(), "--strict")
             self.assertEqual(proc.returncode, 0, proc.stdout)
 
-    def test_missing_workflow_and_script_fail_strict(self):
+    def test_missing_workflow_and_script_fail(self):
         with tempfile.TemporaryDirectory() as repo:
             install(repo)
             (Path(repo) / ".github" / "workflows" / "review-gate.yml").unlink()
             (Path(repo) / "scripts" / "lint-review-body.py").unlink()
-            proc, _ = doctor_script_lines(repo, self.no_gh(), "--strict")
+            proc, _ = doctor_script_lines(repo, self.no_gh())
             self.assertEqual(proc.returncode, 1, proc.stdout)
-            self.assertIn("FAIL --strict: 2 ", proc.stdout)
+            self.assertIn("FAIL missing .github/workflows/review-gate.yml", proc.stdout)
+            self.assertIn("FAIL 2 gate file(s) above differ from the skill; the gate runs those copies", proc.stdout)
 
     def test_a_kept_newer_aec_detector_passes_strict(self):
         # the installer keeps it, so --strict must not fail a repo for what --force would not change
@@ -344,7 +358,10 @@ class DoctorStrict(unittest.TestCase):
             (Path(repo) / "scripts" / "check-forged-gate-names.py").write_bytes(COMPATIBLE)
             proc, lines = doctor_script_lines(repo, self.no_gh(), "--strict")
             self.assertEqual(proc.returncode, 0, proc.stdout)
-            self.assertTrue(any(line.startswith("WARN scripts/check-forged-gate-names.py differs") for line in lines))
+            self.assertIn("WARN scripts/check-forged-gate-names.py differs from the skill; the installer keeps it as a "
+                          "newer or custom agents-environment-config copy", lines)
+            default, _ = doctor_script_lines(repo, self.no_gh())
+            self.assertEqual(default.returncode, 0, default.stdout)  # the one WARN exemption: not a FAIL either way
 
 
 class SecurityRefreshInstall(unittest.TestCase):
@@ -404,11 +421,7 @@ class DoctorJob(unittest.TestCase):
     def run_step(self, repo):
         import yaml
         run = yaml.safe_load((SKILL / "templates" / "review-gate-doctor.yml").read_text())["jobs"]["doctor"]["steps"][1]["run"]
-        empty = tempfile.TemporaryDirectory()
-        self.addCleanup(empty.cleanup)
-        env = {**os.environ, "PATH": f"{empty.name}:{os.path.dirname(shutil.which('python3'))}:/usr/bin:/bin"}
-        env.pop("GH_TOKEN", None)
-        return subprocess.run(["bash", "-c", run], cwd=repo, capture_output=True, text=True, env=env)
+        return subprocess.run(["bash", "-c", run], cwd=repo, capture_output=True, text=True, env=upstream_env(self))
 
     def test_step_passes_in_a_repo_with_a_current_vendored_skill(self):
         with tempfile.TemporaryDirectory() as repo:
@@ -1046,12 +1059,10 @@ class NoFdWalkPlatform(unittest.TestCase):
 
 
 class DoctorVersionParity(unittest.TestCase):
-    """3.2.19: doctor FAILS when the vendored skill is older than the release it runs from."""
+    """The doctor FAILS when the vendored skill's files differ from upstream main (5.0.0) or its own versions disagree."""
 
     def no_gh(self):
-        self._path = tempfile.TemporaryDirectory()
-        self.addCleanup(self._path.cleanup)
-        return {**os.environ, "PATH": self._path.name}
+        return upstream_env(self)  # upstream serves this skill's own version and digest
 
     def test_vendored_copy_one_release_behind_fails_without_strict_and_prints_the_fix(self):
         with tempfile.TemporaryDirectory() as repo:
@@ -1060,8 +1071,9 @@ class DoctorVersionParity(unittest.TestCase):
             install(repo)
             proc, _ = doctor_script_lines(repo, self.no_gh())
             self.assertEqual(proc.returncode, 1, proc.stdout)
-            self.assertIn(f"FAIL .claude/skills/review-gate is {old}, this release is {skill_version(SKILL)}", proc.stdout)
-            self.assertIn(f"python3 {SKILL / 'scripts' / 'install-workflow.py'} --force", proc.stdout)
+            want = skill_version(SKILL)
+            self.assertIn(f"FAIL .claude/skills/review-gate is {old}, upstream is {want} and its files differ; "
+                          f"update, then commit: {upstream_fixture.SHARED.fix_command(want)}", proc.stdout)
 
     def test_hooks_json_disagreeing_with_skill_md_fails(self):
         with tempfile.TemporaryDirectory() as repo:
@@ -1099,7 +1111,8 @@ class DoctorVersionParity(unittest.TestCase):
             install(repo)
             proc, _ = doctor_script_lines(repo, self.no_gh(), "--strict")
             self.assertEqual(proc.returncode, 0, proc.stdout)
-            self.assertIn(f"OK vendored skill .claude/skills/review-gate {skill_version(SKILL)}", proc.stdout)
+            self.assertIn(f"OK vendored skill .claude/skills/review-gate {skill_version(SKILL)} matches upstream "
+                          f"{skill_version(SKILL)}", proc.stdout)
 
     def run_vendored_doctor(self, repo, dest):
         # the --doctor-job workflow runs the repo's committed copy, so this doctor IS the vendored skill
@@ -1125,7 +1138,8 @@ class DoctorVersionParity(unittest.TestCase):
             install(repo)
             proc = self.run_vendored_doctor(repo, dest)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            self.assertIn(f"OK vendored skill .claude/skills/review-gate {skill_version(SKILL)}", proc.stdout)
+            self.assertIn(f"OK vendored skill .claude/skills/review-gate {skill_version(SKILL)} matches upstream "
+                          f"{skill_version(SKILL)}", proc.stdout)
 
     def test_doctor_names_the_rerun_command(self):
         with tempfile.TemporaryDirectory() as repo:

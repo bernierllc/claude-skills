@@ -67,6 +67,10 @@ APPROVED = {
         '                  "skill, so it cannot be compared with its template (aec install skill nevar-security-review)")',
         '            print(f"WARN {scan_wf.relative_to(root)} differs from nevar-security-review\'s template; re-copy it and merge "',
     ],
+    # where this skill is published: the upstream a vendored copy must match
+    'scripts/check-vendored-skill.py': [
+        'UPSTREAM_REPO = "bernierllc/claude-skills"',
+    ],
     # where this skill is published
     'templates/review-gate-doctor.yml': [
         '# bernierllc/claude-skills skill `review-gate`.',
