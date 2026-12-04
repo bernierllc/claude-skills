@@ -57,7 +57,8 @@ jobs:
   consistency:
     name: Version + manifest consistency
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # review-gate tests alone take ~5 min (2026-12-04); 5 cancelled main and PR runs mid-suite.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
