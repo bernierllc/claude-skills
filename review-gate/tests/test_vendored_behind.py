@@ -330,5 +330,97 @@ class GateWiring(unittest.TestCase):
         self.assertIn("Could not load trusted scripts/check-vendored-skill.py from default branch main", out)
 
 
+
+class GateRefresh(unittest.TestCase):
+    """refresh-review-gate.py's decisions per open PR; the re-run, nudge and listing helpers it reuses are the
+    Security Refresh's, tested in test_security_lane.py. Stubs record what it asked for."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("refresh_review_gate", SKILL / "scripts" / "refresh-review-gate.py")
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        self.calls = []
+
+    def run_refresh(self, pulls, runs, results, rerun=None, token=""):
+        """pulls: [(number, draft)]; runs: {pr: (status, conclusion) or None}; results: {pr: check_head lines}."""
+        calls = self.calls
+
+        class Ambiguous(Exception):
+            pass
+
+        w = mock.Mock(Ambiguous=Ambiguous, _text=lambda pull, *keys: pull["head"]["sha"])
+        scan = mock.Mock()
+        scan._pages.return_value = [{"number": n, "draft": d, "head": {"sha": f"{n:040d}"}} for n, d in pulls]
+        scan._gate_run.side_effect = lambda w_, repo, pr, head: (
+            None if runs.get(pr) is None else {"id": 1, "status": runs[pr][0], "conclusion": runs[pr][1]})
+        scan._rerun.side_effect = lambda w_, repo, pr, head, wait: calls.append(("rerun", pr)) or (rerun or {}).get(pr)
+        scan._nudge.side_effect = lambda repo, pr, tok: calls.append(("nudge", pr, tok)) or None
+        vendored = mock.Mock(Unverified=type("Unverified", (Exception,), {}))
+        vendored.check_head.side_effect = lambda repo, head: results.get(str(int(head)), [])
+        with mock.patch("sys.stdout"), mock.patch("sys.stderr") as err:
+            rc = self.mod.refresh(w, scan, vendored, "o/r", token)
+        return rc, "".join(c.args[0] for c in err.write.call_args_list)
+
+    BEHIND = ["FAIL .claude/skills/review-gate does not match upstream review-gate 5.1.0. Fix: aec update"]
+
+    def test_a_green_gate_now_behind_is_rerun(self):
+        rc, _ = self.run_refresh([(7, False)], {"7": ("completed", "success")}, {"7": self.BEHIND})
+        self.assertEqual((rc, self.calls), (0, [("rerun", "7")]))
+
+    def test_current_red_running_draft_and_runless_prs_are_left_alone(self):
+        pulls = [(1, False), (2, False), (3, False), (4, True), (5, False)]
+        runs = {"1": ("completed", "success"), "2": ("completed", "failure"), "3": ("in_progress", None),
+                "4": ("completed", "success")}
+        rc, _ = self.run_refresh(pulls, runs, {"2": self.BEHIND, "3": self.BEHIND, "4": self.BEHIND})
+        self.assertEqual((rc, self.calls), (0, []))
+
+    def test_a_refused_rerun_is_nudged_with_the_app_token(self):
+        rc, _ = self.run_refresh([(7, False)], {"7": ("completed", "success")}, {"7": self.BEHIND},
+                                 rerun={"7": "its Review Gate run 1 could not be re-run (HTTP 403)"}, token="tok")
+        self.assertEqual((rc, self.calls), (0, [("rerun", "7"), ("nudge", "7", "tok")]))
+
+    def test_a_refused_rerun_without_a_token_fails_and_names_the_pr_and_the_secrets(self):
+        rc, err = self.run_refresh([(7, False)], {"7": ("completed", "success")}, {"7": self.BEHIND},
+                                   rerun={"7": "its Review Gate run 1 could not be re-run (HTTP 403)"})
+        self.assertEqual(rc, 1)
+        self.assertIn("PR #7: its Review Gate run 1 could not be re-run", err)
+        self.assertIn("GATE_REFRESH_APP_ID", err)
+
+    def test_an_unverified_result_reruns_nothing_and_fails(self):
+        rc, err = self.run_refresh([(7, False)], {"7": ("completed", "success")},
+                                   {"7": ["UNVERIFIED upstream: HTTP 502. Re-run the check"]})
+        self.assertEqual((rc, self.calls), (1, []))
+        self.assertIn("PR #7: could not verify its vendored skill (UNVERIFIED upstream", err)
+
+
+class GateRefreshWorkflow(unittest.TestCase):
+    """The real review-gate-refresh.yml: schedule only, least privilege, and it loads every script the refresh needs."""
+    DOC = None
+
+    def setUp(self):
+        import yaml
+        self.doc = yaml.safe_load((SKILL / "templates" / "review-gate-refresh.yml").read_text())
+        self.job = self.doc["jobs"]["refresh"]
+
+    def test_schedule_only_and_least_privilege(self):
+        self.assertEqual(list(self.doc[True]), ["schedule"])  # YAML 1.1 reads `on` as True; no PR-controlled trigger
+        self.assertEqual(self.doc["permissions"], {})
+        self.assertEqual(self.job["permissions"], {"actions": "write", "contents": "read", "pull-requests": "read"})
+        mint = next(st for st in self.job["steps"] if st.get("id") == "app")
+        self.assertRegex(mint["uses"], r"^actions/create-github-app-token@[0-9a-f]{40}$")
+        self.assertEqual(mint["with"]["permission-pull-requests"], "write")
+        for step in self.job["steps"]:
+            self.assertNotIn("${{", step.get("run", ""))
+
+    def test_it_loads_the_refresh_script_and_every_helper_that_script_loads(self):
+        import re
+        run = next(st for st in self.job["steps"] if "run" in st)["run"]
+        loaded = set(re.search(r"for name in ([^;]+);", run).group(1).split())
+        script = (SKILL / "scripts" / "refresh-review-gate.py").read_text()
+        needed = {"refresh-review-gate.py", *re.findall(r'_load\("\w+", "([\w.-]+)"\)', script)}
+        self.assertEqual(loaded, needed)
+        self.assertIn("python3 -I /tmp/refresh-review-gate.py", run)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -352,15 +352,18 @@ def install(written: list[str] | None = None) -> int:
     workflow_src = skill_root / "templates" / "review-gate.yml"
     doctor_src = skill_root / "templates" / "review-gate-doctor.yml"
     refresh_src = skill_root / "templates" / "review-gate-security-refresh.yml"
+    gate_refresh_src = skill_root / "templates" / "review-gate-refresh.yml"
     script_srcs = [skill_root / "scripts" / name for name in VENDORED_SCRIPTS]
-    for src in (workflow_src, doctor_src, refresh_src, *script_srcs):
+    for src in (workflow_src, doctor_src, refresh_src, gate_refresh_src, *script_srcs):
         if not src.is_file():
             print(f"missing: {src}", file=sys.stderr)
             return 1
 
     root = Path.cwd()
     plan = [(workflow_src, root / ".github" / "workflows" / "review-gate.yml"),  # scripts must live on the default
-            *((src, root / "scripts" / src.name) for src in script_srcs)]       # branch; the workflow loads that ref
+            *((src, root / "scripts" / src.name) for src in script_srcs),       # branch; the workflow loads that ref
+            # re-runs a green gate once an upstream release puts its vendored skill behind (5.0.0)
+            (gate_refresh_src, root / ".github" / "workflows" / "review-gate-refresh.yml")]
     if "--doctor-job" in sys.argv:  # opt-in CI drift check; not a required check (see the template header)
         plan.append((doctor_src, root / ".github" / "workflows" / "review-gate-doctor.yml"))
     # The security lane fails a scan older than the default branch's scan config or policy code; Security Refresh
@@ -391,6 +394,9 @@ def install(written: list[str] | None = None) -> int:
     if not has_scan:
         print("No .github/workflows/review-gate-security-scan.yml: the security lane stays off. After installing "
               "nevar-security-review's scan, rerun this installer to add Security Refresh.")
+    print("Review Gate Refresh restarts a gate GitHub will not re-run (over 30 days old) only with a GitHub App: set "
+          "GATE_REFRESH_APP_ID and GATE_REFRESH_APP_PRIVATE_KEY as Actions secrets (see the workflow header); "
+          "the doctor reports whether they are set.")
     # order matters: Review Gate runs on pull_request_target, read from the default branch only
     print("Next: 1. merge these files to the default branch. 2. Only then add 'Review Gate' as a required status "
           "check on staging/main rulesets; required earlier, the check cannot report and every PR stays blocked.")

@@ -192,7 +192,7 @@ REFRESH_SECRETS = ("GATE_REFRESH_APP_ID", "GATE_REFRESH_APP_PRIVATE_KEY")
 
 
 def refresh_secret_states(full: str | None) -> None:
-    """NOTE lines naming each Security Refresh App secret as configured, absent or unverified. Names only, never a
+    """NOTE lines naming each refresh App secret (Review Gate Refresh and Security Refresh) as configured, absent or unverified. Names only, never a
     value, never a failure. Only a complete repo-level listing is believed; a 403, a 404 (an organization-level secret
     is not listed here either), an unreadable body, a malformed entry or a listing cut at one page is unverified. With
     no resolvable repository (full is None: gh missing, unauthenticated or no repo) both are unverified."""
@@ -208,7 +208,7 @@ def refresh_secret_states(full: str | None) -> None:
     for secret in REFRESH_SECRETS:
         state = ("configured" if secret in names else "absent") if complete else "unverified"
         why = "" if complete else f" ({reason if status != 200 else 'the listing is unreadable or incomplete'})"
-        print(f"NOTE security refresh secret {secret} {state}{why}"
+        print(f"NOTE gate refresh secret {secret} {state}{why}"
               + (" at repo level; an organization-level secret is not listed here" if state == "absent" else ""))
 
 
@@ -236,6 +236,14 @@ def local_checks(root: Path) -> tuple[int, int]:
             "skill review-gate/templates/review-gate.yml"
         )
     workflows = root / ".github" / "workflows"
+    # without it a green gate outlives an upstream release that puts the vendored skill behind (5.0.0)
+    gate_refresh = workflows / "review-gate-refresh.yml"
+    if not gate_refresh.is_file() or gate_refresh.read_bytes() != template.with_name(gate_refresh.name).read_bytes():
+        problems += 1
+        print(f"WARN {gate_refresh.relative_to(root)} is missing or differs from this skill's template; re-run "
+              "install-workflow.py --force and merge it to the default branch")
+    else:
+        print(f"OK workflow {gate_refresh.relative_to(root)}")
     refresh = workflows / "review-gate-security-refresh.yml"
     refresh_template = template.with_name(refresh.name)
     scan_wf = workflows / SCAN_MARKER
@@ -351,8 +359,7 @@ def main(argv: list[str] | None = None) -> int:
     root = Path.cwd()
     problems, failures = local_checks(root)
     parity = vendored_skill_parity(root)
-    remote_failures = remote_checks(expect_gate=EXPECT_GATE_FLAG in args,
-                                    lane_on=(root / SCAN_MARKER_REL).is_file())
+    remote_failures = remote_checks(expect_gate=EXPECT_GATE_FLAG in args)
     print(RERUN_HINT)
     if not parity:
         return 1  # a stale vendored skill fails with or without --strict
@@ -440,24 +447,21 @@ def list_rulesets(full: str) -> tuple[list | None, str]:
         page += 1
 
 
-def remote_checks(*, expect_gate: bool = False, lane_on: bool = False) -> int:
+def remote_checks(*, expect_gate: bool = False) -> int:
     """Label, ruleset and Review Gate producer checks through gh. Returns the number of FAIL lines printed:
     only the producer check can fail, and only with --expect-default-branch-gate; everything else warns."""
     if shutil.which("gh") is None:  # the local checks above still ran; the rest needs the GitHub CLI
         print("WARN gh (GitHub CLI) not found; skip label and ruleset checks")
-        if lane_on:
-            refresh_secret_states(None)
+        refresh_secret_states(None)
         return 0
     # gh doesn't expand {owner}/{repo} in all versions; resolve explicitly.
     repo = gh("repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner")
     if repo.returncode != 0:
         print("WARN could not resolve repo via gh; skip ruleset check")
-        if lane_on:
-            refresh_secret_states(None)
+        refresh_secret_states(None)
         return 0
     full = repo.stdout.strip()
-    if lane_on:
-        refresh_secret_states(full)
+    refresh_secret_states(full)
     labels = gh_json(["label", "list", "-R", full, "--search", MAIN_REVIEW_LABEL, "--json", "name"])
     if not (isinstance(labels, list) and all(isinstance(lb, dict) and isinstance(lb.get("name"), str)
                                              for lb in labels)):

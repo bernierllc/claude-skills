@@ -41,9 +41,11 @@ MANIFEST_LIMIT = 1 << 20  # the manifest is ~18 KB; anything past 1 MB is not it
 DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 
 # Every script install-workflow.py copies into a repo's scripts/ (it and the doctor read this tuple). The workflow
-# loads the checkers from the default branch; lint-review-body.py is for authors and never run by the workflow.
+# loads the checkers from the default branch; lint-review-body.py is for authors, and review-gate-refresh.yml loads
+# refresh-review-gate.py.
 VENDORED_SCRIPTS = ("check-review-gate.py", "check-forged-gate-names.py", "check-forged-review-gate.py",
-                    "check-security-scan.py", "check-vendored-skill.py", "lint-review-body.py")
+                    "check-security-scan.py", "check-vendored-skill.py", "lint-review-body.py",
+                    "refresh-review-gate.py")
 # Installed copies the required gate executes or relies on -> the file in the vendored skill they must equal.
 INSTALLED = {".github/workflows/review-gate.yml": "templates/review-gate.yml",
              **{f"scripts/{n}": f"scripts/{n}" for n in VENDORED_SCRIPTS}}
