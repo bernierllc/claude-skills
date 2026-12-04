@@ -2,7 +2,8 @@
 
 `gh api <manifest> -H Accept: raw` serves a skills-manifest.json whose review-gate entry names the version and
 contentDigest given, and with FAKE_REPO set, `git/trees/<sha>?recursive=1` and `git/blobs/<id>` are served from that
-real git repo (the PR head the gate reads); every other gh call fails (the doctor reads that as unverified, never a FAIL). `aec install
+real git repo (the PR head the gate reads), as is `api --silent <repo>/contents/<path>` (exit 0 when `main` has
+the file, HTTP 502 with FAKE_PROBE_ERROR); every other gh call fails (the doctor reads that as unverified, never a FAIL). `aec install
 skill review-gate` replaces .claude/skills/review-gate with a copy of the upstream skill directory, as the real aec
 does from its claude-skills submodule; `aec update` is a no-op. Both are stand-ins for tools outside this repo.
 The anonymous fallback is pointed at a closed local port, so an unreadable upstream stays unreadable.
@@ -47,6 +48,13 @@ if repo and len(a) == 2 and a[0] == "api" and "/git/blobs/" in a[1]:
     data = subprocess.run(["git", "-C", repo, "cat-file", "blob", a[1].rsplit("/", 1)[1]], capture_output=True,
                           check=True).stdout
     print(json.dumps({{"content": base64.b64encode(data).decode(), "encoding": "base64"}})); sys.exit(0)
+if repo and a[:2] == ["api", "--silent"] and "/contents/" in a[2]:  # a default-branch (main) file probe
+    import subprocess
+    if os.environ.get("FAKE_PROBE_ERROR"):
+        print("gh: HTTP 502", file=sys.stderr); sys.exit(1)
+    path = a[2].split("/contents/", 1)[1]
+    if subprocess.run(["git", "-C", repo, "cat-file", "-e", "main:" + path]).returncode == 0:
+        sys.exit(0)
 print("gh: HTTP 404", file=sys.stderr); sys.exit(1)
 """
 

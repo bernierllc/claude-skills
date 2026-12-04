@@ -67,13 +67,14 @@ Name exactly one disposition: `--fixed` (writes `fixed in <head>`), `--tracked <
 
 3.4.0 adds `scripts/reply-close.py` (above) and `tests/test_reply_close.py`. Authors run it through `aec run-script`; it is not vendored into repos, and the workflow, checker and detector bytes are unchanged, so there is nothing to re-vendor.
 
-Upgrading to 5.0.0 (a vendored copy behind upstream blocks; plans/2026-12-02-review-gate-vendored-behind-blocks.md, Matt's ruling: block, don't warn). Breaking: every consuming repo's PRs fail the gate until it re-vendors. Two checks share `scripts/check-vendored-skill.py`:
+Upgrading to 5.0.0 (a vendored copy behind upstream blocks; plans/2026-12-02-review-gate-vendored-behind-blocks.md: block, don't warn). Breaking: every consuming repo's PRs fail the gate until it re-vendors. Two checks share `scripts/check-vendored-skill.py`:
 - **Doctor:** `doctor-review-gate.py` now FAILS (was WARN) when `.claude/skills/review-gate` does not match upstream `main`. It compares the copy's content digest with the `contentDigest` in upstream's `skills-manifest.json`, so a version bump over old files fails too. The failure line ends with the one command that updates the copy; run it, commit, open the PR.
 - **Required gate:** `review-gate.yml` loads `scripts/check-vendored-skill.py` from the default branch, like every gate script, and runs it on the PR head. It fails when the head's vendored skill differs from upstream, or when an installed copy (the workflow and each script in `scripts/`) differs from the vendored skill's own file. The one exemption is a newer or custom `scripts/check-forged-gate-names.py` that keeps the skill's detector bytes (the 3.2.2 rule). It reads the head through the Git Data API as data and never runs it, so the PR that brings the copy up to date passes: no deadlock.
 - **Fails closed:** an unreadable upstream manifest prints `UNVERIFIED upstream` and fails, and so does an unreadable or truncated head tree (`UNVERIFIED head`). Neither is ever read as current.
-- **Upstream itself:** in `bernierllc/claude-skills` the check compares the installed copies with `review-gate/` only; there is no digest to compare.
+- **Upstream itself:** in the upstream repo (`UPSTREAM_REPO` in the script) the check compares the installed copies with `review-gate/` only; there is no digest to compare.
 - **Security lane:** `check-vendored-skill.py` is not in the lane's policy files, because a change to it does not make a scan stale.
-- **Residual:** a gate result is as of its run. Upstream releasing after the gate ran is not seen until the gate runs again (any push, label toggle or body edit), and a GitHub UI merge skips the merge guard.
+- **Merge guard:** `merge-guard.py` runs the same script live before `gh pr merge`, so an upstream release after the gate went green blocks an agent merge. It runs only in a repo whose default branch already has `scripts/check-vendored-skill.py`; until that repo's update merges, its old gate decides. An unreadable default branch, a failed check or the hook budget running out blocks.
+- **Residual:** a gate result is as of its run, and a GitHub UI merge skips the merge guard, so a release after the gate ran is not seen there until the gate runs again (any push, label toggle or body edit).
 
 Re-vendor through each repo's cop: `aec install skill review-gate`, then `aec run-script skill:review-gate install-workflow.py --force`, then commit `.claude/skills/review-gate`, `.github/workflows/review-gate.yml` and `scripts/`.
 

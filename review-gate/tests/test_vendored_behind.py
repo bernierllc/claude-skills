@@ -267,6 +267,43 @@ class GateMode(VendoredBehind):
                           "FAIL scripts/check-review-gate.py differs from review-gate/scripts/check-review-gate.py")
 
 
+class MergeGuardVendored(GateMode):
+    """3.3: merge-guard re-runs the check live before `gh pr merge`, so a release after the gate went green blocks
+    the agent merge; a repo whose default branch has no check-vendored-skill.py yet is left to its own gate."""
+
+    def guard(self, **env):
+        spec = importlib.util.spec_from_file_location("mg_vendored", SKILL / "scripts" / "merge-guard.py")
+        mg = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mg)
+        head = self.git("rev-parse", "HEAD").strip()
+        return mg.vendored_skill_check("o", "r", head, None, {**self.up.env, "FAKE_REPO": str(self.repo), **env})
+
+    def test_current_passes_and_a_later_release_blocks(self):
+        self.current()
+        self.assertIsNone(self.guard())
+        self.up.publish(version="99.0.0", digest="sha256:" + "0" * 64)  # upstream released after the gate ran
+        msg = self.guard()
+        self.assertIn("vendored-skill check exited 1", msg)
+        self.assertIn(f"- FAIL {VENDORED} does not match upstream review-gate 99.0.0", msg)
+        self.assertIn(f"Fix: {fx.SHARED.fix_command('99.0.0')}", msg)
+
+    def test_unreadable_upstream_blocks(self):
+        self.current()
+        self.up.unreadable()
+        self.assertIn("UNVERIFIED upstream", self.guard())
+
+    def test_a_repo_not_yet_on_the_enforcement_release_is_skipped(self):
+        self.current()
+        self.git("rm", "-q", "--", "scripts/check-vendored-skill.py")
+        self.git("commit", "-q", "-m", "an old install")
+        self.up.publish(version="99.0.0", digest="sha256:" + "0" * 64)
+        self.assertIsNone(self.guard())
+
+    def test_an_unreadable_default_branch_blocks(self):
+        self.current()
+        self.assertIn("could not tell whether o/r enforces", self.guard(FAKE_PROBE_ERROR="1"))
+
+
 class GateWiring(unittest.TestCase):
     """The real review-gate.yml block runs the default branch's check-vendored-skill.py on the PR head and folds
     its result into the required check (the fake default branch serves a stub; GateMode tests the script)."""

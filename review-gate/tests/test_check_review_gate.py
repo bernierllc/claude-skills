@@ -25,6 +25,9 @@ mg.forged_gate_check = lambda *a, **k: _forged_calls.append(a)
 # The security lane runs after it (real behavior: test_forged_gate.py MergeGuardSecurityLane); recorded too.
 _lane_calls = []
 mg.security_lane_check = lambda *a, **k: _lane_calls.append(a)
+# The vendored-skill check runs between them (real behavior: test_vendored_behind.py MergeGuardVendored).
+_vendored_calls = []
+mg.vendored_skill_check = lambda *a, **k: _vendored_calls.append(a)
 
 
 def pr(**kwargs):
@@ -337,6 +340,12 @@ try:
     assert mg.check_one("gh -R owner/target pr merge 42 --squash", cwd="/tmp") is None
     assert [c[:4] for c in _forged_calls] == [("owner", "target", 42, head)], _forged_calls
     assert [c[:4] for c in _lane_calls[-1:]] == [("owner", "target", 42, head)], _lane_calls
+    assert [c[:3] for c in _vendored_calls[-1:]] == [("owner", "target", head)], _vendored_calls
+    mg.vendored_skill_check = lambda *a, **k: "behind here"
+    _lane_calls.clear()
+    assert mg.check_one("gh -R owner/target pr merge 42 --squash", cwd="/tmp") == "behind here"
+    assert _lane_calls == []  # a vendored block is the result; the lane does not run
+    mg.vendored_skill_check = lambda *a, **k: _vendored_calls.append(a)
     mg.forged_gate_check = lambda *a, **k: "forged here"
     _lane_calls.clear()
     assert mg.check_one("gh -R owner/target pr merge 42 --squash", cwd="/tmp") == "forged here"
