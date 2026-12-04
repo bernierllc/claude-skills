@@ -1,12 +1,12 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-04T07:40:17.747883+00:00",
+  "generatedAt": "2026-12-04T07:44:36.838098+00:00",
   "skills": {
     "adversarial-review": {
       "version": "2.9.0",
       "description": "Run the adversarial PR review loop with Codex-first spend and inline line-item PR comments. Use whenever you open or push a PR, say a PR is ready, hand work to a traffic cop, need a code review, or fall through reviewers after Codex/Cursor quota failures. Prefer this skill over remembering review order from AGENTS.md prose.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:96bdc51b464153ba443ee04da1d7948afc55cd50eb5dd8b0b9173c720ece98aa"
+      "contentDigest": "sha256:812f97e0f6baa94393da797d6f31760efdeca374ad2645802c9f97dc76f1a630"
     },
     "algorithmic-art": {
       "version": "1.2.0",
