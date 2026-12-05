@@ -239,26 +239,28 @@ def skill_dir(repo: str) -> str:
     return SKILL if repo.lower() == UPSTREAM_REPO else VENDORED_SKILL
 
 
-def head_ids(repo: str, sha: str) -> tuple[dict[str, str] | None, dict[str, str | None]]:
-    """From one recursive tree listing of the PR head: the skill's {path: blob id} (None when the head has none)
-    and each INSTALLED path's blob id. A truncated listing, or a submodule or other non-file entry
-    where a file belongs, raises Unverified."""
+def _tree(repo: str, sha: str) -> list[dict]:
+    """The entries of one recursive tree listing, or Unverified when it is unreadable or truncated."""
     try:
         tree = json.loads(_gh_get(f"repos/{repo}/git/trees/{sha}?recursive=1"))
         entries, truncated = tree["tree"], tree["truncated"]
     except (ValueError, RecursionError, KeyError, TypeError) as e:
-        raise Unverified(f"the tree of {sha} is unreadable ({type(e).__name__})") from e
+        raise Unverified(f"the tree of {sha} in {repo} is unreadable ({type(e).__name__})") from e
     if truncated is not False:
-        raise Unverified(f"the tree of {sha} is truncated by the API, so the vendored skill cannot be read whole")
-    prefix = skill_dir(repo) + "/"
+        raise Unverified(f"the tree of {sha} in {repo} is truncated by the API, so the skill cannot be read whole")
+    return entries
+
+
+def _skill_blobs(entries: list[dict], prefix: str, sha: str, installed: dict[str, str | None] | None = None):
+    """{path under prefix: blob id} from tree entries; fills `installed` from the same listing. A submodule or
+    other non-file entry where a file belongs raises Unverified."""
     skill: dict[str, str] = {}
-    installed: dict[str, str | None] = dict.fromkeys(INSTALLED)
     for e in entries:
         path, kind = e.get("path"), e.get("type")
         if not isinstance(path, str):
             raise Unverified(f"a tree entry of {sha} has no path")
         inside = path.startswith(prefix) and not skipped(path[len(prefix):])
-        if kind == "tree" or not (inside or path in installed):
+        if kind == "tree" or not (inside or (installed is not None and path in installed)):
             continue
         if kind != "blob" or not isinstance(e.get("sha"), str):
             raise Unverified(f"{path} at {sha} is a {kind}, not a file")
@@ -266,7 +268,36 @@ def head_ids(repo: str, sha: str) -> tuple[dict[str, str] | None, dict[str, str 
             skill[path[len(prefix):]] = e["sha"]
         else:
             installed[path] = e["sha"]
-    return (skill or None), installed
+    return skill
+
+
+def head_ids(repo: str, sha: str) -> tuple[dict[str, str] | None, dict[str, str | None], str | None]:
+    """From one recursive tree listing of the PR head: the skill's {path: blob id} (None when the head has none),
+    each INSTALLED path's blob id, and the gitlink ("<path>@<commit>") the skill came through, if any.
+
+    A repo may vendor the skill through a git submodule (agents-environment-config keeps .claude/skills as a
+    gitlink to claude-skills). The listing then holds one commit entry covering the skill's path and no files
+    under it, so the skill is read from that commit's tree in upstream. Git objects are content-addressed, so a
+    commit upstream serves is the content the submodule checks out, whatever URL .gitmodules names; a commit
+    upstream cannot serve raises Unverified. A truncated listing, or a submodule or other non-file entry where a
+    file belongs, raises Unverified."""
+    entries = _tree(repo, sha)
+    prefix = skill_dir(repo) + "/"
+    gitlink = next((e for e in entries if e.get("type") == "commit" and isinstance(e.get("path"), str)
+                    and prefix.startswith(e["path"] + "/")), None)
+    installed: dict[str, str | None] = dict.fromkeys(INSTALLED)
+    skill = _skill_blobs(entries, prefix, sha, installed)
+    if gitlink is None:
+        return (skill or None), installed, None
+    pin = gitlink.get("sha")
+    if not (isinstance(pin, str) and re.fullmatch(r"[0-9a-f]{40}", pin)):
+        raise Unverified(f"the submodule at {gitlink['path']} in {sha} has no readable commit")
+    where = f"{gitlink['path']}@{pin[:12]}"
+    try:
+        skill = _skill_blobs(_tree(UPSTREAM_REPO, pin), prefix[len(gitlink["path"]) + 1:], pin)
+    except Unverified as e:
+        raise Unverified(f"the submodule at {gitlink['path']} pins {pin}, which {UPSTREAM_REPO} cannot serve: {e}") from e
+    return (skill or None), installed, where
 
 
 def _blob(repo: str, blob: str) -> bytes:
@@ -291,13 +322,19 @@ def check_head(repo: str, sha: str) -> list[str]:
             return [f"UNVERIFIED upstream: {e}. Re-run the check; an unreadable upstream is never current"]
         fix = fix_command(version)
     try:
-        skill, installed = head_ids(repo, sha)
+        skill, installed, gitlink = head_ids(repo, sha)
     except Unverified as e:
         return [f"UNVERIFIED head: {e}"]
+    shown = skill_dir(repo)
+    if gitlink:
+        path = gitlink.split("@")[0]
+        shown = f"{VENDORED_SKILL} (submodule {gitlink})"
+        fix = (f"move the submodule to {UPSTREAM_REPO} {UPSTREAM_REF}: git -C {path} fetch origin {UPSTREAM_REF} && "
+               f"git -C {path} checkout FETCH_HEAD && git add {path}, then commit")
     if skill is None:
-        return [f"FAIL {skill_dir(repo)} is not committed at {sha[:12]}. Fix: {fix}"]
+        return [f"FAIL {shown} is not committed at {sha[:12]}. Fix: {fix}"]
     if not is_self and digest(skill) != want:
-        return [f"FAIL {VENDORED_SKILL} does not match upstream {SKILL} {version} ({digest(skill)[:19]}… != "
+        return [f"FAIL {shown} does not match upstream {SKILL} {version} ({digest(skill)[:19]}… != "
                 f"{want[:19]}…). Fix: {fix}"]
     detector = installed.get(f"scripts/{DETECTOR}")
     problems = installed_problems(skill, installed, lambda: _blob(repo, detector), skill_dir(repo))

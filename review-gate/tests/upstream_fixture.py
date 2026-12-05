@@ -3,7 +3,9 @@
 `gh api <manifest> -H Accept: raw` serves a skills-manifest.json whose review-gate entry names the version and
 contentDigest given, and with FAKE_REPO set, `git/trees/<sha>?recursive=1` and `git/blobs/<id>` are served from that
 real git repo (the PR head the gate reads), as is `api --silent <repo>/contents/<path>` (exit 0 when `main` has
-the file, HTTP 502 with FAKE_PROBE_ERROR); every other gh call fails (the doctor reads that as unverified, never a FAIL). `aec install
+the file, HTTP 502 with FAKE_PROBE_ERROR); with FAKE_UPSTREAM_GIT set, Git Data API reads of the upstream repo
+are served from that git repo instead (a submodule pin); every other gh call fails (the doctor reads that as
+unverified, never a FAIL). `aec install
 skill review-gate` replaces .claude/skills/review-gate with a copy of the upstream skill directory, as the real aec
 does from its claude-skills submodule; `aec update` is a no-op. Both are stand-ins for tools outside this repo.
 The anonymous fallback is pointed at a closed local port, so an unreadable upstream stays unreadable.
@@ -33,6 +35,8 @@ a = sys.argv[1:]
 if a[:2] == ["api", {SHARED.UPSTREAM_MANIFEST!r}] and os.path.exists(os.environ["FAKE_MANIFEST"]):
     sys.stdout.buffer.write(open(os.environ["FAKE_MANIFEST"], "rb").read()); sys.exit(0)
 repo = os.environ.get("FAKE_REPO")  # the PR head's git objects, served as the Git Data API does
+if os.environ.get("FAKE_UPSTREAM_GIT") and len(a) == 2 and a[1].startswith({f"repos/{SHARED.UPSTREAM_REPO}/git/"!r}):
+    repo = os.environ["FAKE_UPSTREAM_GIT"]  # upstream's own objects: a submodule pin is read there
 if repo and len(a) == 2 and a[0] == "api" and "/git/trees/" in a[1] and a[1].endswith("?recursive=1"):
     import json, subprocess
     sha = a[1].split("/git/trees/")[1].split("?")[0]

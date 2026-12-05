@@ -1,6 +1,6 @@
 {
   "$schema": "https://bernierllc.com/schemas/hooks/v1.json",
-  "version": "5.2.0",
+  "version": "5.2.2",
   "hooks": [
     {
       "id": "rg-merge-guard",
