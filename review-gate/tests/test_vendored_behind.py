@@ -326,6 +326,11 @@ class GateMode(VendoredBehind):
         self.assert_fails(self.gate(FAKE_UPSTREAM_GIT=str(up)),
                           f"FAIL {VENDORED} (submodule .claude/skills@{self.older[:12]}) does not match upstream",
                           "Fix: move the submodule to bernierllc/claude-skills main")
+        tree = subprocess.run(["git", "-C", str(up), "rev-parse", "main^^{tree}"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        self.pin(tree)  # the current commit's tree id: same content, but no submodule can check out a tree
+        self.assert_fails(self.gate(FAKE_UPSTREAM_GIT=str(up)), "UNVERIFIED head: the submodule at .claude/skills "
+                          f"pins {tree}, which bernierllc/claude-skills cannot serve", f"git/commits/{tree}")
         self.pin("e" * 40)  # a commit upstream cannot serve
         self.assert_fails(self.gate(FAKE_UPSTREAM_GIT=str(up)), "UNVERIFIED head: the submodule at .claude/skills "
                           f"pins {'e' * 40}, which bernierllc/claude-skills cannot serve")
@@ -334,7 +339,8 @@ class GateMode(VendoredBehind):
         up, _ = self.gitlink_repo()
         self.commit(Path("scripts") / "check-review-gate.py", b"# stale\n")
         self.assert_fails(self.gate(FAKE_UPSTREAM_GIT=str(up)),
-                          f"FAIL scripts/check-review-gate.py differs from {VENDORED}/scripts/check-review-gate.py")
+                          f"FAIL scripts/check-review-gate.py differs from {VENDORED}/scripts/check-review-gate.py",
+                          "install-workflow.py --force --doctor-job --print-written) && git add -- .claude/skills $written")
 
     def test_a_deleted_refresh_workflow_fails(self):
         """Without review-gate-refresh.yml a green gate outlives a release unnoticed, so it is an installed copy."""

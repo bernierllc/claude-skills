@@ -271,6 +271,19 @@ def _skill_blobs(entries: list[dict], prefix: str, sha: str, installed: dict[str
     return skill
 
 
+def _commit_tree(pin: str) -> str:
+    """The tree of upstream commit `pin`. The Trees API also accepts a tree id, which no submodule can check out,
+    so the pin is resolved as a commit first; anything else raises Unverified."""
+    try:
+        commit = json.loads(_gh_get(f"repos/{UPSTREAM_REPO}/git/commits/{pin}"))
+        tree = commit["tree"]["sha"]
+        if commit["sha"] != pin or not (isinstance(tree, str) and re.fullmatch(r"[0-9a-f]{40}", tree)):
+            raise ValueError("not this commit")
+    except (ValueError, RecursionError, KeyError, TypeError) as e:
+        raise Unverified(f"{pin} is not a readable commit ({type(e).__name__})") from e
+    return tree
+
+
 def head_ids(repo: str, sha: str) -> tuple[dict[str, str] | None, dict[str, str | None], str | None]:
     """From one recursive tree listing of the PR head: the skill's {path: blob id} (None when the head has none),
     each INSTALLED path's blob id, and the gitlink ("<path>@<commit>") the skill came through, if any.
@@ -294,7 +307,7 @@ def head_ids(repo: str, sha: str) -> tuple[dict[str, str] | None, dict[str, str 
         raise Unverified(f"the submodule at {gitlink['path']} in {sha} has no readable commit")
     where = f"{gitlink['path']}@{pin[:12]}"
     try:
-        skill = _skill_blobs(_tree(UPSTREAM_REPO, pin), prefix[len(gitlink["path"]) + 1:], pin)
+        skill = _skill_blobs(_tree(UPSTREAM_REPO, _commit_tree(pin)), prefix[len(gitlink["path"]) + 1:], pin)
     except Unverified as e:
         raise Unverified(f"the submodule at {gitlink['path']} pins {pin}, which {UPSTREAM_REPO} cannot serve: {e}") from e
     return (skill or None), installed, where
@@ -329,8 +342,12 @@ def check_head(repo: str, sha: str) -> list[str]:
     if gitlink:
         path = gitlink.split("@")[0]
         shown = f"{VENDORED_SKILL} (submodule {gitlink})"
-        fix = (f"move the submodule to {UPSTREAM_REPO} {UPSTREAM_REF}: git -C {path} fetch origin {UPSTREAM_REF} && "
-               f"git -C {path} checkout FETCH_HEAD && git add {path}, then commit")
+        # the submodule replaces `aec install skill`; the installed copies are regenerated from it as fix_command does
+        fix = (f"move the submodule to {UPSTREAM_REPO} {UPSTREAM_REF} and re-install from it: "
+               f"git -C {path} fetch origin {UPSTREAM_REF} && git -C {path} checkout FETCH_HEAD && "
+               f"written=$(python3 {VENDORED_SKILL}/scripts/install-workflow.py --force --doctor-job --print-written) && "
+               f"git add -- {path} $written && "
+               f'git commit -m "chore(review-gate): update vendored skill submodule" -- {path} $written')
     if skill is None:
         return [f"FAIL {shown} is not committed at {sha[:12]}. Fix: {fix}"]
     if not is_self and digest(skill) != want:

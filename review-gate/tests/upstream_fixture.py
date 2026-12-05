@@ -4,7 +4,7 @@
 contentDigest given, and with FAKE_REPO set, `git/trees/<sha>?recursive=1` and `git/blobs/<id>` are served from that
 real git repo (the PR head the gate reads), as is `api --silent <repo>/contents/<path>` (exit 0 when `main` has
 the file, HTTP 502 with FAKE_PROBE_ERROR); with FAKE_UPSTREAM_GIT set, Git Data API reads of the upstream repo
-are served from that git repo instead (a submodule pin); every other gh call fails (the doctor reads that as
+(trees, blobs and `git/commits/<sha>`, a commit only) are served from that git repo instead (a submodule pin); every other gh call fails (the doctor reads that as
 unverified, never a FAIL). `aec install
 skill review-gate` replaces .claude/skills/review-gate with a copy of the upstream skill directory, as the real aec
 does from its claude-skills submodule; `aec update` is a no-op. Both are stand-ins for tools outside this repo.
@@ -47,6 +47,14 @@ if repo and len(a) == 2 and a[0] == "api" and "/git/trees/" in a[1] and a[1].end
         mode, kind, obj = meta.split()
         tree.append({{"path": path, "mode": mode, "type": kind, "sha": obj}})
     print(json.dumps({{"sha": sha, "tree": tree, "truncated": bool(os.environ.get("FAKE_TRUNCATED"))}})); sys.exit(0)
+if repo and len(a) == 2 and a[0] == "api" and "/git/commits/" in a[1]:  # a commit only, as the API: 404 for a tree
+    import json, subprocess
+    sha = a[1].rsplit("/", 1)[1]
+    kind = subprocess.run(["git", "-C", repo, "cat-file", "-t", sha], capture_output=True, text=True).stdout.strip()
+    if kind == "commit":
+        tree = subprocess.run(["git", "-C", repo, "rev-parse", sha + "^{{tree}}"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        print(json.dumps({{"sha": sha, "tree": {{"sha": tree}}}})); sys.exit(0)
 if repo and len(a) == 2 and a[0] == "api" and "/git/blobs/" in a[1]:
     import base64, json, subprocess
     data = subprocess.run(["git", "-C", repo, "cat-file", "blob", a[1].rsplit("/", 1)[1]], capture_output=True,
