@@ -292,6 +292,57 @@ class GateMode(VendoredBehind):
                           "FAIL scripts/check-review-gate.py differs from review-gate/scripts/check-review-gate.py")
 
 
+    def gitlink_repo(self):
+        """agents-environment-config's layout: .claude/skills is a gitlink to claude-skills (no files under it in
+        the head tree), the installed copies are ordinary files. Returns (upstream git dir, current pin)."""
+        up = self.tmp / "claude-skills"
+        fx.copy_skill(up / "review-gate")
+        run = lambda *a: subprocess.run(["git", "-C", str(up), *a], env=self.up.env, capture_output=True,
+                                        text=True, check=True).stdout.strip()
+        run("init", "-q", "-b", "main")
+        run("add", "-A")
+        run("commit", "-q", "-m", "current")
+        current = run("rev-parse", "HEAD")
+        (up / "review-gate" / "SKILL.md").write_text("an older review-gate\n")
+        run("commit", "-q", "-am", "older")
+        self.older = run("rev-parse", "HEAD")
+        self.install(up / "review-gate")
+        self.git("add", "-A")  # before the gitlink: with nothing checked out at .claude/skills, add -A drops it
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{current},.claude/skills")
+        self.git("commit", "-q", "-m", "init")
+        return up, current
+
+    def pin(self, commit):
+        self.git("update-index", "--cacheinfo", f"160000,{commit},.claude/skills")
+        self.git("commit", "-q", "-m", "move the submodule")
+
+    def test_a_skill_vendored_through_a_submodule_is_read_from_the_pinned_commit(self):
+        """aec #233 (Codex P1 r4807408028): .claude/skills is a gitlink, so the head tree has no files under it."""
+        up, _ = self.gitlink_repo()
+        ok = self.gate(FAKE_UPSTREAM_GIT=str(up))
+        self.assertEqual(ok.returncode, 0, ok.stdout)
+        self.assertIn("OK vendored review-gate matches upstream", ok.stdout)
+        self.pin(self.older)  # a commit upstream serves, but not the published review-gate
+        self.assert_fails(self.gate(FAKE_UPSTREAM_GIT=str(up)),
+                          f"FAIL {VENDORED} (submodule .claude/skills@{self.older[:12]}) does not match upstream",
+                          "Fix: move the submodule to bernierllc/claude-skills main")
+        tree = subprocess.run(["git", "-C", str(up), "rev-parse", "main^^{tree}"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        self.pin(tree)  # the current commit's tree id: same content, but no submodule can check out a tree
+        self.assert_fails(self.gate(FAKE_UPSTREAM_GIT=str(up)), "UNVERIFIED head: the submodule at .claude/skills "
+                          f"pins {tree}, which bernierllc/claude-skills cannot serve", f"git/commits/{tree}")
+        self.pin("e" * 40)  # a commit upstream cannot serve
+        self.assert_fails(self.gate(FAKE_UPSTREAM_GIT=str(up)), "UNVERIFIED head: the submodule at .claude/skills "
+                          f"pins {'e' * 40}, which bernierllc/claude-skills cannot serve")
+
+    def test_a_submodule_pin_does_not_excuse_the_installed_copies(self):
+        up, _ = self.gitlink_repo()
+        self.commit(Path("scripts") / "check-review-gate.py", b"# stale\n")
+        self.assert_fails(self.gate(FAKE_UPSTREAM_GIT=str(up)),
+                          f"FAIL scripts/check-review-gate.py differs from {VENDORED}/scripts/check-review-gate.py",
+                          "git -C .claude/skills fetch https://github.com/bernierllc/claude-skills.git main",
+                          "install-workflow.py --force --doctor-job --print-written) && git add -- .claude/skills $written")
+
     def test_a_deleted_refresh_workflow_fails(self):
         """Without review-gate-refresh.yml a green gate outlives a release unnoticed, so it is an installed copy."""
         dest = fx.copy_skill(self.repo / "review-gate")
