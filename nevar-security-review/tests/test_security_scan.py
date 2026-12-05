@@ -589,7 +589,7 @@ class Main(unittest.TestCase):
         targets = argv[argv.index("--max-target-bytes") + 2:]  # semgrep
         return 0, json.dumps({"results": [], "errors": [], "paths": {"scanned": targets}})
 
-    def run_main(self, files, findings, head_sha=HEAD, links=(), removed=(), missing=(), **over):
+    def run_main(self, files, findings, head_sha=HEAD, links=(), removed=(), missing=(), dirs=None, **over):
         """findings=None runs the real driver over fake_scanner_process; a dict replaces scan_one per scanner."""
         with tempfile.TemporaryDirectory() as t:
             base, head, work = Path(t, "base"), Path(t, "head"), Path(t, "work")
@@ -608,6 +608,8 @@ class Main(unittest.TestCase):
                 (head / f).write_text("x\n")
             for f in links:  # listed as added, but a symlink at the head checkout
                 (head / f).symlink_to(head / files[0])
+            for f in dirs or ():  # listed as modified, a directory at the head checkout (a gitlink checks out so)
+                (head / f).mkdir(parents=True)
             work.mkdir()
             env = {"WORK_DIR": str(work), "BASE_DIR": str(base), "HEAD_DIR": str(head), "GITHUB_TOKEN": "t",
                    "REPO": "o/r", "PR_NUMBER": "1", "HEAD_SHA": HEAD, "WORKFLOW_SHA": "f" * 40,
@@ -615,7 +617,18 @@ class Main(unittest.TestCase):
             listing = [{"filename": f, "status": "added"} for f in (*files, *links)]
             listing += [{"filename": f, "status": "modified"} for f in missing]  # listed, absent at the head
             listing += [{"filename": f, "status": "removed"} for f in removed]
+            listing += [{"filename": f, "status": "modified"} for f in dirs or ()]
             api = Inputs.api(None, listing, head=head_sha)
+            if dirs:  # the contents API at the head sha answers what each directory path is
+                inner = api
+
+                def api(path):
+                    for f, kind in dirs.items():
+                        if path == f"/repos/o/r/contents/{f}?ref={HEAD}":
+                            if isinstance(kind, Exception):
+                                raise kind
+                            return {"type": kind, "path": f}
+                    return inner(path)
             out = io.StringIO()
             with mock.patch.dict(os.environ, env, clear=True), \
                     mock.patch.object(scan, "github_api", lambda token: api), \
@@ -686,6 +699,27 @@ class Main(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(self.not_covered_rows(lines, "missing.py"),
                          ["| gitleaks | not-covered | 'missing.py' |", "| semgrep | not-covered | 'missing.py' |"])
+
+    # aec #233, Security Scan run 47449459791: a PR that moves the .claude/skills submodule changes a gitlink
+    # (mode 160000), a commit id and not content; it checks out as a directory, and was not-covered for gitleaks
+    def test_a_changed_gitlink_is_out_of_scope_and_the_pr_passes(self):
+        code, lines, tree = self.run_main(["ok.py"], None, dirs={".claude/skills": "submodule"})
+        self.assertEqual(self.fenced(lines), self.expect("passed", tree))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.not_covered_rows(lines, ".claude/skills"), [])
+        self.assertIn("- note: .claude/skills: submodule pointer (gitlink), a commit id and not content, not scanned",
+                      lines)
+
+    def test_a_directory_the_api_does_not_call_a_submodule_stays_not_covered(self):
+        code, lines, tree = self.run_main(["ok.py"], None, dirs={"vendor/x": "dir"})
+        self.assertEqual(self.fenced(lines), self.expect("findings", tree))
+        self.assertEqual(code, 1)
+        self.assertEqual(self.not_covered_rows(lines, "vendor/x"), ["| gitleaks | not-covered | 'vendor/x' |"])
+
+    def test_an_unreadable_gitlink_answer_is_a_scanner_error_never_a_pass(self):
+        code, lines, tree = self.run_main(["ok.py"], None, dirs={".claude/skills": OSError("HTTP 404")})
+        self.assertEqual(self.fenced(lines), self.expect("scanner-error", tree))
+        self.assertEqual(code, 1)
 
     def test_a_deleted_lockfile_is_not_covered_by_osv_only(self):
         code, lines, tree = self.run_main(["README.md"], None, removed=["requirements.txt"])

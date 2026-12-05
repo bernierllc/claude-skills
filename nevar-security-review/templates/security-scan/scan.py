@@ -34,6 +34,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import urllib.parse
 import urllib.request
 from pathlib import Path, PurePosixPath
 
@@ -142,6 +143,24 @@ def stage(head_dir, rels, stage_dir):
         shutil.copyfile(src, dest, follow_symlinks=False)
         staged.append(rel)
     return staged, notes
+
+
+def gitlinks(api, repo, head_sha, head_dir, rels):
+    """The changed paths that are submodule pointers (git mode 160000) at head_sha: a commit id, not content,
+    so no file scanner applies. Only paths that are real directories at the head checkout are asked about (a
+    gitlink checks out as a directory), and the answer comes from the contents API at the head sha, not from
+    the checkout. An unreadable answer raises, so a pointer is never assumed."""
+    head, out = Path(head_dir).resolve(), []
+    for rel in rels:
+        src = head / rel
+        if not (src.is_dir() and not src.is_symlink() and os.path.realpath(src) == str(src)):
+            continue
+        got = api(f"/repos/{repo}/contents/{urllib.parse.quote(rel)}?ref={head_sha}")
+        if not isinstance(got, (dict, list)):
+            raise ScanError(f"contents API returned no entry for {rel!r} at {head_sha}")
+        if isinstance(got, dict) and got.get("type") == "submodule":
+            out.append(rel)
+    return out
 
 
 def real_path(p, stage_dir):
@@ -459,7 +478,10 @@ def main():
         stage_dir.mkdir(parents=True, exist_ok=False)
         rels = list_changed(api, env["REPO"], pr, head_sha)
         staged, notes = stage(head, rels, stage_dir)
-        unstaged = [r for r in rels if r not in staged]
+        pointers = gitlinks(api, env["REPO"], head_sha, head, [r for r in rels if r not in staged])
+        notes = [n for n in notes if n not in {f"{r}: symlink or not a regular file, not scanned" for r in pointers}]
+        notes += [f"{r}: submodule pointer (gitlink), a commit id and not content, not scanned" for r in pointers]
+        unstaged = [r for r in rels if r not in staged and r not in pointers]
         # only a dependency file that is gone (deleted, renamed away) is absent: nothing ships at that path.
         # Any other unstaged file (a symlink, or one the API lists that the checkout lacks) is skipped, so
         # every scanner that applies to it reports not-covered.
