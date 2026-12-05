@@ -34,7 +34,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import urllib.parse
 import urllib.request
 from pathlib import Path, PurePosixPath
 
@@ -145,22 +144,28 @@ def stage(head_dir, rels, stage_dir):
     return staged, notes
 
 
-def gitlinks(api, repo, head_sha, head_dir, rels):
+def gitlinks(head_dir, head_sha, rels):
     """The changed paths that are submodule pointers (git mode 160000) at head_sha: a commit id, not content,
     so no file scanner applies. Only paths that are real directories at the head checkout are asked about (a
-    gitlink checks out as a directory), and the answer comes from the contents API at the head sha, not from
-    the checkout. An unreadable answer raises, so a pointer is never assumed."""
-    head, out = Path(head_dir).resolve(), []
-    for rel in rels:
-        src = head / rel
-        if not (src.is_dir() and not src.is_symlink() and os.path.realpath(src) == str(src)):
-            continue
-        got = api(f"/repos/{repo}/contents/{urllib.parse.quote(rel)}?ref={head_sha}")
-        if not isinstance(got, (dict, list)):
-            raise ScanError(f"contents API returned no entry for {rel!r} at {head_sha}")
-        if isinstance(got, dict) and got.get("type") == "submodule":
-            out.append(rel)
-    return out
+    gitlink checks out as a directory), and the answer is head_sha's own tree, read with `git ls-tree` from the
+    head checkout's object store (data, nothing executed). A failed read raises, so a pointer is never assumed."""
+    head = Path(head_dir).resolve()
+    asks = [rel for rel in rels
+            if (head / rel).is_dir() and not (head / rel).is_symlink() and os.path.realpath(head / rel) == str(head / rel)]
+    if not asks:
+        return []
+    try:
+        p = subprocess.run(["git", "-C", str(head), "--literal-pathspecs", "ls-tree", "-z", "--full-tree", head_sha,
+                            "--", *asks], capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ScanError(f"git ls-tree {head_sha} at the head checkout failed: {e}") from e
+    if p.returncode:
+        raise ScanError(f"git ls-tree {head_sha} at the head checkout failed: {p.stderr.decode(errors='replace').strip()}")
+    modes = {}
+    for rec in filter(None, p.stdout.split(b"\0")):
+        meta, path = rec.split(b"\t", 1)
+        modes[path.decode("utf-8", "surrogateescape")] = meta.split(b" ", 1)[0]
+    return [rel for rel in asks if modes.get(rel) == b"160000"]
 
 
 def real_path(p, stage_dir):
@@ -478,7 +483,7 @@ def main():
         stage_dir.mkdir(parents=True, exist_ok=False)
         rels = list_changed(api, env["REPO"], pr, head_sha)
         staged, notes = stage(head, rels, stage_dir)
-        pointers = gitlinks(api, env["REPO"], head_sha, head, [r for r in rels if r not in staged])
+        pointers = gitlinks(head, head_sha, [r for r in rels if r not in staged])
         notes = [n for n in notes if n not in {f"{r}: symlink or not a regular file, not scanned" for r in pointers}]
         notes += [f"{r}: submodule pointer (gitlink), a commit id and not content, not scanned" for r in pointers]
         unstaged = [r for r in rels if r not in staged and r not in pointers]

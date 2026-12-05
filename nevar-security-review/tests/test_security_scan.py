@@ -608,27 +608,34 @@ class Main(unittest.TestCase):
                 (head / f).write_text("x\n")
             for f in links:  # listed as added, but a symlink at the head checkout
                 (head / f).symlink_to(head / files[0])
-            for f in dirs or ():  # listed as modified, a directory at the head checkout (a gitlink checks out so)
-                (head / f).mkdir(parents=True)
+            sha = HEAD
+            if dirs:  # the head checkout is a git repo whose commit holds each dir as a gitlink or a real tree
+                hg = ["git", "-C", str(head), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+                subprocess.run(["git", "init", "-q", str(head)], check=True)
+                for f, kind in dirs.items():
+                    (head / f).mkdir(parents=True)  # a gitlink checks out as a directory
+                    if kind == "dir":
+                        (head / f / "inner.txt").write_text("x\n")
+                subprocess.run([*hg, "add", "."], check=True)
+                for f, kind in dirs.items():
+                    if kind == "submodule":
+                        subprocess.run([*hg, "update-index", "--add", "--cacheinfo", f"160000,{'a' * 40},{f}"],
+                                       check=True)
+                subprocess.run([*hg, "commit", "-qm", "head"], check=True)
+                sha = subprocess.run([*hg, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                     check=True).stdout.strip()
+                if any(kind == "unreadable" for kind in dirs.values()):
+                    sha = "e" * 40  # a sha the head checkout does not hold: ls-tree fails
+                self.head_sha = sha
             work.mkdir()
             env = {"WORK_DIR": str(work), "BASE_DIR": str(base), "HEAD_DIR": str(head), "GITHUB_TOKEN": "t",
-                   "REPO": "o/r", "PR_NUMBER": "1", "HEAD_SHA": HEAD, "WORKFLOW_SHA": "f" * 40,
+                   "REPO": "o/r", "PR_NUMBER": "1", "HEAD_SHA": sha, "WORKFLOW_SHA": "f" * 40,
                    "POLICY": POLICY, "SEMGREP_BIN": "semgrep", "BIN_DIR": "/bin-dir", **over}
             listing = [{"filename": f, "status": "added"} for f in (*files, *links)]
             listing += [{"filename": f, "status": "modified"} for f in missing]  # listed, absent at the head
             listing += [{"filename": f, "status": "removed"} for f in removed]
             listing += [{"filename": f, "status": "modified"} for f in dirs or ()]
-            api = Inputs.api(None, listing, head=head_sha)
-            if dirs:  # the contents API at the head sha answers what each directory path is
-                inner = api
-
-                def api(path):
-                    for f, kind in dirs.items():
-                        if path == f"/repos/o/r/contents/{f}?ref={HEAD}":
-                            if isinstance(kind, Exception):
-                                raise kind
-                            return {"type": kind, "path": f}
-                    return inner(path)
+            api = Inputs.api(None, listing, head=sha if dirs else head_sha)
             out = io.StringIO()
             with mock.patch.dict(os.environ, env, clear=True), \
                     mock.patch.object(scan, "github_api", lambda token: api), \
@@ -704,21 +711,21 @@ class Main(unittest.TestCase):
     # (mode 160000), a commit id and not content; it checks out as a directory, and was not-covered for gitleaks
     def test_a_changed_gitlink_is_out_of_scope_and_the_pr_passes(self):
         code, lines, tree = self.run_main(["ok.py"], None, dirs={".claude/skills": "submodule"})
-        self.assertEqual(self.fenced(lines), self.expect("passed", tree))
+        self.assertEqual(self.fenced(lines), self.expect("passed", tree).replace(HEAD, self.head_sha))
         self.assertEqual(code, 0)
         self.assertEqual(self.not_covered_rows(lines, ".claude/skills"), [])
         self.assertIn("- note: .claude/skills: submodule pointer (gitlink), a commit id and not content, not scanned",
                       lines)
 
-    def test_a_directory_the_api_does_not_call_a_submodule_stays_not_covered(self):
+    def test_a_directory_that_is_a_tree_at_the_head_sha_stays_not_covered(self):
         code, lines, tree = self.run_main(["ok.py"], None, dirs={"vendor/x": "dir"})
-        self.assertEqual(self.fenced(lines), self.expect("findings", tree))
+        self.assertEqual(self.fenced(lines), self.expect("findings", tree).replace(HEAD, self.head_sha))
         self.assertEqual(code, 1)
         self.assertEqual(self.not_covered_rows(lines, "vendor/x"), ["| gitleaks | not-covered | 'vendor/x' |"])
 
-    def test_an_unreadable_gitlink_answer_is_a_scanner_error_never_a_pass(self):
-        code, lines, tree = self.run_main(["ok.py"], None, dirs={".claude/skills": OSError("HTTP 404")})
-        self.assertEqual(self.fenced(lines), self.expect("scanner-error", tree))
+    def test_an_unreadable_head_tree_is_a_scanner_error_never_a_pass(self):
+        code, lines, tree = self.run_main(["ok.py"], None, dirs={".claude/skills": "submodule", "x": "unreadable"})
+        self.assertEqual(self.fenced(lines), self.expect("scanner-error", tree).replace(HEAD, "e" * 40))
         self.assertEqual(code, 1)
 
     def test_a_deleted_lockfile_is_not_covered_by_osv_only(self):
