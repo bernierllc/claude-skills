@@ -340,6 +340,7 @@ class GateMode(VendoredBehind):
         self.commit(Path("scripts") / "check-review-gate.py", b"# stale\n")
         self.assert_fails(self.gate(FAKE_UPSTREAM_GIT=str(up)),
                           f"FAIL scripts/check-review-gate.py differs from {VENDORED}/scripts/check-review-gate.py",
+                          "git -C .claude/skills fetch https://github.com/bernierllc/claude-skills.git main",
                           "install-workflow.py --force --doctor-job --print-written) && git add -- .claude/skills $written")
 
     def test_a_deleted_refresh_workflow_fails(self):

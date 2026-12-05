@@ -344,7 +344,9 @@ def check_head(repo: str, sha: str) -> list[str]:
         shown = f"{VENDORED_SKILL} (submodule {gitlink})"
         # the submodule replaces `aec install skill`; the installed copies are regenerated from it as fix_command does
         fix = (f"move the submodule to {UPSTREAM_REPO} {UPSTREAM_REF} and re-install from it: "
-               f"git -C {path} fetch origin {UPSTREAM_REF} && git -C {path} checkout FETCH_HEAD && "
+               # the upstream URL, never `origin`: a fork or mirror there would run its own installer next
+               f"git -C {path} fetch https://github.com/{UPSTREAM_REPO}.git {UPSTREAM_REF} && "
+               f"git -C {path} checkout FETCH_HEAD && "
                f"written=$(python3 {VENDORED_SKILL}/scripts/install-workflow.py --force --doctor-job --print-written) && "
                f"git add -- {path} $written && "
                f'git commit -m "chore(review-gate): update vendored skill submodule" -- {path} $written')
