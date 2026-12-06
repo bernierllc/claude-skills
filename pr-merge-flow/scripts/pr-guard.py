@@ -613,44 +613,20 @@ def flag_on(argv, names):
     return on
 
 
-GIT_GLOBAL_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix")
-GIT_CONFIG_READS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l", "get", "list"}
-
-
-def git_sub(argv):
-    """(subcommand, the words after it) of a `git` call, skipping global options and their values; else None."""
-    if argv[0] != "git":
-        return None
-    i = 1
-    while i < len(argv) and argv[i].startswith("-"):
-        i += 2 if argv[i] in GIT_GLOBAL_VALUE_OPTIONS else 1
-    return (argv[i], argv[i + 1:]) if i < len(argv) else None
-
-
-def state_change(cmd):
-    """Name the first command that changes PR, ref or repo-selection state, else None. The merge checks read the
-    PR's repo, base, state and head before the command runs, so a merge after any of these would be checked
-    against state that no longer holds (a retarget onto main, a reopened PR sharing the head, a branch pushed
-    onto the head, another default repo whose PR has the same number). Every `gh api` call counts: telling a
-    read from a write means re-parsing gh's flags (`--template --method=GET` is a template, not a method), and a
-    merge command has no need for one."""
-    for argv in segments(cmd):
-        pr = gh_pr(argv)
-        if pr and pr[0] in ("edit", "reopen", "ready", "create", "close"):
-            return f"gh pr {pr[0]}"
-        words = gh_words(argv)
-        if words and words[0][:1] == ["api"]:
-            return "gh api"
-        if words and words[0][:2] == ["repo", "set-default"] and not {"-v", "--view"} & set(argv):
-            return "gh repo set-default"
-        if words and words[0][:2] in (["config", "set"], ["auth", "switch"], ["auth", "login"]):
-            return "gh " + " ".join(words[0][:2])
-        git = git_sub(argv)
-        if git and (git[0] == "push"
-                    or git[0] == "remote" and git[1][:1] and git[1][0] in ("add", "set-url", "rename", "remove", "rm")
-                    or git[0] == "config" and not GIT_CONFIG_READS & set(git[1])):
-            return f"git {git[0]}"
-    return None
+def merge_alone(cmd):
+    """True when the command is one `gh` call and nothing else: no other command, operator, `cd`, NAME=value
+    prefix or wrapper. The merge checks read the PR's repo, base, state and head in the hook's own directory
+    and environment before the command runs. Any other command in the same call can change those first (a
+    retarget, a push onto the head, a remote or default-repo switch, a `cd` or `GIT_DIR=`), and three review
+    rounds showed that telling a harmless command from a harmful one means re-reading git and gh's own
+    parsing (aliases, `--template`, selectors). A merge that runs alone has nothing to check."""
+    toks = shell_tokens(strip_comments_and_heredocs(cmd).strip())
+    if not toks or os.path.basename(toks[0]) != "gh":
+        return False
+    toks = join_fd_dups(toks)  # `2>&1`, `>&2`: a redirection of the merge's own output
+    # `&>file` is a redirection too, not a background job
+    return not any(t and set(t) <= OPERATORS and not (t == "&" and toks[i + 1:i + 2] and toks[i + 1].startswith(">"))
+                   for i, t in enumerate(toks))
 
 
 def draft_violation(cmd):
@@ -1503,10 +1479,6 @@ def _check(cmd, cwd, notes=None):
                     "Spell each flag separately and pass the repo as a standalone `-R owner/repo`.")
         if flag_on(toks, ("--admin",)):
             return "Blocked: never bypass required checks with --admin; fix the red check or ask Matt."
-        change = state_change(cmd)
-        if change:
-            return (f"Blocked: this command runs {change} and merges in one go, so the merge would be checked "
-                    f"against PR state from before {change} ran. Run {change} on its own, then the merge.")
         if flag_on(toks, ("--auto",)):
             return ("Blocked: never `--auto`: Review Gate does not re-run on late review or thread events, "
                     "so auto-merge can land a PR a late P2 should have stopped. Hand the PR to the repo's "
@@ -1520,6 +1492,11 @@ def _check(cmd, cwd, notes=None):
         if not heads or not re.fullmatch(r"[0-9a-f]{40}", heads[-1]):
             return (f"Blocked: pin the reviewed head with its full 40-hex SHA: `gh pr merge {ref or '<n>'} --squash --match-head-commit <sha>` "
                     "(`--merge` for promotions into main), so a push after review cannot be merged unreviewed.")
+        # before the first lookup
+        if not merge_alone(cmd):
+            return ("Blocked: run the merge on its own, as one `gh pr merge …` call with no other command, `cd`, "
+                    "`NAME=value` prefix, pipe or redirection: the guard checks the PR as it is before the command "
+                    "runs, and anything else in the call could change the PR, its repo or the directory first.")
         seen = {}
         why = not_green(ref, repo, d, notes, seen)
         if why:

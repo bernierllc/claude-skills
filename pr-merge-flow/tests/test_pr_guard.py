@@ -315,15 +315,17 @@ assert "never bypass" in merge("gh pr merge 5 --admin=true --squash --match-head
 # prevost#379 P1: any short-flag cluster fails closed (`-st 5 6`: gh merges 6 with title 5).
 for c in ["gh pr merge -st 5 6 --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "gh pr merge 6 -sd --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]:
     assert "can't parse this merge" in merge(c, rollup=ok), c
-# prevost#379 P1: the status lookup runs in the merge's effective dir (`cd`, `env -C`), not the hook's cwd.
+# prevost#379 P1: the status lookup runs in the merge's dir. Since 1.7.0 a merge runs alone, so a `cd` or
+# `env -C` in the merge command refuses (`cd a || cd b` picked the wrong clone) and the dir is the hook's cwd.
 def _gh_cwd(want):
     def run(args, *a, cwd=None, **k):
         rollup = ok if cwd == want else [{"name": "pytest", "conclusion": "FAILURE"}]
         return _R(0, json.dumps({"statusCheckRollup": rollup}))
     return run
-for c, want in [("cd /other && gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/other"),
-                ("env -C /other gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/other"),
-                ("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/r")]:
+for c in ("cd /other && gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "env -C /other gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"):
+    assert "run the merge on its own" in (merge(c, rollup=ok) or ""), c
+for c, want in [("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/r")]:
     g.subprocess.run = _gh_cwd(want)
     try:
         assert g.check(c, "/r") is None, (c, g.check(c, "/r"))
@@ -331,26 +333,25 @@ for c, want in [("cd /other && gh pr merge 5 --squash --match-head-commit aaaaaa
         assert "not all green" in (g.check(c, "/r") or ""), c
     finally:
         g.subprocess.run = _run
-assert "working directory" in merge("cd $D && gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", rollup=ok)
+assert "run the merge on its own" in merge("cd $D && gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", rollup=ok)
 # claude-skills#83 Codex: a cd in a background job / pipeline stage doesn't reach the merge: fail closed.
 for c in ["cd /other & gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "cd /other | gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "cd /other |& gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "cd /other &>/dev/null & gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]:
-    assert "working directory" in (merge(c, rollup=ok) or ""), c
-assert merge("cd /other && gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 2>&1", rollup=ok) is None
+    assert "run the merge on its own" in (merge(c, rollup=ok) or ""), c
+assert merge("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 2>&1", rollup=ok) is None
 # Redirections and quoted operators are not pipeline boundaries.
-for c in ["cd /other && gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa &>/dev/null",
-          "cd /other && gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa >&2",
-          "cd /other && gh pr merge 5 -b 'a | b & c' --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]:
+for c in ["gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa &>/dev/null", "gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa >&2", "gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa >/tmp/merge.log 2>&1",
+          "gh pr merge 5 -b 'a | b & c' --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]:
     assert merge(c, rollup=ok) is None, (c, merge(c, rollup=ok))
 # Backtick dirs are as unresolved as $(…); an explicit -R makes the dir irrelevant.
-assert "working directory" in merge("cd `pwd`/x && gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", rollup=ok)
+assert "run the merge on its own" in merge("cd `pwd`/x && gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", rollup=ok)
 g.subprocess.run = _gh_repo("owner/target")
 try:
     for c in ['cd "$D" && gh pr merge 5 -R owner/target --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
               "cd `x` && gh pr merge 5 -R owner/target --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]:
-        assert g.check(c, "/r") is None, (c, g.check(c, "/r"))
+        assert "run the merge on its own" in (g.check(c, "/r") or ""), c
 finally:
     g.subprocess.run = _run
 assert merge("gh pr merge https://github.com/o/r/pull/5 -t 'x y' --merge --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", rollup=ok) is None
@@ -1338,27 +1339,20 @@ try:
     assert "ran out of time" in g.check(PIN, "/r")
 finally:
     g.subprocess.run = _run
-# A base retarget and a merge in one command: the merge would be checked against the old base (round-3 P1).
-# Generalized (round-4 P1): any PR- or ref-changing command in a merge command refuses, whatever its spelling.
-for cmd in ("gh pr edit 5 --base main && " + PROMO, "gh pr edit 5 -B main; " + PROMO, "gh pr edit 5 --base=main && " + PIN,
-            "gh api -X PATCH repos/o/r/pulls/5 -f base=main && " + PROMO,
-            "gh api repos/o/r/pulls/5 --method=patch -f base=main; " + PROMO,
-            "gh api repos/o/r/pulls/5 -f base=main && " + PROMO,  # a field flag alone means POST
-            "gh api -iXPATCH repos/o/r/pulls/5 && " + PROMO,
-            "gh api repos/o/r/pulls/5 --input /tmp/b.json && " + PROMO,
-            "gh pr reopen 7 && " + PROMO, "gh pr edit 5 --title x && " + PROMO, "gh pr ready 5 && " + PIN,
-            "git push origin HEAD:other && " + PROMO, "git -C /r push && " + PIN,
-            # round 5: gh's --template takes the next word, so `--method=GET` there is no method; every gh api refuses
+# A merge runs alone (round-6 design reset of rounds 3-6): anything else in the call could change the PR, its repo
+# or the directory before the merge, so every compound spelling refuses before any lookup.
+for cmd in ("gh pr edit 5 --base main && " + PROMO, "gh pr edit 5 -B main; " + PROMO,
             "gh api -X PATCH repos/o/r/pulls/5 -f base=main --template --method=GET && " + PROMO,
-            "gh api repos/o/r/pulls/5 && " + PROMO,
-            "gh repo set-default t/r && " + PROMO, "gh config set git_protocol ssh && " + PIN,
-            "git remote set-url origin git@x:t/r && " + PROMO, "git config remote.origin.url x && " + PROMO,
-            "git --git-dir .git push && " + PROMO):
+            "gh pr reopen 7 && " + PROMO, "git push origin HEAD:other && " + PROMO,
+            "git -c alias.publish=push publish origin HEAD:other && " + PROMO.replace("gh pr merge 5", "gh pr merge 5 -R o/r"),
+            "git remote -v set-url origin git@x:t/r && " + PROMO,
+            "git config --replace-all remote.origin.url x list && " + PROMO,
+            "gh repo set-default t/r && " + PROMO, "cd /a || cd /b; " + PROMO, "cd /r && " + PIN,
+            "GIT_DIR=/a/.git " + PROMO, "env " + PIN, PROMO + " 2>&1 | tail -5", PROMO + " && echo done", PROMO + " & git push",
+            "git config --get-color color.ui && " + PROMO, "gh pr view 5 && " + PIN):
     res, runs, _ = promo(cmd, base="staging")
-    assert res and "merges in one go" in res and not runs, (cmd, res)
-for cmd in ("git log -1 --grep push && " + PROMO, "gh repo set-default --view && " + PROMO,
-            "git config --get remote.origin.url && " + PROMO, "git remote -v && " + PROMO,
-            "gh pr comment 5 --body ok && " + PROMO, "gh pr view 5 && " + PIN):
+    assert res and "run the merge on its own" in res and not runs, (cmd, res)
+for cmd in (PROMO, PIN, PROMO + "  # reviewed", "/usr/local/bin/" + PIN, PROMO + " 2>&1", PIN + " &>/dev/null"):
     assert promo(cmd)[0] is None, cmd
 # The watchdog (round-4 P1): a lookup or a blocking open still running when the budget ends refuses, never
 # lets the hook time out. Each stub ignores its own timeout; only the alarm can stop it.
