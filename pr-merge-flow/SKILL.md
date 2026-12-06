@@ -70,12 +70,12 @@ hooks dormant). It blocks:
 - a merge commit into `main` (a promotion: `--merge`/`-m`, or no method flag, since an interactive `gh` asks for the
   method after the hook ran) whose pinned head is not exactly this PR's open head
   (the repo's open PRs must list this PR and no other on that SHA: PRs sharing a head share
-  its check suites, so one PR's guard result could stand in for the other's), or, once the checks App (6029937, or
-  `CHECKS_APP_ID`) has published a check on that head, whose guard check is not fresh by the vendored
-  `scripts/check-guard-freshness.py` beside this guard: exit 1 = not fresh (re-run the guard job on the PR, then
-  merge), 2 or any other non-zero, a timeout, or the script missing = refuse. It runs on every attempt; nothing is
-  cached. A head with no App check skips the script (nothing can be stale yet), so repos whose guard does not
-  publish through the App are unaffected. Squash and rebase merges, and merges into any other base, are not
+  its check suites, so one PR's guard result could stand in for the other's), or whose guard check is not fresh by
+  the vendored `scripts/check-guard-freshness.py` beside this guard: exit 1 = not fresh (re-run the guard job on the
+  PR, then merge), 2 or any other non-zero, a timeout, or the script missing = refuse. It runs on every promotion
+  and every attempt, whether or not the checks App has published on the head (a guard attempt that fails before
+  publishing must refuse too); nothing is cached. Until a released aec tag carries the script, every promotion
+  into `main` is refused. Squash and rebase merges, and merges into any other base, are not
   routed through it (1.7.0; aec `plans/2026-11-16-unforgeable-required-checks.md`, S2b step 3). The script runs
   from this skill's install dir, never from the checkout, which the PR controls;
 - a posted comment that mentions the Codex bot (the at-sign followed by `codex`, any case): `gh pr comment`,

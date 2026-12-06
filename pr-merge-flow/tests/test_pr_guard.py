@@ -117,6 +117,11 @@ class _R:
         self.returncode, self.stdout, self.stderr = rc, out, err
 
 HEAD_SHA = "a" * 40
+# Every merge commit into main runs check-guard-freshness.py, which is not vendored yet: a stand-in file the stub
+# answers for (`fresh`, default exit 0). These tests mock the script; they never run the released one.
+_fresh_dir = Path(tempfile.mkdtemp())
+_real_script, g.FRESHNESS_SCRIPT = g.FRESHNESS_SCRIPT, _fresh_dir / "check-guard-freshness.py"
+g.FRESHNESS_SCRIPT.write_text("# stand-in: the stub answers for it\n")
 def _jq(args, body, api_rc):
     """Apply the guard's own --jq expression to an API-shaped body with real jq, as gh does."""
     if api_rc:
@@ -135,7 +140,7 @@ ACTIONS_APP = 15368
 
 def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(), owners=None, titles=None,
         branches=None, host="github.com", calls=None, check_runs=None, cr=None, policy=NOT_FOUND, rules=(),
-        protection=NOT_PROTECTED, base="main", pulls=None, fresh=None):
+        protection=NOT_PROTECTED, base="main", pulls=None, fresh=_R(0, "guard check fresh")):
     """`gh pr view` returns the rollup for PR o/r#5 (head branch feat); `gh api .../actions/runs` resolves
     each run id to its workflow file. By default a run's path follows its workflowName; `paths` overrides
     it per run id (None = the API does not list that run), `events` the event, `owners` its pull_requests
@@ -1241,9 +1246,6 @@ for _bad in ({"tool_name": "Bash", "tool_input": {"command": ["gh", "pr", "merge
 import tempfile as _tempfile
 PROMO = "gh pr merge 5 --merge --match-head-commit " + HEAD_SHA
 APP_GUARD = {"name": "PRs into main must come from staging", "conclusion": "SUCCESS", "_app": 6029937}
-_fresh_dir = Path(_tempfile.mkdtemp())
-_real_script, g.FRESHNESS_SCRIPT = g.FRESHNESS_SCRIPT, _fresh_dir / "check-guard-freshness.py"
-g.FRESHNESS_SCRIPT.write_text("# stand-in: the stub answers for it\n")
 def promo(cmd=PROMO, rollup=ok + [APP_GUARD], fresh=_R(0, "guard check fresh"), **kw):
     """(block message, script runs, gh api paths) for one merge."""
     log = []
@@ -1284,24 +1286,24 @@ assert "can't list the open PRs" in promo(pulls=_gh_error(502, "Bad Gateway"))[0
 # The pinned head must be the PR's head (gh would refuse the merge anyway; the check never runs on another SHA).
 res, runs, _ = promo("gh pr merge 5 --merge --match-head-commit " + "b" * 40)
 assert "is not PR #5's head" in res and not runs, res
-# No App check on the head yet: nothing can be stale, so the script is not run (and not needed).
-res, runs, _ = promo(rollup=ok, fresh=_R(1))
-assert res is None and not runs, res
-# The App published, but the script is not vendored: refuse.
+# No App check on the head (a guard attempt that failed before publishing it): the script still runs and its
+# verdict decides; R1 of the round-13 Codex batch (RULING 7383460862), so a head with no App check can't escape.
+res, runs, _ = promo(rollup=ok, fresh=_R(1, "", "no App check"))
+assert "is not fresh" in res and len(runs) == 1, res
+res, runs, paths = promo(rollup=ok)
+assert res is None and len(runs) == 1 and not any("check-suites" in x for x in paths), (res, paths)
+# The script is not vendored: refuse every promotion, App check or not.
 _vendored, g.FRESHNESS_SCRIPT = g.FRESHNESS_SCRIPT, _fresh_dir / "absent.py"
 try:
     assert "is not vendored" in promo()[0]
+    assert "is not vendored" in promo(rollup=ok)[0]
 finally:
     g.FRESHNESS_SCRIPT = _vendored
-# The head's check runs can't be listed: refuse.
-assert "can't list the checks App's runs" in promo(cr=_gh_error(502, "Bad Gateway"))[0]
-# CHECKS_APP_ID picks the App and reaches the script; a non-numeric one refuses.
-g.os.environ["CHECKS_APP_ID"] = "99"  # the stub gives non-Actions check runs app 99
+# CHECKS_APP_ID belongs to the script: the guard passes the environment through and does not read it.
+g.os.environ["CHECKS_APP_ID"] = "99"
 try:
     res, runs, _ = promo(rollup=ok)
     assert res is None and len(runs) == 1 and runs[0][2]["CHECKS_APP_ID"] == "99", (res, runs)
-    g.os.environ["CHECKS_APP_ID"] = "x"
-    assert "numeric App id" in promo()[0]
 finally:
     del g.os.environ["CHECKS_APP_ID"]
 # A squash or rebase merge into main is not a promotion: neither check runs, whatever the script would say.
@@ -1369,6 +1371,24 @@ for cmd in (PROMO + " --{repo=owner/other,delete-branch}", PROMO + " --body note
     assert res and "run the merge on its own" in res and not runs, (cmd, res)
 # Quoted text may hold those characters.
 for cmd in (PROMO + " --subject 'Release #42 {x} [ci] *~?'", PROMO + ' --body "a {b} [c]"'):
+    assert promo(cmd)[0] is None, cmd
+# Round 13 (R2): only active shell syntax refuses. Literal characters in single quotes, `<>{}*?[]~` in double
+# quotes, and anything in a comment pass; `$` or a backtick inside double quotes still expands, so it refuses.
+for cmd in (PROMO + " --body 'a > b'", PROMO + " --subject 'price $5'", PROMO + "  # price $5",
+            PIN + " --body 'see `x` and $(y) | z; w'", PROMO + ' --body "a > b < c"', PROMO + " --body 'it''s'"):
+    assert promo(cmd)[0] is None, cmd
+for cmd in (PROMO + ' --subject "price $5"', PROMO + ' --body "`id`"', PROMO + " --body 'a' $(x)",
+            PROMO + " --body 'unclosed $(x)", PROMO + " --body \"it's $(x)\"", PROMO + " --body 'a'>b",
+            PROMO + " # x\n" + "gh pr edit 5 -B main"):
+    res, runs, _ = promo(cmd, base="staging")
+    assert res and not runs, (cmd, res)
+# Allow parity (round 13): the common merge shapes the guard is meant to keep allowing.
+for cmd in (PIN, PROMO, "gh pr merge 5 --squash --delete-branch --match-head-commit " + HEAD_SHA,
+            "gh pr merge 5 --squash --match-head-commit " + HEAD_SHA + " --subject 'feat(x): y (#5)'",
+            "gh pr merge 5 --merge --match-head-commit " + HEAD_SHA + " --body 'Promote staging to main'",
+            "gh pr merge https://github.com/o/r/pull/5 --squash --match-head-commit " + HEAD_SHA,
+            "gh pr merge 5 -R o/r --squash --match-head-commit " + HEAD_SHA,
+            "gh pr merge 5 --rebase --match-head-commit " + HEAD_SHA, PIN + "  # cop: review gate green"):
     assert promo(cmd)[0] is None, cmd
 # Round 9: case-insensitive APFS runs `GH` as gh, so the name check ignores case.
 assert "never bypass" in merge("GH pr merge 5 --admin --squash", rollup=ok)

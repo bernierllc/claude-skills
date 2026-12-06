@@ -625,12 +625,18 @@ def merge_alone(cmd):
     and a redirection can hide a flag or a second command (`> --squash`, `&>log -R o/other`).
     No backslash or carriage return anywhere, and no unquoted brace, glob or tilde (round 8): Bash expands
     `--{repo=o/x,delete-branch}` into flags the guard never read, and reads a carriage return or an escaped space differently from shlex.
-    With no backslash, quotes have no escapes, so the quote scan below is exact."""
-    if re.search(r"[$`<>\\\r]", cmd):
+    With no backslash, quotes have no escapes, so the quote scan below is exact.
+    Round 13: those characters count only where the shell acts on them. A comment is ignored; single quotes make
+    everything literal; double quotes make `<>{}*?[]~` literal but still expand `$` and backticks. So
+    `--body 'a > b'`, `--subject 'price $5'` and `# price $5` pass."""
+    if re.search(r"[\\\r]", cmd):
         return False
-    if re.search(r"[{}*?\[\]~]", re.sub(r"'[^']*'|\"[^\"]*\"", "", strip_comments_and_heredocs(cmd))):
+    code = strip_comments_and_heredocs(cmd)
+    if any(q.startswith('"') and re.search(r"[$`]", q) for q in re.findall(r"'[^']*'|\"[^\"]*\"", code)):
         return False
-    toks = shell_tokens(strip_comments_and_heredocs(cmd).strip())
+    if re.search(r"[$`<>{}*?\[\]~]", re.sub(r"'[^']*'|\"[^\"]*\"", "", code)):
+        return False
+    toks = shell_tokens(code.strip())
     return bool(toks) and os.path.basename(toks[0]).lower() == "gh" and not any(t and set(t) <= OPERATORS for t in toks)
 
 
@@ -1140,7 +1146,6 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None):
 # that decides whether the latest guard attempt for a PR has its own App success. Vendored byte-identical from a
 # released aec tag next to this file; absent until a released tag carries it.
 FRESHNESS_SCRIPT = Path(__file__).with_name("check-guard-freshness.py")
-CHECKS_APP_ID = "6029937"  # the script's default; the CHECKS_APP_ID environment variable overrides both
 FRESH_BUDGET_S = 20  # the open-PR lookup plus the script's two paginated listings, under hooks.json's timeout_ms
 
 
@@ -1149,9 +1154,9 @@ def stale_guard(h, sha):
     every time (no cached verdict). Two checks, in the plan's order:
     1. exactly one open PR, this one, has sha as its head: a second PR on the same SHA shares its check suites, so
        its later success could stand in for this PR's failed guard attempt (step 4);
-    2. when the checks App has published anything on the head, check-guard-freshness.py must exit 0 (step 3).
-       Without any App check there is no App success to be stale, so the script would only report "no App check"
-       for every repo whose guard does not publish through the App yet; the required checks gate those merges."""
+    2. check-guard-freshness.py must exit 0 (step 3), on every promotion: never scoped by whether the App has
+       published on the head, because a guard attempt that fails before publishing its App check is exactly the
+       case that must refuse (RULING 7383460862). The script owns CHECKS_APP_ID and reads it from the environment."""
     deadline = min(time.monotonic() + FRESH_BUDGET_S, HOOK_END)
     number = h.view.get("number")
     if sha != h.sha:
@@ -1165,19 +1170,8 @@ def stale_guard(h, sha):
     if rows != [number]:
         return (f"open PRs with head {sha}: {', '.join(f'#{n}' for n in rows) or 'none'}, not just #{number}. "
                 "PRs sharing a head SHA share its check suites, so close the other PR or move its branch first")
-    app = os.environ.get("CHECKS_APP_ID") or CHECKS_APP_ID
-    if not app.isdigit():
-        return f"CHECKS_APP_ID must be a numeric App id, got {app!r}"
-    # The App's check suites, not check-runs: that lists runs from the head's latest 1,000 suites only, so an
-    # older App run would read as "none" and skip the script.
-    runs, why = _api(h.view, f"commits/{sha}/check-suites?app_id={app}&per_page=100",
-                     ".check_suites[] | select(.latest_check_runs_count > 0) | .id", h.cwd, deadline)
-    if why:
-        return f"can't list the checks App's runs on {sha} ({why}); try again"
-    if not runs:
-        return ""
     if not FRESHNESS_SCRIPT.is_file():
-        return (f"the checks App {app} published on {sha}, but {FRESHNESS_SCRIPT.name} is not vendored next to "
+        return (f"{FRESHNESS_SCRIPT.name} is not vendored next to "
                 "pr-guard.py, so the guard check's freshness can't be evaluated. Install a pr-merge-flow release "
                 "that vendors it")
     m, timeout = PR_URL.fullmatch(h.view.get("url") or ""), _left(deadline, FRESH_BUDGET_S)
