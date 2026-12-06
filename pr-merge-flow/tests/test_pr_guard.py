@@ -797,7 +797,7 @@ print("ok")
 
 # Codex on prevost #332: the fork check uses the dir `gh pr create` runs in, not the hook cwd.
 seen = []
-g.unpinned_fork = lambda d: seen.append(d)
+_real_fork, g.unpinned_fork = g.unpinned_fork, lambda d: seen.append(d)
 def forks(c):
     seen.clear()
     assert g.check(c, "/hook") is None
@@ -1317,13 +1317,32 @@ assert "not fresh" in res and len(runs) == 1, res
 assert "not fresh" in promo("gh pr merge 5 --squash=false --match-head-commit " + HEAD_SHA, fresh=_R(1))[0]
 # One hook-wide budget: once it is spent, no gh call or script runs and every merge is refused, squash
 # included, rather than letting the hook time out (a timed-out hook allows the command).
-_budget, g.HOOK_BUDGET_S = g.HOOK_BUDGET_S, 0
+def _no_call(args, *a, **k):
+    raise AssertionError(f"ran {args[:3]} with the budget spent")
+_budget, g.HOOK_BUDGET_S, g.subprocess.run, _fake_fork, g.unpinned_fork = g.HOOK_BUDGET_S, 0, _no_call, g.unpinned_fork, _real_fork
 try:
-    for cmd in (PROMO, PIN):
-        res, runs, paths = promo(cmd)
-        assert "ran out of time" in res and not runs and not paths, (cmd, res)
+    for cmd in (PROMO, PIN, "gh pr create --fill", "git merge origin/main"):
+        assert "ran out of time" in g.check(cmd, "/r"), cmd
 finally:
-    g.HOOK_BUDGET_S = _budget
+    g.HOOK_BUDGET_S, g.subprocess.run, g.unpinned_fork = _budget, _run, _fake_fork
+# A lookup the spent budget cut short refuses; it never falls back to the all-green rule (round-3 P1): the
+# required-checks policy lookup "fails" with the budget spent, which alone would mean "every check green".
+def _spend(args, *a, **k):
+    if "/contents/" in " ".join(args):
+        g.HOOK_END = g.time.monotonic() - 1
+        raise g.subprocess.TimeoutExpired(args, 15)
+    return _stub(args, *a, **k)
+_stub = _gh(rollup=ok, base="staging", policy={"required": ["pytest"]})
+g.subprocess.run = _spend
+try:
+    assert "ran out of time" in g.check(PIN, "/r")
+finally:
+    g.subprocess.run = _run
+# A base retarget and a merge in one command: the merge would be checked against the old base (round-3 P1).
+for cmd in ("gh pr edit 5 --base main && " + PROMO, "gh pr edit 5 -B main; " + PROMO, "gh pr edit 5 --base=main && " + PIN):
+    res, runs, _ = promo(cmd, base="staging")
+    assert "changes a PR's base" in res and not runs, (cmd, res)
+assert promo("gh pr edit 5 --title x && " + PROMO)[0] is None
 # A red check still blocks first, before any freshness lookup.
 res, runs, paths = promo(rollup=[{"name": "pytest", "conclusion": "FAILURE"}, APP_GUARD])
 assert "not all green" in res and not runs and not any("/pulls" in x for x in paths), res

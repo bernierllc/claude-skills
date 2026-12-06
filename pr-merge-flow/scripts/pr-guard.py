@@ -411,13 +411,13 @@ def pr_state(d):
     """Return (baseRefName, mergeStateStatus) for the open PR of d's branch, or None."""
     try:
         branch = subprocess.run(["git", "-C", d, "rev-parse", "--abbrev-ref", "HEAD"],
-                                capture_output=True, text=True, timeout=5).stdout.strip()
+                                capture_output=True, text=True, timeout=_hook_timeout(5)).stdout.strip()
         if not branch or branch == "HEAD":
             return None
         for attempt in range(2):
             out = subprocess.run(
                 ["gh", "pr", "view", branch, "--json", "state,baseRefName,mergeStateStatus"],
-                cwd=d, capture_output=True, text=True, timeout=8)
+                cwd=d, capture_output=True, text=True, timeout=_hook_timeout(8))
             if out.returncode != 0:
                 return None
             pr = json.loads(out.stdout)
@@ -612,6 +612,13 @@ def flag_on(argv, names):
     return on
 
 
+def retargets(cmd):
+    """True when the command changes a PR's base with `gh pr edit --base/-B`. The merge check reads the base
+    before the command runs, so a merge after that retarget would not be checked as a promotion into main."""
+    return any(pr[0] == "edit" and any(a == "--base" or a.startswith(("--base=", "-B")) for a in argv)
+               for argv in segments(cmd) if (pr := gh_pr(argv)))
+
+
 def draft_violation(cmd):
     for argv in segments(cmd):
         pr = gh_pr(argv)
@@ -644,10 +651,10 @@ def unpinned_fork(cwd):
     """Return 'owner/repo (fork of parent)' when cwd is a fork with no gh default repo."""
     try:
         if subprocess.run(["gh", "repo", "set-default", "--view"], cwd=cwd,
-                          capture_output=True, text=True, timeout=8).stdout.strip():
+                          capture_output=True, text=True, timeout=_hook_timeout(8)).stdout.strip():
             return None
         out = subprocess.run(["gh", "repo", "view", "--json", "nameWithOwner,isFork,parent"],
-                             cwd=cwd, capture_output=True, text=True, timeout=8)
+                             cwd=cwd, capture_output=True, text=True, timeout=_hook_timeout(8))
         r = json.loads(out.stdout) if out.returncode == 0 else {}
         if r.get("isFork") and r.get("parent"):
             p = r["parent"]
@@ -715,7 +722,7 @@ def merge_calls(cmd, cwd):
             yield ("$UNRESOLVED" if async_op and d != cwd else d, *merge_args(argv))
 
 RUN_ID = re.compile(r"/actions/runs/(\d+)/job/(\d+)")
-# All gh calls of one merge check share this budget, under the hook's 20 s timeout_ms (hooks.json):
+# All gh calls of one merge check share this budget (and the hook-wide one below):
 # a per-run jobs lookup that would overrun it is skipped, and that run supersedes nothing (fail closed).
 GH_BUDGET_S = 15
 # Every gh call and the freshness script in one hook run end by this, under hooks.json's 45 s timeout_ms:
@@ -729,6 +736,22 @@ def _left(deadline, cap):
     """Seconds a gh call may take: at most cap, never past the shared deadline; None when spent."""
     left = min(cap, deadline - time.monotonic())
     return left if left >= 1 else None
+
+
+OUT_OF_TIME = "the guard ran out of time checking this command; run each merge, PR create or base sync on its own"
+
+
+class OutOfTime(Exception):
+    """The hook's budget is spent. Not a SubprocessError, so the fork and base-sync lookups, which allow on their
+    own errors, let it through to check(), which refuses (a timed-out hook would allow instead)."""
+
+
+def _hook_timeout(cap):
+    """_left against the hook's deadline, for the lookups outside a merge check; raises OutOfTime when spent."""
+    t = _left(HOOK_END, cap)
+    if t is None:
+        raise OutOfTime
+    return t
 
 
 def green(e):
@@ -1012,7 +1035,7 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None):
     deadline = min(time.monotonic() + GH_BUDGET_S, HOOK_END)
     timeout = _left(deadline, 8)
     if timeout is None:  # the hook's budget is spent: refuse now rather than let the hook time out (which allows)
-        return "the guard ran out of time checking this command; merge one PR per command"
+        return OUT_OF_TIME
     try:
         out = subprocess.run(["gh", "pr", "view", *([ref] if ref else []), *(["-R", repo] if repo else []), "--json",
                               "statusCheckRollup,mergeStateStatus,headRefOid,number,url,headRefName,headRepository,baseRefName"],
@@ -1080,6 +1103,8 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None):
         bad = [e for e in bad if not any(e is a for a, _ in advisory)]
     adv_lines = [f"advisory check {check_label(e)} is {check_state(e)} (pinned advisory: {p}); not blocking"
                  for e, p in advisory]
+    if h.failed and _left(HOOK_END, 1) is None:  # a lookup the spent hook budget cut short: never "all green"
+        return OUT_OF_TIME
     if not bad and not req_lines:
         if notes is not None:
             notes += adv_lines
@@ -1412,6 +1437,9 @@ def check(cmd, cwd, notes=None):
                     "Spell each flag separately and pass the repo as a standalone `-R owner/repo`.")
         if flag_on(toks, ("--admin",)):
             return "Blocked: never bypass required checks with --admin; fix the red check or ask Matt."
+        if retargets(cmd):
+            return ("Blocked: this command changes a PR's base and merges in one go, so the merge would be checked "
+                    "against the old base. Run `gh pr edit --base` on its own, then the merge.")
         if flag_on(toks, ("--auto",)):
             return ("Blocked: never `--auto`: Review Gate does not re-run on late review or thread events, "
                     "so auto-merge can land a PR a late P2 should have stopped. Hand the PR to the repo's "
@@ -1448,7 +1476,10 @@ def check(cmd, cwd, notes=None):
                     "directory the guard can't resolve, so it can't check for an unpinned fork. Pass "
                     "`-R <owner>/<repo>`, or run `gh pr create` without the wrapper.")
         # A dir with $ or a backtick can't be resolved statically: skip, don't block.
-        fork = None if "$" in d or "`" in d else unpinned_fork(d)
+        try:
+            fork = None if "$" in d or "`" in d else unpinned_fork(d)
+        except OutOfTime:
+            return f"Blocked: {OUT_OF_TIME}."
         if fork:
             return (f"Blocked: {fork} has no `gh repo set-default`, so `gh pr create` would open the "
                     "PR on the upstream repo. Pass `-R <owner>/<repo>` or run "
@@ -1466,7 +1497,10 @@ def check(cmd, cwd, notes=None):
                     "mergeable, and each sync restarts their CI and review. Run it per worktree with a "
                     "literal path so each PR is checked, or add `# sync-base: <reason>` if you need a "
                     "specific base commit.")
-        state = pr_state(d)
+        try:
+            state = pr_state(d)
+        except OutOfTime:
+            return f"Blocked: {OUT_OF_TIME}."
         if not state:
             continue
         base, status = state
