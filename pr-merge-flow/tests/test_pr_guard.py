@@ -1361,6 +1361,15 @@ for cmd in (PROMO + ' --body "$(gh pr edit 5 --base main)"', PROMO + " --body `g
             PROMO + " > --squash", PROMO + " > --disable-auto", PROMO + " <<EOF\nx\nEOF"):
     res, runs, _ = promo(cmd, base="staging")
     assert res and "run the merge on its own" in res and not runs, (cmd, res)
+# Round 8: a brace expansion adds flags the guard never read; `\r` and `\ ` lex differently in Bash and shlex.
+for cmd in (PROMO + " --{repo=owner/other,delete-branch}", PROMO + " --body note\r--squash",
+            PROMO + " --body note\r--disable-auto", PROMO + " --subject Release\\ #42", PROMO + " --squa?h",
+            PROMO + " --[s]quash", PROMO + " -R ~/x"):
+    res, runs, _ = promo(cmd, base="staging")
+    assert res and "run the merge on its own" in res and not runs, (cmd, res)
+# Quoted text may hold those characters.
+for cmd in (PROMO + " --subject 'Release #42 {x} [ci] *~?'", PROMO + ' --body "a {b} [c]"'):
+    assert promo(cmd)[0] is None, cmd
 # Unparseable text that may merge refuses before any lookup.
 res, runs, _ = promo('g"h" pr merge 5 --merge --body "$(printf \'"\')"', base="staging")
 assert res and "can't parse" in res and not runs, res

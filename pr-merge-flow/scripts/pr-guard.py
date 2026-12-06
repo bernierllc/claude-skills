@@ -622,15 +622,21 @@ def merge_alone(cmd):
     parsing (aliases, `--template`, selectors). A merge that runs alone has nothing to check.
 
     No `$`, backtick, `<` or `>` anywhere (round 7): a `$(…)` or backtick in an argument runs a command first,
-    and a redirection can hide a flag or a second command (`> --squash`, `&>log -R o/other`)."""
-    if re.search(r"[$`<>]", cmd):
+    and a redirection can hide a flag or a second command (`> --squash`, `&>log -R o/other`).
+    No backslash or carriage return anywhere, and no unquoted brace, glob or tilde (round 8): Bash expands
+    `--{repo=o/x,delete-branch}` into flags the guard never read, and reads a carriage return or an escaped space differently from shlex.
+    With no backslash, quotes have no escapes, so the quote scan below is exact."""
+    if re.search(r"[$`<>\\\r]", cmd):
+        return False
+    if re.search(r"[{}*?\[\]~]", re.sub(r"'[^']*'|\"[^\"]*\"", "", strip_comments_and_heredocs(cmd))):
         return False
     toks = shell_tokens(strip_comments_and_heredocs(cmd).strip())
     return bool(toks) and os.path.basename(toks[0]) == "gh" and not any(t and set(t) <= OPERATORS for t in toks)
 
 
 RUN_ALONE = ("Blocked: run the merge on its own, as one `gh pr merge …` call with no other command, `cd`, "
-             "`NAME=value` prefix, pipe, redirection or `$`/backtick expansion: the guard checks the PR as it is "
+             "`NAME=value` prefix, pipe, redirection, `$`/backtick expansion, backslash or unquoted `{}*?[]~` "
+             "(quote a subject or body instead): the guard checks the PR as it is "
              "before the command runs, and anything else in the call could change the PR, its repo or the "
              "directory first, or hide a flag.")
 
