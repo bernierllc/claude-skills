@@ -555,7 +555,7 @@ assert merge("gh pr view 5 && echo done", rollup=[]) is None
 
 for c in ["while true; do gh pr checks 12 | grep -q pending || break; sleep 30; done",
           "sleep 60 && gh pr view 12", "gh run watch 9; sleep 1", "until gh run list; do sleep 5; done",
-          "for i in 1 2; do sleep 10\n gh pr status\n done"]:
+          "for i in 1 2; do sleep 10\n gh pr status\n done", "while true; do GH pr checks 5; sleep 5; done"]:
     assert "never poll" in (g.check(c, "/r") or ""), c
 for c in ["gh pr checks 12 --watch --fail-fast", "sleep 5", "gh pr view 12", "echo gh pr checks; sleep 5",
           "sleep 5 # gh pr checks 12", "cat <<EOF\ngh pr checks 12\nEOF\nsleep 5"]:
