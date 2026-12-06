@@ -440,7 +440,7 @@ def gh_words(argv):
 
     `-R/--repo` is inherited, so it may come before the command group.
     """
-    if argv[0] != "gh":
+    if argv[0].lower() != "gh":  # case-insensitive APFS runs `GH` as gh
         return None
     pos, has_repo, skip = [], False, False
     for a in argv[1:]:
@@ -631,7 +631,7 @@ def merge_alone(cmd):
     if re.search(r"[{}*?\[\]~]", re.sub(r"'[^']*'|\"[^\"]*\"", "", strip_comments_and_heredocs(cmd))):
         return False
     toks = shell_tokens(strip_comments_and_heredocs(cmd).strip())
-    return bool(toks) and os.path.basename(toks[0]) == "gh" and not any(t and set(t) <= OPERATORS for t in toks)
+    return bool(toks) and os.path.basename(toks[0]).lower() == "gh" and not any(t and set(t) <= OPERATORS for t in toks)
 
 
 RUN_ALONE = ("Blocked: run the merge on its own, as one `gh pr merge …` call with no other command, `cd`, "

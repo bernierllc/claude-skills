@@ -1370,6 +1370,12 @@ for cmd in (PROMO + " --{repo=owner/other,delete-branch}", PROMO + " --body note
 # Quoted text may hold those characters.
 for cmd in (PROMO + " --subject 'Release #42 {x} [ci] *~?'", PROMO + ' --body "a {b} [c]"'):
     assert promo(cmd)[0] is None, cmd
+# Round 9: case-insensitive APFS runs `GH` as gh, so the name check ignores case.
+assert "never bypass" in merge("GH pr merge 5 --admin --squash", rollup=ok)
+for cmd in ("GH" + PROMO[2:], "/opt/homebrew/bin/Gh" + PIN[2:]):
+    assert promo(cmd)[0] is None, cmd
+res, runs, _ = promo("GH" + PROMO[2:] + " --{repo=owner/other,delete-branch}", base="staging")
+assert res and "run the merge on its own" in res and not runs, res
 # Unparseable text that may merge refuses before any lookup.
 res, runs, _ = promo('g"h" pr merge 5 --merge --body "$(printf \'"\')"', base="staging")
 assert res and "can't parse" in res and not runs, res
