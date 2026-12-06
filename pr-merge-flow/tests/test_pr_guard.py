@@ -340,10 +340,11 @@ for c in ["cd /other & gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaa
           "cd /other |& gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "cd /other &>/dev/null & gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]:
     assert "run the merge on its own" in (merge(c, rollup=ok) or ""), c
-assert merge("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 2>&1", rollup=ok) is None
-# Redirections and quoted operators are not pipeline boundaries.
-for c in ["gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa &>/dev/null", "gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa >&2", "gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa >/tmp/merge.log 2>&1",
-          "gh pr merge 5 -b 'a | b & c' --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]:
+# Round 7: a redirection can hide a flag or a second command, so a merge takes none.
+for c in ["gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 2>&1", "gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa &>/dev/null", "gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa >&2", "gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa >/tmp/merge.log 2>&1"]:
+    assert "run the merge on its own" in (merge(c, rollup=ok) or ""), c
+# Quoted operators are not pipeline boundaries.
+for c in ["gh pr merge 5 -b 'a | b & c' --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]:
     assert merge(c, rollup=ok) is None, (c, merge(c, rollup=ok))
 # Backtick dirs are as unresolved as $(…); an explicit -R makes the dir irrelevant.
 assert "run the merge on its own" in merge("cd `pwd`/x && gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", rollup=ok)
@@ -1352,8 +1353,17 @@ for cmd in ("gh pr edit 5 --base main && " + PROMO, "gh pr edit 5 -B main; " + P
             "git config --get-color color.ui && " + PROMO, "gh pr view 5 && " + PIN):
     res, runs, _ = promo(cmd, base="staging")
     assert res and "run the merge on its own" in res and not runs, (cmd, res)
-for cmd in (PROMO, PIN, PROMO + "  # reviewed", "/usr/local/bin/" + PIN, PROMO + " 2>&1", PIN + " &>/dev/null"):
+for cmd in (PROMO, PIN, PROMO + "  # reviewed", "/usr/local/bin/" + PIN):
     assert promo(cmd)[0] is None, cmd
+# Round 7: an expansion runs a command before the merge; a redirection can hide a flag or a second command.
+for cmd in (PROMO + ' --body "$(gh pr edit 5 --base main)"', PROMO + " --body `gh pr edit 5 --base main`",
+            PROMO + " 2>&1", PIN + " &>/dev/null", PROMO + " &>log -R o/other", PROMO + " & >log gh pr edit 5 -B main",
+            PROMO + " > --squash", PROMO + " > --disable-auto", PROMO + " <<EOF\nx\nEOF"):
+    res, runs, _ = promo(cmd, base="staging")
+    assert res and "run the merge on its own" in res and not runs, (cmd, res)
+# Unparseable text that may merge refuses before any lookup.
+res, runs, _ = promo('g"h" pr merge 5 --merge --body "$(printf \'"\')"', base="staging")
+assert res and "can't parse" in res and not runs, res
 # The watchdog (round-4 P1): a lookup or a blocking open still running when the budget ends refuses, never
 # lets the hook time out. Each stub ignores its own timeout; only the alarm can stop it.
 def _hang(args, *a, **k):

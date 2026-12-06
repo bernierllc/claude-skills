@@ -619,14 +619,20 @@ def merge_alone(cmd):
     and environment before the command runs. Any other command in the same call can change those first (a
     retarget, a push onto the head, a remote or default-repo switch, a `cd` or `GIT_DIR=`), and three review
     rounds showed that telling a harmless command from a harmful one means re-reading git and gh's own
-    parsing (aliases, `--template`, selectors). A merge that runs alone has nothing to check."""
-    toks = shell_tokens(strip_comments_and_heredocs(cmd).strip())
-    if not toks or os.path.basename(toks[0]) != "gh":
+    parsing (aliases, `--template`, selectors). A merge that runs alone has nothing to check.
+
+    No `$`, backtick, `<` or `>` anywhere (round 7): a `$(…)` or backtick in an argument runs a command first,
+    and a redirection can hide a flag or a second command (`> --squash`, `&>log -R o/other`)."""
+    if re.search(r"[$`<>]", cmd):
         return False
-    toks = join_fd_dups(toks)  # `2>&1`, `>&2`: a redirection of the merge's own output
-    # `&>file` is a redirection too, not a background job
-    return not any(t and set(t) <= OPERATORS and not (t == "&" and toks[i + 1:i + 2] and toks[i + 1].startswith(">"))
-                   for i, t in enumerate(toks))
+    toks = shell_tokens(strip_comments_and_heredocs(cmd).strip())
+    return bool(toks) and os.path.basename(toks[0]) == "gh" and not any(t and set(t) <= OPERATORS for t in toks)
+
+
+RUN_ALONE = ("Blocked: run the merge on its own, as one `gh pr merge …` call with no other command, `cd`, "
+             "`NAME=value` prefix, pipe, redirection or `$`/backtick expansion: the guard checks the PR as it is "
+             "before the command runs, and anything else in the call could change the PR, its repo or the "
+             "directory first, or hide a flag.")
 
 
 def draft_violation(cmd):
@@ -1473,12 +1479,17 @@ def _check(cmd, cwd, notes=None):
                 "one the guard checks. Pass the target as `-R owner/repo` (or `-R host/owner/repo`) and drop the "
                 "GH_*/HOME/config-variable settings, `export`/`eval`/`source`-style builtins and `env` wrapper "
                 "from the command that merges.")
+    if (re.search(r"\bgh\b", re.sub(r"[\\'\"]", "", cmd)) and re.search(r"\bmerge\b", cmd)
+            and shell_tokens(strip_comments_and_heredocs(cmd)) is None):
+        return ("Blocked: can't parse this command, and it may merge a PR. Run the merge on its own, as one plain "
+                "`gh pr merge …` call.")
     for d, ref, toks, repo in merge_calls(cmd, cwd):
         if repo is None:
             return ("Blocked: can't parse this merge (a short-flag cluster such as `-dR x` or `-st 5`). "
                     "Spell each flag separately and pass the repo as a standalone `-R owner/repo`.")
         if flag_on(toks, ("--admin",)):
             return "Blocked: never bypass required checks with --admin; fix the red check or ask Matt."
+
         if flag_on(toks, ("--auto",)):
             return ("Blocked: never `--auto`: Review Gate does not re-run on late review or thread events, "
                     "so auto-merge can land a PR a late P2 should have stopped. Hand the PR to the repo's "
@@ -1487,16 +1498,15 @@ def _check(cmd, cwd, notes=None):
         # merges nothing: cancels an enabled auto-merge (--admin/--auto blocked above). Only when on:
         # `--disable-auto=false` leaves the option off, so that call merges and takes the full checks.
         if flag_on(toks, ("--disable-auto",)):
+            if not merge_alone(cmd):  # a redirection can fake the flag: `> --disable-auto`
+                return RUN_ALONE
             continue
         heads = [t.partition("=")[2] for t in toks if t.partition("=")[0] == "--match-head-commit"]
         if not heads or not re.fullmatch(r"[0-9a-f]{40}", heads[-1]):
             return (f"Blocked: pin the reviewed head with its full 40-hex SHA: `gh pr merge {ref or '<n>'} --squash --match-head-commit <sha>` "
                     "(`--merge` for promotions into main), so a push after review cannot be merged unreviewed.")
-        # before the first lookup
-        if not merge_alone(cmd):
-            return ("Blocked: run the merge on its own, as one `gh pr merge …` call with no other command, `cd`, "
-                    "`NAME=value` prefix, pipe or redirection: the guard checks the PR as it is before the command "
-                    "runs, and anything else in the call could change the PR, its repo or the directory first.")
+        if not merge_alone(cmd):  # before the first lookup
+            return RUN_ALONE
         seen = {}
         why = not_green(ref, repo, d, notes, seen)
         if why:
