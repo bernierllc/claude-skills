@@ -1,7 +1,7 @@
 ---
 name: adversarial-review
 description: Run the adversarial PR review loop with Codex-first spend and inline line-item PR comments. Use whenever you open or push a PR, say a PR is ready, hand work to a traffic cop, need a code review, or fall through reviewers after Codex/Cursor quota failures. Prefer this skill over remembering review order from AGENTS.md prose.
-version: 2.9.0
+version: 3.0.0
 author: Bernier LLC
 ---
 
@@ -35,7 +35,6 @@ Two places in this skill can look like more than one reviewer; neither is:
    - **GitHub:** Codex reviews the PR's first head on open. **Never post a comment that mentions the Codex bot** (the at-sign followed by `codex`, e.g. asking it to review): each one starts a review on Matt's Codex quota (Program Cop, 2026-11-19). Every later head gets a fallback review (below) and the `Fallback review:` attestation line in `## Review` (see PR body). Only Matt's explicit ask overrides; then the command carries a `# codex-review-ok: <reason>` shell comment (colon optional), which `pr-merge-flow`'s guard requires.
    - **T3 parallel local:** `delegate_task` with `modelSelection` `{ "instanceId": "codex", "model": "gpt-6.1-sol" }` against the PR diff.
    - Unavailable: quota exhausted, not started within ~15 min of first request, or absent from the repo. A primary declared unavailable because it has not started is cancelled or conclusively terminated (in a delegate setup, `task_cancel`) before the next reviewer in the chain starts, so a late start can never make two primaries on one head or post findings after the batch closed.
-   - **After Codex completes:** if required check `Review Gate` is still red (parallel open/synchronize often failed before the review landed), re-fire the trusted `pull_request_target` workflow with a no-op label toggle (e.g. add then remove `review:refresh`) or a trivial PR body edit — do not wait on review-event Actions (those are intentionally disabled for security).
 2. **Cursor** (attest as `cursor`) — outside Claude tokens: in T3, `delegate_task` on a Cursor provider against the PR diff. Unavailable: out of tokens or quota, or not started within ~15 min (cancel it before moving on, as for Codex).
 3. **Claude Sonnet / `superpowers:requesting-code-review`** (attest as `claude-sonnet`) — when Codex and Cursor are both unavailable. Fall through to it automatically; do not wait for a non-Claude reviewer to come back.
 
@@ -53,55 +52,6 @@ Every P0/P1 finding must become a **GitHub review thread on the relevant line**,
 
 Every review brief opens with the redundancy question: *does this reimplement something the framework, a dependency, or this repo already provides?*
 
-## Probe isolation (reviewer brief)
-
-A reviewer reads and runs code; it never writes to GitHub or any other live service. Reviewers report findings to the author, and the author posts the batch (see "Batched findings"). Incident behind this rule (2026-12-04, bernierllc/nevar-platform-ops#218): in round 10 of a guard review, a read-only Codex probe got past its shell stub, found the real `gh` and sent a live DELETE on a repository ruleset. GitHub returned 404 and the ruleset was intact.
-
-Every reviewer brief carries these rules, and the reviewer follows them for every command it runs:
-
-1. Every probe runs with an isolated PATH that holds no `gh`, with no `GH_TOKEN` or `GITHUB_TOKEN` in its environment, with no git credential helper, and inside a network jail that denies all outbound connections, loopback included.
-2. A probe of a guard runs against a fixture (a stub command, a recorded payload, a temporary repo), never against a live endpoint.
-3. Where the harness allows it, the reviewer runs every probe through the env line below. Where it does not (the line refuses with exit 99 when no network jail works here, and on every host but macOS: a Linux network namespace still reaches filesystem Unix sockets such as an ssh-agent or Docker socket), the reviewer runs no command that could reach a live endpoint and names the probes it skipped in its report.
-
-The env line, copied into the brief verbatim:
-
-```bash
-probe_bin="$(mktemp -d)"; for t in bash sh python3 git grep sed awk cat ls find diff head tail wc sort tr mktemp; do ln -s "$(command -v "$t")" "$probe_bin/$t"; done
-probe_jail=(); [ "$(uname)" = Darwin ] && probe_jail=(/usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network-outbound)')
-"${probe_jail[@]}" /bin/sh -c true 2>/dev/null || probe_jail=()
-probe() { [ "${#probe_jail[@]}" -gt 0 ] || { echo "probe: no network jail here; skip probes that could reach a live endpoint and name them" >&2; return 99; }; env -i HOME="$(mktemp -d)" PATH="$probe_bin" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0= GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/usr/bin/false SSH_ASKPASS=/usr/bin/false LANG=C.UTF-8 "${probe_jail[@]}" bash --noprofile --norc -c "$1"; }
-```
-
-Run each probe as `probe '<command>'`. To give a guard probe a stub `gh`, put the stub in a fixture directory inside the probe and prepend it there (`PATH="$fixture_bin:$PATH"`). The jail is what makes a probe that gets past its stub fail closed: an absolute path to `gh` or `curl`, a credential helper from the repo's own config, or an HTTP call from Python cannot reach GitHub, and a Unix-socket call cannot reach a local agent, because the jail denies every outbound connection, Unix sockets included. The PATH, the cleared environment, the fresh `HOME` and the empty `credential.helper` are hygiene on top of that, so a stray call fails early and says why. Out of scope: deliberate sandbox escape, and local reads such as the macOS keychain; a reviewer never runs `security` or another command that prints a stored secret.
-
-## Required specialists and the security pass
-
-A specialist is required when the diff touches its surface, and it runs in the same round as the primary, not on a later head. Any repo-required specialist (for example a repo's vendored review skill) joins the same way.
-
-### Security pass
-
-When the diff touches a trust-sensitive surface (auth, RLS or migrations, routes, MCP tools, CI workflows, shared guards, manifests, skills, dependencies; the full list is in `nevar-security-review`), the required concurrent specialist is `nevar-security-review`, if installed. Its findings join the batch with their stable ids and use the severity rule below.
-
-This pass is advisory evidence for the author and the cop. The enforced half is the Security Scan lane (P13: `review-gate`'s security lane, rule 6 in `review-gate/SKILL.md`): it is opt-in and supplies enforcement only when activated, that is, when the default branch carries `.github/workflows/review-gate-security-scan.yml`; the activation rules live there, not here. This skill never reports "security clean" from the specialist alone. Scanning that is missing, unavailable or errored is reported as unavailable or not covered, never as clean. When `nevar-security-review` is not installed, name the security pass as "not covered" in the PR's `## Review` block; do not skip it silently.
-
-#### Security Scan states and owners
-
-When a PR's `Security Scan` is not green, name the state and route it to its owner; unavailable scanning is never clean.
-
-- `findings`: the PR author fixes them or records an exception.
-- `scanner-error`: the merge owner (the repo's cop) re-runs Security Scan or escalates to the scanner's maintainer.
-- `hosted-scan-refused`: the spend owner renews the hosted scanner's quota or credentials, or decides. No hosted scanner is installed by default.
-
-The lane reports the aggregate with every lower-ranked failing state it can mask, so one message may name several owners. Details: `review-gate` ("Turning the lane on").
-
-## Interim builds (handovers)
-
-An interim PR (code built in a consuming repo to stand in for a service that has not shipped the part yet) with no handover file, no `INTERIM(hov:<service>-<slug>)` marker in its seam, or no seam contract test is blocked: raise it as a P1 citing the `handovers` skill. When the repo runs `check-handovers`, its failures are P1s too.
-
-## Batched findings
-
-The primary and the specialists finish first. The author merges their findings into one list, and that list is posted once as inline threads on the same head. No reviewer posts a thread mid-round on a head another reviewer in the round has not yet seen. The one exception is the GitHub bot's automatic first-head threads, which appear straight after PR creation and cannot be held: the author folds those existing threads into the batch and deduplicates them against it, and does not repost them. One push per round answers the whole batch.
-
 ## Severity and convergence
 
 - **P0/P1 (blocking) must name a violated requirement or a concrete failure.** Requirement: a plan step, a skill rule, an interface contract or a test that the diff breaks, cited by path. Failure: an input or state and the wrong output, crash or exposure it produces. A finding with neither is a P2 or a nit and does not block.
@@ -110,19 +60,6 @@ The primary and the specialists finish first. The author merges their findings i
 - **Nit:** answer or ignore; never a new round.
 - Done when a round has **no new P0/P1**.
 - One push per round.
-
-### DESIGN RESET (three rounds of P0/P1 in the same area)
-
-On the third round that raises P0/P1 in the same area, stop reviewing line by line. Write in the PR what requirement the area is failing to meet and why three rounds did not converge, then choose one:
-
-- **(a) Simplify** the area so the failing class cannot occur.
-- **(b) Split** it into a plan file with its own steps.
-- **(c) Change the requirement.**
-
-A design reset is not a waiver: P0/P1 still block, no gate is skipped, and nothing merges automatically. Two limits keep it from erasing the finding that blocks:
-
-- The reset ends only when every outstanding P0/P1 from the three rounds has a recorded disposition, verified on the current head (fixed, or withdrawn by the reviewer with a stated reason). "No new P0/P1" is not enough: it says nothing about the old ones.
-- Option (c) needs the written approval of the owner of the requirement being changed, recorded in the PR, and may never remove or weaken a security, merge-gate or contract requirement. A requirement held by another owner (a plan step, an interface contract, a guard test) is changed by that owner, not by the author of the PR that failed it.
 
 ## PR body
 
@@ -136,15 +73,23 @@ Fallback review: claude-sonnet on 89cda0610123456789abcdef0123456789abcdef — v
 
 The exact format is `Fallback review: <reviewer> on <sha> — verdict: <verdict>` on one plain-text line. Allowed reviewers: `codex` (local Codex, e.g. T3 Codex high), `cursor`, `superpowers`, `claude-sonnet`. Antigravity is retired (2.7.0) and review-gate 4.0.0 rejects its attestations. Allowed verdicts: `clean`, `findings fixed`. The SHA must be the full 40-hex current head OID (`gh pr view <n> --json headRefOid`); a prefix does not count. Lines containing `pending`, `running` or `TODO` are rejected, as are keyword-only prose, URLs and generated footers. After every push, rerun review before updating the attestation; never just copy the new SHA. See [review-gate](../review-gate/SKILL.md) for enforcement.
 
-## Plan / spec PRs
-
-One local adversarial pass **before** the first Codex review (exhaust pipeline/state/schema/auth/deploy/frontend/cross-plan classes). Then Codex. This is the one exception to "one primary reviewer per round": the local pass and the bot's first-head review are two sequential rounds, never one round with two reviewers.
-
 ## After the loop
 
 In T3: hand the PR to `Traffic Cop · <repo>` (`traffic-cop.md`). Do not self-merge around a missing cop.
 
 Install **`review-gate`** in the same repos so merge/CI enforcement matches this loop (conversation resolution + trusted `Review Gate` check).
+
+## References (read when the trigger fires)
+
+These bind as fully as the rules above.
+
+- `references/probe-isolation.md`: read when you write any reviewer brief or run a review yourself (its rules and env line are copied into the brief verbatim), and before any reviewer runs any command.
+- `references/specialists-and-security.md`: read when starting every round, before choosing its reviewers, and whenever the PR's `Security Scan` is not green.
+- `references/batched-findings.md`: read when starting every round, before collecting or posting any findings.
+- `references/design-reset.md`: read when a round is the third to raise P0/P1 in the same area, and until that design reset has ended.
+- `references/plan-and-interim-prs.md`: read when the PR is a plan or spec PR (before it is opened) or an interim build standing in for a service that has not shipped (handovers), or the repo runs `check-handovers`.
+- `references/review-gate-refresh.md`: read when Codex has completed and required check `Review Gate` is still red.
+- `references/feedback.md`: read when the `feedback-loop` skill is installed and this skill or the project's own process (CI, tests, plans, review, deploy, dev) causes friction during this skill's work, and at the end of every run.
 
 ## Related
 
@@ -152,19 +97,3 @@ Install **`review-gate`** in the same repos so merge/CI enforcement matches this
 - Merge discipline: skill `pr-merge-flow`
 - Server + hook enforcement: skill `review-gate`
 - Credit failover for stuck threads: `~/.claude/references/credit-failover.md`
-
-<!-- feedback-loop:begin -->
-## Feedback
-
-If the `feedback-loop` skill is installed, use it to improve this skill over time:
-
-- When this skill's own instructions cause rework, a wrong default, a missed case or a needless
-  pause, log it as it happens: subject `skill:adversarial-review`, with the phase or section at fault and the
-  concrete fix to these instructions.
-- When the project's own process causes friction during this skill's work (for example a flaky
-  or slow CI job, a test that missed a regression, a plan that was wrong about the code), log it
-  as subject `process:<project>` with `--area <ci|test|plan|review|deploy|dev>`.
-- At the end of a run, check `skill:adversarial-review`; if a review is due, make the feedback-loop offer.
-
-If `feedback-loop` is not installed, ignore this section.
-<!-- feedback-loop:end -->

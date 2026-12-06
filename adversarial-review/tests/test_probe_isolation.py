@@ -1,6 +1,6 @@
 """Run: python3 adversarial-review/tests/test_probe_isolation.py
 
-Pins the probe-isolation rule in adversarial-review/SKILL.md (bernierllc/nevar-platform-ops#218, 2026-12-04: a
+Pins the probe-isolation rule in adversarial-review/references/probe-isolation.md (moved from SKILL.md in 3.0.0) (bernierllc/nevar-platform-ops#218, 2026-12-04: a
 read-only reviewer probe got past its stub and sent a live DELETE through the real gh). Two halves:
 
 - the rule text: the three brief rules stay in the section, each checked as a whole clause, with mutations that
@@ -28,7 +28,7 @@ if not (_repo_root / "skills-manifest.json").is_file():  # an installed skill ha
     print("skip: adversarial-review not beside this skill")
     raise SystemExit(0)
 
-DOC = (_repo_root / "adversarial-review" / "SKILL.md").read_text(encoding="utf-8")
+DOC = (_repo_root / "adversarial-review" / "references" / "probe-isolation.md").read_text(encoding="utf-8")
 HEADING = "## Probe isolation (reviewer brief)"
 
 
@@ -182,7 +182,7 @@ class RuleText(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_TOOLS, "needs bash, git, python3")
 class EnvLine(unittest.TestCase):
-    """Executes the env block from SKILL.md, as a reviewer would."""
+    """Executes the env block from references/probe-isolation.md, as a reviewer would."""
 
     def test_refuses_without_a_jail(self):
         broken = mutate(BLOCK, '|| probe_jail=()', '; probe_jail=()')
