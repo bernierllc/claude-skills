@@ -20,6 +20,8 @@ text is what the agent sees.
    re-run on late review/thread events, so auto-merge can land a PR a late P2 should have
    stopped). Every merge pins the reviewed head with `--match-head-commit <sha>` and needs every
    check SUCCESS/SKIPPED/NEUTRAL (PR #325 merged on a CANCELLED check). Fails closed.
+   A merge commit into main (`--merge`, a promotion) also needs the pinned head to be the head of no other
+   open PR and, once the checks App publishes on it, a fresh App guard check (stale_guard). 1.7.0.
 5. No polling: `sleep` plus a `gh pr checks|view|status` / `gh run view|watch|list` query in
    one command. Use `gh pr checks <n> --watch --fail-fast` in the background instead.
 6. No Codex mention in a posted comment (`gh pr comment`, `gh issue comment`, `gh pr review`,
@@ -988,8 +990,9 @@ def advisory_path(h, e, required_names):
     return next((p for n, p, ev in ADVISORY_CHECKS if e.get("name") == n and h.prov(e) == (p, ev)), None)
 
 
-def not_green(ref, repo="", cwd=None, notes=None):
-    """Return '' when the PR's checks allow a merge, else a description of why not.
+def not_green(ref, repo="", cwd=None, notes=None, seen=None):
+    """Return '' when the PR's checks allow a merge, else a description of why not. seen, when given, gets the
+    PR view and its Head, for the checks that run after this one on the same merge (stale_guard).
 
     Without .github/required-checks.json on the default branch, every check must be green. With it,
     required checks (policy file, rulesets, classic protection) must be present, pinned and SUCCESS, and
@@ -1015,6 +1018,8 @@ def not_green(ref, repo="", cwd=None, notes=None):
     if not rollup:
         return "no checks reported yet"
     h = Head(view, cwd, deadline)
+    if seen is not None:
+        seen.update(view=view, head=h)
     # The rollup lists every workflow run on the head: a PR whose first Review Gate run failed
     # (body lacked `## Review`) keeps that red run after a newer run goes green. GitHub already
     # collapses re-attempts *within* a run (only the latest attempt is listed), so identity is the
@@ -1074,6 +1079,62 @@ def not_green(ref, repo="", cwd=None, notes=None):
     return "; ".join(filter(None, [", ".join(f"{check_label(e)}: {check_state(e)}" for e in bad), *req_lines,
                                    *adv_lines, *(f"required-check lookup unavailable: {s} {w}; using the all-green rule"
                                                  for s, w in h.failed)]))
+
+
+# Plan S2b steps 3-4, plans/2026-11-16-unforgeable-required-checks.md in agents-environment-config: the aec script
+# that decides whether the latest guard attempt for a PR has its own App success. Vendored byte-identical from a
+# released aec tag next to this file; absent until a released tag carries it.
+FRESHNESS_SCRIPT = Path(__file__).with_name("check-guard-freshness.py")
+CHECKS_APP_ID = "6029937"  # the script's default; the CHECKS_APP_ID environment variable overrides both
+FRESH_BUDGET_S = 20  # the open-PR lookup plus the script's two paginated listings, under hooks.json's timeout_ms
+
+
+def stale_guard(h, sha):
+    """'' when a merge commit into main may go ahead, else why not. Runs right before the merge, on the pinned head,
+    every time (no cached verdict). Two checks, in the plan's order:
+    1. exactly one open PR, this one, has sha as its head: a second PR on the same SHA shares its check suites, so
+       its later success could stand in for this PR's failed guard attempt (step 4);
+    2. when the checks App has published anything on the head, check-guard-freshness.py must exit 0 (step 3).
+       Without any App check there is no App success to be stale, so the script would only report "no App check"
+       for every repo whose guard does not publish through the App yet; the required checks gate those merges."""
+    deadline = time.monotonic() + FRESH_BUDGET_S
+    number = h.view.get("number")
+    if sha != h.sha:
+        return f"the pinned head {sha} is not PR #{number}'s head {h.sha or '(unknown)'}"
+    rows, why = _api(h.view, f"commits/{sha}/pulls?per_page=100",
+                     f'.[] | select(.state == "open" and .head.sha == "{sha}") | .number', h.cwd, deadline)
+    if why:
+        return f"can't list the open PRs whose head is {sha} ({why}); try again"
+    if rows != [number]:
+        return (f"open PRs with head {sha}: {', '.join(f'#{n}' for n in rows) or 'none'}, not just #{number}. "
+                "PRs sharing a head SHA share its check suites, so close the other PR or move its branch first")
+    app = os.environ.get("CHECKS_APP_ID") or CHECKS_APP_ID
+    if not app.isdigit():
+        return f"CHECKS_APP_ID must be a numeric App id, got {app!r}"
+    runs = h.check_runs()
+    if any(source == "check-runs" for source, _ in h.failed):
+        return "can't list the head's check runs; try again"
+    if not any(r[1] == int(app) for r in runs):
+        return ""
+    if not FRESHNESS_SCRIPT.is_file():
+        return (f"the checks App {app} published on {sha}, but {FRESHNESS_SCRIPT.name} is not vendored next to "
+                "pr-guard.py, so the guard check's freshness can't be evaluated. Install a pr-merge-flow release "
+                "that vendors it")
+    m, timeout = PR_URL.fullmatch(h.view.get("url") or ""), _left(deadline, FRESH_BUDGET_S)
+    if not m or timeout is None:
+        return "no PR URL or no time left to run the freshness check; try again"
+    try:
+        out = subprocess.run([sys.executable, str(FRESHNESS_SCRIPT), "--pr", str(number), "--head-sha", sha],
+                             env={**os.environ, "REPO": m.group(2), "GH_HOST": m.group(1)}, cwd=h.cwd,
+                             capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"the freshness check could not run ({e}); try again"
+    detail = (out.stderr or out.stdout).strip() or f"exit {out.returncode}"
+    if out.returncode == 1:
+        return f"the guard check is not fresh ({detail}). Re-run the guard job on PR #{number}, then merge"
+    if out.returncode:
+        return f"the guard check's freshness could not be evaluated ({detail}); try again"
+    return ""
 
 
 def env_split_string(cmd):
@@ -1349,11 +1410,17 @@ def check(cmd, cwd, notes=None):
         if not heads or not re.fullmatch(r"[0-9a-f]{40}", heads[-1]):
             return (f"Blocked: pin the reviewed head with its full 40-hex SHA: `gh pr merge {ref or '<n>'} --squash --match-head-commit <sha>` "
                     "(`--merge` for promotions into main), so a push after review cannot be merged unreviewed.")
-        why = not_green(ref, repo, d, notes)
+        seen = {}
+        why = not_green(ref, repo, d, notes, seen)
         if why:
             return (f"Blocked: checks are not all green for {ref or 'this branch'} ({why}): "
                     "wait for them (`gh pr checks <n> --watch --fail-fast` in the background) or fix the red "
                     "check, then merge.")
+        # Promotions into main merge by merge commit; squash and rebase merges into main are not promotions.
+        if flag_on(toks, ("--merge", "-m")) and seen and seen["view"].get("baseRefName") == "main":
+            why = stale_guard(seen["head"], heads[-1])
+            if why:
+                return f"Blocked: merge into main refused for {ref or 'this branch'}: {why}."
     if draft_violation(cmd) and not draft_mode():
         return ("Blocked: PRs open ready for review, never as drafts. Drop --draft / --undo. "
                 "If the user explicitly asked for a draft, ask them to run it with `! gh pr create --draft ...`, "

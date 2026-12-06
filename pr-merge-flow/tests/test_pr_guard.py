@@ -135,7 +135,7 @@ ACTIONS_APP = 15368
 
 def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(), owners=None, titles=None,
         branches=None, host="github.com", calls=None, check_runs=None, cr=None, policy=NOT_FOUND, rules=(),
-        protection=NOT_PROTECTED, base="main"):
+        protection=NOT_PROTECTED, base="main", pulls=None, fresh=None):
     """`gh pr view` returns the rollup for PR o/r#5 (head branch feat); `gh api .../actions/runs` resolves
     each run id to its workflow file. By default a run's path follows its workflowName; `paths` overrides
     it per run id (None = the API does not list that run), `events` the event, `owners` its pull_requests
@@ -149,7 +149,9 @@ def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(),
     `check_runs` replaces that list, `cr` (a _R) fails the call. `policy` is the default branch's
     .github/required-checks.json: a dict (encoded as the contents API does), a str (raw file text), or a
     _R error (default 404). `rules` lists the base branch's rules, `protection` the classic
-    required_status_checks body, each a _R to fail."""
+    required_status_checks body, each a _R to fail. `pulls` lists the PRs `.../commits/<sha>/pulls` returns
+    (default: PR 5, open, on the head), a _R to fail. `fresh` is what the vendored check-guard-freshness.py
+    returns (a _R, or an exception to raise); its runs land in `calls` as ("script", argv, env)."""
     def run(args, *a, **k):
         if args[:2] == ["gh", "api"]:
             assert args[args.index("--hostname") + 1] == host, args
@@ -187,6 +189,18 @@ def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(),
         if args[:2] == ["gh", "api"] and "/protection/required_status_checks" in path:
             assert path == f"repos/o/r/branches/{quote(base, safe='')}/protection/required_status_checks", args
             return protection if isinstance(protection, _R) else _jq(args, protection, 0)
+        if args[:2] == ["gh", "api"] and "/pulls" in path:
+            assert path == f"repos/o/r/commits/{HEAD_SHA}/pulls?per_page=100", args
+            if isinstance(pulls, _R):
+                return pulls
+            return _jq(args, [{"number": 5, "state": "open", "head": {"sha": HEAD_SHA}}] if pulls is None else pulls, 0)
+        if args[0] == g.sys.executable:
+            assert args[1] == str(g.FRESHNESS_SCRIPT), args
+            if calls is not None:
+                calls.append(("script", args, k["env"]))
+            if isinstance(fresh, Exception):
+                raise fresh
+            return fresh
         if args[:2] == ["gh", "api"] and "/jobs?" in path:
             run_id = re.search(r"/runs/(\d+)/jobs", path).group(1)
             jobs = [{"id": int(m.group(2)), "name": e.get("name"), "conclusion": e.get("conclusion") or None}
@@ -1213,6 +1227,86 @@ for _bad in ({"tool_name": "Bash", "tool_input": {"command": ["gh", "pr", "merge
               capture_output=True, text=True, timeout=20, cwd=str(_home),
               env={"PATH": "/usr/bin:/bin", "HOME": str(_home), "CLAUDE_PROJECT_DIR": str(_home), "AGENT_FEEDBACK_BIN": ""})
     assert _r.returncode == 2, (_bad, _r.returncode, _r.stderr)
+
+# ---- 1.7.0: a merge commit into main checks the shared head and the guard's freshness ----
+# aec plans/2026-11-16-unforgeable-required-checks.md, S2b steps 3-4 (the handoff to claude-skills).
+import tempfile as _tempfile
+PROMO = "gh pr merge 5 --merge --match-head-commit " + HEAD_SHA
+APP_GUARD = {"name": "PRs into main must come from staging", "conclusion": "SUCCESS", "_app": 6029937}
+_fresh_dir = Path(_tempfile.mkdtemp())
+_real_script, g.FRESHNESS_SCRIPT = g.FRESHNESS_SCRIPT, _fresh_dir / "check-guard-freshness.py"
+g.FRESHNESS_SCRIPT.write_text("# stand-in: the stub answers for it\n")
+def promo(cmd=PROMO, rollup=ok + [APP_GUARD], fresh=_R(0, "guard check fresh"), **kw):
+    """(block message, script runs, gh api paths) for one merge."""
+    log = []
+    res = merge(cmd, rollup=rollup, fresh=fresh, calls=log, **kw)
+    return (res, [c for c in log if c[0] == "script"],
+            [next(x for x in c if x.startswith("repos/")) for c in log if c[0] != "script"])
+
+# Fresh: one open PR on the head, the script exits 0. Exact argv and environment per the handoff.
+res, runs, paths = promo()
+assert res is None, res
+assert len(runs) == 1, runs
+assert runs[0][1] == [g.sys.executable, str(g.FRESHNESS_SCRIPT), "--pr", "5", "--head-sha", HEAD_SHA], runs
+assert (runs[0][2]["REPO"], runs[0][2]["GH_HOST"]) == ("o/r", "github.com"), runs
+assert f"repos/o/r/commits/{HEAD_SHA}/pulls?per_page=100" in paths, paths
+assert promo("gh pr merge 5 -m --match-head-commit " + HEAD_SHA)[0] is None  # -m is --merge
+assert len(promo("gh pr merge 5 -m --match-head-commit " + HEAD_SHA)[1]) == 1
+# Each non-zero exit refuses: 1 = not fresh (re-run the guard job), 2 = can't evaluate, anything else too.
+res = promo(fresh=_R(1, "", "::error::guard check not fresh for PR #5: latest guard attempt 9-2 has no App check"))[0]
+assert "not fresh" in res and "latest guard attempt 9-2" in res and "Re-run the guard job" in res, res
+res = promo(fresh=_R(2, "", "::error::could not evaluate guard freshness, failing closed: boom"))[0]
+assert "could not be evaluated" in res and "boom" in res, res
+for rc in (3, 127, -9):
+    assert "could not be evaluated" in promo(fresh=_R(rc))[0], rc
+assert "could not run" in promo(fresh=g.subprocess.TimeoutExpired("x", 1))[0]
+assert "could not run" in promo(fresh=OSError("no python"))[0]
+# Two open PRs sharing the head refuse before the script runs; so does any set that is not exactly this PR.
+for pulls in ([{"number": 5, "state": "open", "head": {"sha": HEAD_SHA}}, {"number": 7, "state": "open", "head": {"sha": HEAD_SHA}}],
+              [{"number": 7, "state": "open", "head": {"sha": HEAD_SHA}}], []):
+    res, runs, _ = promo(pulls=pulls)
+    assert "open PRs with head" in res and not runs, (pulls, res)
+assert "#5, #7" in promo(pulls=[{"number": 5, "state": "open", "head": {"sha": HEAD_SHA}},
+                                {"number": 7, "state": "open", "head": {"sha": HEAD_SHA}}])[0]
+# A closed PR on the same head, or an open one whose head moved on, shares nothing.
+assert promo(pulls=[{"number": 5, "state": "open", "head": {"sha": HEAD_SHA}}, {"number": 7, "state": "closed", "head": {"sha": HEAD_SHA}},
+                    {"number": 8, "state": "open", "head": {"sha": "b" * 40}}])[0] is None
+assert "can't list the open PRs" in promo(pulls=_gh_error(502, "Bad Gateway"))[0]
+# The pinned head must be the PR's head (gh would refuse the merge anyway; the check never runs on another SHA).
+res, runs, _ = promo("gh pr merge 5 --merge --match-head-commit " + "b" * 40)
+assert "is not PR #5's head" in res and not runs, res
+# No App check on the head yet: nothing can be stale, so the script is not run (and not needed).
+res, runs, _ = promo(rollup=ok, fresh=_R(1))
+assert res is None and not runs, res
+# The App published, but the script is not vendored: refuse.
+_vendored, g.FRESHNESS_SCRIPT = g.FRESHNESS_SCRIPT, _fresh_dir / "absent.py"
+try:
+    assert "is not vendored" in promo()[0]
+finally:
+    g.FRESHNESS_SCRIPT = _vendored
+# The head's check runs can't be listed: refuse.
+assert "can't list the head's check runs" in promo(cr=_gh_error(502, "Bad Gateway"))[0]
+# CHECKS_APP_ID picks the App and reaches the script; a non-numeric one refuses.
+g.os.environ["CHECKS_APP_ID"] = "99"  # the stub gives non-Actions check runs app 99
+try:
+    res, runs, _ = promo(rollup=ok)
+    assert res is None and len(runs) == 1 and runs[0][2]["CHECKS_APP_ID"] == "99", (res, runs)
+    g.os.environ["CHECKS_APP_ID"] = "x"
+    assert "numeric App id" in promo()[0]
+finally:
+    del g.os.environ["CHECKS_APP_ID"]
+# A squash or rebase merge into main is not a promotion: neither check runs, whatever the script would say.
+for cmd in (PIN, "gh pr merge 5 --rebase --match-head-commit " + HEAD_SHA, "gh pr merge 5 --merge=false --squash --match-head-commit " + HEAD_SHA):
+    res, runs, paths = promo(cmd, fresh=_R(1))
+    assert res is None and not runs and not any("/pulls" in x for x in paths), (cmd, res)
+# Merges into any other base are unaffected, merge commit or not.
+for base in ("staging", "release/v1"):
+    res, runs, paths = promo(base=base, fresh=_R(1), pulls=[])
+    assert res is None and not runs and not any("/pulls" in x for x in paths), (base, res)
+# A red check still blocks first, before any freshness lookup.
+res, runs, paths = promo(rollup=[{"name": "pytest", "conclusion": "FAILURE"}, APP_GUARD])
+assert "not all green" in res and not runs and not any("/pulls" in x for x in paths), res
+g.FRESHNESS_SCRIPT = _real_script
 
 def test_pr_guard():
     """pytest entry point: the asserts above run at import, so a failure is a collection error."""
