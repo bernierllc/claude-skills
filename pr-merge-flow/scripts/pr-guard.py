@@ -718,6 +718,11 @@ RUN_ID = re.compile(r"/actions/runs/(\d+)/job/(\d+)")
 # All gh calls of one merge check share this budget, under the hook's 20 s timeout_ms (hooks.json):
 # a per-run jobs lookup that would overrun it is skipped, and that run supersedes nothing (fail closed).
 GH_BUDGET_S = 15
+# Every gh call and the freshness script in one hook run end by this, under hooks.json's 45 s timeout_ms:
+# a hook that times out lets the tool call through, so the budgets of several merges in one command may
+# never add up past it. check() sets HOOK_END; a spent budget fails closed (_left returns None).
+HOOK_BUDGET_S = 40
+HOOK_END = float("inf")
 
 
 def _left(deadline, cap):
@@ -1004,7 +1009,7 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None):
         cwd = None
     elif cwd and ("$" in cwd or "`" in cwd):
         return f"can't resolve the merge's working directory ({cwd}); pass -R owner/repo"
-    deadline = time.monotonic() + GH_BUDGET_S
+    deadline = min(time.monotonic() + GH_BUDGET_S, HOOK_END)
     try:
         out = subprocess.run(["gh", "pr", "view", *([ref] if ref else []), *(["-R", repo] if repo else []), "--json",
                               "statusCheckRollup,mergeStateStatus,headRefOid,number,url,headRefName,headRepository,baseRefName"],
@@ -1097,12 +1102,14 @@ def stale_guard(h, sha):
     2. when the checks App has published anything on the head, check-guard-freshness.py must exit 0 (step 3).
        Without any App check there is no App success to be stale, so the script would only report "no App check"
        for every repo whose guard does not publish through the App yet; the required checks gate those merges."""
-    deadline = time.monotonic() + FRESH_BUDGET_S
+    deadline = min(time.monotonic() + FRESH_BUDGET_S, HOOK_END)
     number = h.view.get("number")
     if sha != h.sha:
         return f"the pinned head {sha} is not PR #{number}'s head {h.sha or '(unknown)'}"
-    rows, why = _api(h.view, f"commits/{sha}/pulls?per_page=100",
-                     f'.[] | select(.state == "open" and .head.sha == "{sha}") | .number', h.cwd, deadline)
+    # The open-PR list, not commits/{sha}/pulls: that omits open PRs once the SHA is on the default branch
+    # (a repo whose default branch is staging), so it would refuse every promotion there.
+    rows, why = _api(h.view, "pulls?state=open&per_page=100",
+                     f'.[] | select(.head.sha == "{sha}") | .number', h.cwd, deadline)
     if why:
         return f"can't list the open PRs whose head is {sha} ({why}); try again"
     if rows != [number]:
@@ -1111,10 +1118,13 @@ def stale_guard(h, sha):
     app = os.environ.get("CHECKS_APP_ID") or CHECKS_APP_ID
     if not app.isdigit():
         return f"CHECKS_APP_ID must be a numeric App id, got {app!r}"
-    runs = h.check_runs()
-    if any(source == "check-runs" for source, _ in h.failed):
-        return "can't list the head's check runs; try again"
-    if not any(r[1] == int(app) for r in runs):
+    # shortcut: GitHub lists check runs from the head's latest 1,000 check suites only; an App run older than
+    # that skips the script. Upgrade to the App's check-suites listing if a head ever nears that many suites.
+    runs, why = _api(h.view, f"commits/{sha}/check-runs?app_id={app}&filter=all&per_page=100",
+                     ".check_runs[] | .id", h.cwd, deadline)
+    if why:
+        return f"can't list the checks App's runs on {sha} ({why}); try again"
+    if not runs:
         return ""
     if not FRESHNESS_SCRIPT.is_file():
         return (f"the checks App {app} published on {sha}, but {FRESHNESS_SCRIPT.name} is not vendored next to "
@@ -1372,6 +1382,8 @@ def check(cmd, cwd, notes=None):
     """Return a block message, or None to allow. Lines the model should see on an allowed merge go to notes."""
     # The shell deletes backslash-newline (outside single quotes) before running, so detectors see the joined
     # text; the mention scan also sees the raw text, where a quoted `\<newline>@codex` stays a mention.
+    global HOOK_END
+    HOOK_END = time.monotonic() + HOOK_BUDGET_S
     raw, cmd = cmd, join_continuations(cmd)
     if polls(cmd):
         return ("Blocked: never poll: run `gh pr checks <n> --watch --fail-fast` in the background "
@@ -1417,7 +1429,9 @@ def check(cmd, cwd, notes=None):
                     "wait for them (`gh pr checks <n> --watch --fail-fast` in the background) or fix the red "
                     "check, then merge.")
         # Promotions into main merge by merge commit; squash and rebase merges into main are not promotions.
-        if flag_on(toks, ("--merge", "-m")) and seen and seen["view"].get("baseRefName") == "main":
+        # No method flag counts as a merge commit: an interactive gh asks for the method after this hook ran.
+        if (not flag_on(toks, ("--squash", "-s")) and not flag_on(toks, ("--rebase", "-r"))
+                and seen and seen["view"].get("baseRefName") == "main"):
             why = stale_guard(seen["head"], heads[-1])
             if why:
                 return f"Blocked: merge into main refused for {ref or 'this branch'}: {why}."
