@@ -613,36 +613,43 @@ def flag_on(argv, names):
     return on
 
 
-def api_writes(argv):
-    """True unless a `gh api` call is plainly a read: no field or input flag and no method other than GET.
-    A short-flag cluster that could hold -X/-f/-F (`-iXPATCH`) counts as a write (fail closed)."""
-    method, fields, args = None, False, argv[1:]
-    for i, a in enumerate(args):
-        if a in ("-X", "--method"):
-            method = args[i + 1].upper() if i + 1 < len(args) else None
-        elif a.startswith("--method="):
-            method = a.split("=", 1)[1].upper()
-        elif a in API_FIELD_FLAGS or a == "--input" or a.startswith(("--field=", "--raw-field=", "--input=")):
-            fields = True
-        elif a.startswith("-") and not a.startswith("--") and len(a) > 2 and set(a[1:]) & set("XfF"):
-            return True
-    return method not in (None, "GET", "HEAD") or (fields and method is None)
+GIT_GLOBAL_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix")
+GIT_CONFIG_READS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l", "get", "list"}
+
+
+def git_sub(argv):
+    """(subcommand, the words after it) of a `git` call, skipping global options and their values; else None."""
+    if argv[0] != "git":
+        return None
+    i = 1
+    while i < len(argv) and argv[i].startswith("-"):
+        i += 2 if argv[i] in GIT_GLOBAL_VALUE_OPTIONS else 1
+    return (argv[i], argv[i + 1:]) if i < len(argv) else None
 
 
 def state_change(cmd):
-    """Name the first command that changes PR or ref state (`gh pr edit|reopen|ready|create|close`, a `gh api`
-    write, `git push`), else None. The merge checks read the PR's base, state and head before the command runs,
-    so a merge after any of these would be checked against state that no longer holds (a retarget onto main,
-    a reopened PR sharing the head, a branch pushed onto the head)."""
+    """Name the first command that changes PR, ref or repo-selection state, else None. The merge checks read the
+    PR's repo, base, state and head before the command runs, so a merge after any of these would be checked
+    against state that no longer holds (a retarget onto main, a reopened PR sharing the head, a branch pushed
+    onto the head, another default repo whose PR has the same number). Every `gh api` call counts: telling a
+    read from a write means re-parsing gh's flags (`--template --method=GET` is a template, not a method), and a
+    merge command has no need for one."""
     for argv in segments(cmd):
         pr = gh_pr(argv)
         if pr and pr[0] in ("edit", "reopen", "ready", "create", "close"):
             return f"gh pr {pr[0]}"
         words = gh_words(argv)
-        if words and words[0][:1] == ["api"] and api_writes(argv):
-            return "a gh api write"
-        if argv[0] == "git" and "push" in argv[1:]:  # shortcut: any `push` word, so `git log --grep push` refuses too
-            return "git push"
+        if words and words[0][:1] == ["api"]:
+            return "gh api"
+        if words and words[0][:2] == ["repo", "set-default"] and not {"-v", "--view"} & set(argv):
+            return "gh repo set-default"
+        if words and words[0][:2] in (["config", "set"], ["auth", "switch"], ["auth", "login"]):
+            return "gh " + " ".join(words[0][:2])
+        git = git_sub(argv)
+        if git and (git[0] == "push"
+                    or git[0] == "remote" and git[1][:1] and git[1][0] in ("add", "set-url", "rename", "remove", "rm")
+                    or git[0] == "config" and not GIT_CONFIG_READS & set(git[1])):
+            return f"git {git[0]}"
     return None
 
 
@@ -1451,12 +1458,15 @@ def check(cmd, cwd, notes=None):
         prev = signal.signal(signal.SIGALRM, _alarm)
         signal.setitimer(signal.ITIMER_REAL, max(HOOK_BUDGET_S - 0.5, 0.01))
     try:
-        return _check(cmd, cwd, notes)
-    except OutOfTime:
+        try:
+            return _check(cmd, cwd, notes)
+        finally:  # the timer is one-shot: once this line runs (or the alarm has fired) no alarm can follow
+            if armed:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+    except OutOfTime:  # raised in _check or on entry to the inner finally
         return f"Blocked: {OUT_OF_TIME}."
     finally:
         if armed:
-            signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, prev)
 
 

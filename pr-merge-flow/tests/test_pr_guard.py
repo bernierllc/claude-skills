@@ -1347,10 +1347,17 @@ for cmd in ("gh pr edit 5 --base main && " + PROMO, "gh pr edit 5 -B main; " + P
             "gh api -iXPATCH repos/o/r/pulls/5 && " + PROMO,
             "gh api repos/o/r/pulls/5 --input /tmp/b.json && " + PROMO,
             "gh pr reopen 7 && " + PROMO, "gh pr edit 5 --title x && " + PROMO, "gh pr ready 5 && " + PIN,
-            "git push origin HEAD:other && " + PROMO, "git -C /r push && " + PIN):
+            "git push origin HEAD:other && " + PROMO, "git -C /r push && " + PIN,
+            # round 5: gh's --template takes the next word, so `--method=GET` there is no method; every gh api refuses
+            "gh api -X PATCH repos/o/r/pulls/5 -f base=main --template --method=GET && " + PROMO,
+            "gh api repos/o/r/pulls/5 && " + PROMO,
+            "gh repo set-default t/r && " + PROMO, "gh config set git_protocol ssh && " + PIN,
+            "git remote set-url origin git@x:t/r && " + PROMO, "git config remote.origin.url x && " + PROMO,
+            "git --git-dir .git push && " + PROMO):
     res, runs, _ = promo(cmd, base="staging")
     assert res and "merges in one go" in res and not runs, (cmd, res)
-for cmd in ("gh api repos/o/r/pulls/5 && " + PROMO, "gh api -X GET repos/o/r/pulls -f state=open && " + PROMO,
+for cmd in ("git log -1 --grep push && " + PROMO, "gh repo set-default --view && " + PROMO,
+            "git config --get remote.origin.url && " + PROMO, "git remote -v && " + PROMO,
             "gh pr comment 5 --body ok && " + PROMO, "gh pr view 5 && " + PIN):
     assert promo(cmd)[0] is None, cmd
 # The watchdog (round-4 P1): a lookup or a blocking open still running when the budget ends refuses, never
@@ -1377,6 +1384,18 @@ try:
 finally:
     g.HOOK_BUDGET_S, g.subprocess.run, g.unpinned_fork, g._check = _budget, _run, _fake_fork, _inner
 assert g.signal.getitimer(g.signal.ITIMER_REAL)[0] == 0  # the alarm is cancelled after every check
+# An alarm on the way out of _check (round-5 P2) still refuses cleanly and restores the previous handler.
+def _late(*a):
+    g.signal.setitimer(g.signal.ITIMER_REAL, 0.05)
+    g.time.sleep(0.2)  # the alarm lands here, after _check has its answer
+    return None
+_inner, g._check = g._check, _late
+_prev = g.signal.getsignal(g.signal.SIGALRM)
+try:
+    assert "ran out of time" in (g.check("true", "/r") or "")
+finally:
+    g._check = _inner
+assert g.signal.getsignal(g.signal.SIGALRM) is _prev
 # A red check still blocks first, before any freshness lookup.
 res, runs, paths = promo(rollup=[{"name": "pytest", "conclusion": "FAILURE"}, APP_GUARD])
 assert "not all green" in res and not runs and not any("/pulls" in x for x in paths), res
