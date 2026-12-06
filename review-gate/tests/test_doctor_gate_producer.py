@@ -144,16 +144,16 @@ class DoctorJobDrift(unittest.TestCase):
     def test_no_template_job_reads_the_runner_variable(self):
         # 5.2.3: every review-gate job holds a write token or GATE_REFRESH_APP_* secrets (or, the doctor, runs PR code),
         # so each stays on a GitHub-hosted runner; vars.CI_RUNNER may name a third-party or self-hosted one (ops#267)
+        import yaml  # parsed, not line-scanned: `runs-on :` or a list form must not slip past (CI installs pyyaml)
         hosted = {"ubuntu-latest", "ubuntu-24.04"}
         for tpl in sorted((SKILL / "templates").glob("*.yml")):
             text = tpl.read_text()
             with self.subTest(template=tpl.name):
                 self.assertNotIn("vars.CI_RUNNER", text)
-                labels = [ln.split("runs-on:", 1)[1].split("#", 1)[0].strip()
-                          for ln in text.splitlines() if ln.strip().startswith("runs-on:")]
-                self.assertTrue(labels)
-                for label in labels:
-                    self.assertIn(label, hosted)
+                jobs = yaml.safe_load(text)["jobs"]
+                self.assertTrue(jobs)
+                for name, job in jobs.items():
+                    self.assertIn(job.get("runs-on"), hosted, f"job {name}")
 
 
 @unittest.skipUnless(SCAN_TEMPLATE.is_file(), "nevar-security-review not beside this skill (a consuming repo)")
