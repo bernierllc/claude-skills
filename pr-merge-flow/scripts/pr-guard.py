@@ -35,6 +35,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -612,11 +613,37 @@ def flag_on(argv, names):
     return on
 
 
-def retargets(cmd):
-    """True when the command changes a PR's base with `gh pr edit --base/-B`. The merge check reads the base
-    before the command runs, so a merge after that retarget would not be checked as a promotion into main."""
-    return any(pr[0] == "edit" and any(a == "--base" or a.startswith(("--base=", "-B")) for a in argv)
-               for argv in segments(cmd) if (pr := gh_pr(argv)))
+def api_writes(argv):
+    """True unless a `gh api` call is plainly a read: no field or input flag and no method other than GET.
+    A short-flag cluster that could hold -X/-f/-F (`-iXPATCH`) counts as a write (fail closed)."""
+    method, fields, args = None, False, argv[1:]
+    for i, a in enumerate(args):
+        if a in ("-X", "--method"):
+            method = args[i + 1].upper() if i + 1 < len(args) else None
+        elif a.startswith("--method="):
+            method = a.split("=", 1)[1].upper()
+        elif a in API_FIELD_FLAGS or a == "--input" or a.startswith(("--field=", "--raw-field=", "--input=")):
+            fields = True
+        elif a.startswith("-") and not a.startswith("--") and len(a) > 2 and set(a[1:]) & set("XfF"):
+            return True
+    return method not in (None, "GET", "HEAD") or (fields and method is None)
+
+
+def state_change(cmd):
+    """Name the first command that changes PR or ref state (`gh pr edit|reopen|ready|create|close`, a `gh api`
+    write, `git push`), else None. The merge checks read the PR's base, state and head before the command runs,
+    so a merge after any of these would be checked against state that no longer holds (a retarget onto main,
+    a reopened PR sharing the head, a branch pushed onto the head)."""
+    for argv in segments(cmd):
+        pr = gh_pr(argv)
+        if pr and pr[0] in ("edit", "reopen", "ready", "create", "close"):
+            return f"gh pr {pr[0]}"
+        words = gh_words(argv)
+        if words and words[0][:1] == ["api"] and api_writes(argv):
+            return "a gh api write"
+        if argv[0] == "git" and "push" in argv[1:]:  # shortcut: any `push` word, so `git log --grep push` refuses too
+            return "git push"
+    return None
 
 
 def draft_violation(cmd):
@@ -1407,11 +1434,40 @@ def selector_risk(cmd):
 
 
 def check(cmd, cwd, notes=None):
-    """Return a block message, or None to allow. Lines the model should see on an allowed merge go to notes."""
-    # The shell deletes backslash-newline (outside single quotes) before running, so detectors see the joined
-    # text; the mention scan also sees the raw text, where a quoted `\<newline>@codex` stays a mention.
+    """Return a block message, or None to allow. Lines the model should see on an allowed merge go to notes.
+
+    Runs under a SIGALRM watchdog set just inside the hook budget: anything still running when it fires raises
+    OutOfTime, which no allow-on-error handler catches, and the command is refused. A hook that hits
+    hooks.json's timeout would let the command through instead."""
     global HOOK_END
     HOOK_END = time.monotonic() + HOOK_BUDGET_S
+
+    def _alarm(*_):
+        raise OutOfTime
+
+    # shortcut: no watchdog off the main thread or without setitimer (Windows); the per-call deadlines remain
+    armed = hasattr(signal, "setitimer") and threading_main()
+    if armed:
+        prev = signal.signal(signal.SIGALRM, _alarm)
+        signal.setitimer(signal.ITIMER_REAL, max(HOOK_BUDGET_S - 0.5, 0.01))
+    try:
+        return _check(cmd, cwd, notes)
+    except OutOfTime:
+        return f"Blocked: {OUT_OF_TIME}."
+    finally:
+        if armed:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, prev)
+
+
+def threading_main():
+    import threading
+    return threading.current_thread() is threading.main_thread()
+
+
+def _check(cmd, cwd, notes=None):
+    # The shell deletes backslash-newline (outside single quotes) before running, so detectors see the joined
+    # text; the mention scan also sees the raw text, where a quoted `\<newline>@codex` stays a mention.
     raw, cmd = cmd, join_continuations(cmd)
     if polls(cmd):
         return ("Blocked: never poll: run `gh pr checks <n> --watch --fail-fast` in the background "
@@ -1437,9 +1493,10 @@ def check(cmd, cwd, notes=None):
                     "Spell each flag separately and pass the repo as a standalone `-R owner/repo`.")
         if flag_on(toks, ("--admin",)):
             return "Blocked: never bypass required checks with --admin; fix the red check or ask Matt."
-        if retargets(cmd):
-            return ("Blocked: this command changes a PR's base and merges in one go, so the merge would be checked "
-                    "against the old base. Run `gh pr edit --base` on its own, then the merge.")
+        change = state_change(cmd)
+        if change:
+            return (f"Blocked: this command runs {change} and merges in one go, so the merge would be checked "
+                    f"against PR state from before {change} ran. Run {change} on its own, then the merge.")
         if flag_on(toks, ("--auto",)):
             return ("Blocked: never `--auto`: Review Gate does not re-run on late review or thread events, "
                     "so auto-merge can land a PR a late P2 should have stopped. Hand the PR to the repo's "

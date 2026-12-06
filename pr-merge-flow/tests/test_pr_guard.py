@@ -1339,10 +1339,44 @@ try:
 finally:
     g.subprocess.run = _run
 # A base retarget and a merge in one command: the merge would be checked against the old base (round-3 P1).
-for cmd in ("gh pr edit 5 --base main && " + PROMO, "gh pr edit 5 -B main; " + PROMO, "gh pr edit 5 --base=main && " + PIN):
+# Generalized (round-4 P1): any PR- or ref-changing command in a merge command refuses, whatever its spelling.
+for cmd in ("gh pr edit 5 --base main && " + PROMO, "gh pr edit 5 -B main; " + PROMO, "gh pr edit 5 --base=main && " + PIN,
+            "gh api -X PATCH repos/o/r/pulls/5 -f base=main && " + PROMO,
+            "gh api repos/o/r/pulls/5 --method=patch -f base=main; " + PROMO,
+            "gh api repos/o/r/pulls/5 -f base=main && " + PROMO,  # a field flag alone means POST
+            "gh api -iXPATCH repos/o/r/pulls/5 && " + PROMO,
+            "gh api repos/o/r/pulls/5 --input /tmp/b.json && " + PROMO,
+            "gh pr reopen 7 && " + PROMO, "gh pr edit 5 --title x && " + PROMO, "gh pr ready 5 && " + PIN,
+            "git push origin HEAD:other && " + PROMO, "git -C /r push && " + PIN):
     res, runs, _ = promo(cmd, base="staging")
-    assert "changes a PR's base" in res and not runs, (cmd, res)
-assert promo("gh pr edit 5 --title x && " + PROMO)[0] is None
+    assert res and "merges in one go" in res and not runs, (cmd, res)
+for cmd in ("gh api repos/o/r/pulls/5 && " + PROMO, "gh api -X GET repos/o/r/pulls -f state=open && " + PROMO,
+            "gh pr comment 5 --body ok && " + PROMO, "gh pr view 5 && " + PIN):
+    assert promo(cmd)[0] is None, cmd
+# The watchdog (round-4 P1): a lookup or a blocking open still running when the budget ends refuses, never
+# lets the hook time out. Each stub ignores its own timeout; only the alarm can stop it.
+def _hang(args, *a, **k):
+    if g.sys._getframe(1).f_globals is not vars(g):  # the parity replay's other guard copies share subprocess
+        return _run(args, *a, **k)
+    g.time.sleep(30)
+_budget, g.HOOK_BUDGET_S, g.subprocess.run, _fake_fork, g.unpinned_fork = g.HOOK_BUDGET_S, 1.5, _hang, g.unpinned_fork, _real_fork
+_inner = g._check
+try:
+    for cmd in (PROMO, PIN, "gh pr create --fill", "git merge origin/main"):
+        _t0 = g.time.monotonic()
+        assert "ran out of time" in (g.check(cmd, "/r") or ""), cmd
+        assert g.time.monotonic() - _t0 < 3, cmd
+    _fifo = _fresh_dir / "body.fifo"
+    os.mkfifo(_fifo)
+    # a blocking open (a --body-file FIFO with no writer) inside the checks; swapped in through _check so the
+    # parity replay never hands a FIFO path to an older guard, which has no watchdog and would hang
+    g._check = lambda *a: open(_fifo).read()
+    _t0 = g.time.monotonic()
+    assert "ran out of time" in (g.check("true", "/r") or "")
+    assert g.time.monotonic() - _t0 < 3
+finally:
+    g.HOOK_BUDGET_S, g.subprocess.run, g.unpinned_fork, g._check = _budget, _run, _fake_fork, _inner
+assert g.signal.getitimer(g.signal.ITIMER_REAL)[0] == 0  # the alarm is cancelled after every check
 # A red check still blocks first, before any freshness lookup.
 res, runs, paths = promo(rollup=[{"name": "pytest", "conclusion": "FAILURE"}, APP_GUARD])
 assert "not all green" in res and not runs and not any("/pulls" in x for x in paths), res
