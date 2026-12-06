@@ -273,7 +273,7 @@ def local_checks(root: Path) -> tuple[int, int]:
         if doctor_wf.read_bytes() != template.with_name(doctor_wf.name).read_bytes():
             problems += 1
             print(f"WARN {doctor_wf.relative_to(root)} differs from this skill's template; it runs PR code, so it stays on "
-                  "a GitHub-hosted runner and ignores CI_RUNNER; re-run install-workflow.py --doctor-job --force "
+                  "a GitHub-hosted runner, never vars.CI_RUNNER; re-run install-workflow.py --doctor-job --force "
                   "and merge it to the default branch")
         else:
             print(f"OK workflow {doctor_wf.relative_to(root)}")
