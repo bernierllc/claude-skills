@@ -1390,6 +1390,36 @@ for cmd in (PIN, PROMO, "gh pr merge 5 --squash --delete-branch --match-head-com
             "gh pr merge 5 -R o/r --squash --match-head-commit " + HEAD_SHA,
             "gh pr merge 5 --rebase --match-head-commit " + HEAD_SHA, PIN + "  # cop: review gate green"):
     assert promo(cmd)[0] is None, cmd
+# Round 14 (R2): a backslash in a comment or inside single quotes is literal, so it passes (allow parity).
+for cmd in (PROMO + "  # harmless \\ comment", PROMO + " --body 'C:\\docs'", PIN + " --subject 'a\\b'"):
+    assert promo(cmd)[0] is None, cmd
+# An active backslash still refuses: unquoted, or inside double quotes where it escapes.
+for cmd in (PROMO + ' --body "C:\\docs"', PROMO + ' --body "a\\"b"', PROMO + " --body a\\ b"):
+    res, runs, _ = promo(cmd, base="staging")
+    assert res and "run the merge on its own" in res and not runs, (cmd, res)
+# Round 14 (R3, design reset): locale and ANSI-C quoted command words (`$"gh"`, `$'gh'`, `$'\x67h'`) run gh, but
+# the word parser reads them as other words. Text naming gh and merge in any quoting must be one plain gh call,
+# so each refuses before any lookup or freshness run.
+_LOCALE = ('$"gh" pr merge 5 --merge --match-head-commit=' + HEAD_SHA,
+           'gh $"pr" merge 5 --merge --match-head-commit=' + HEAD_SHA,
+           'gh pr $"merge" 5 --merge --match-head-commit=' + HEAD_SHA,
+           "$'gh' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
+           "$'\\x67h' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
+           "gh pr $'\\155erge' 5 --merge --match-head-commit=" + HEAD_SHA,
+           "\\gh pr merge 5 --merge --match-head-commit=" + HEAD_SHA)
+for cmd in _LOCALE:
+    res, runs, paths = promo(cmd)
+    assert res and "run the merge on its own" in res and not runs and not paths, (cmd, res, runs, paths)
+assert g.names_gh_merge("gh pr comment 5 --body 'will merge after CI'") and not g.names_gh_merge("gh pr view 5 --json mergeStateStatus")
+assert g.check("gh pr comment 5 --body 'will merge after CI'", "/r") is None  # one plain gh call: read exactly
+assert "run the merge on its own" in (g.check("echo merge && gh pr view 5", "/r") or "")
+# Process level: the real hook, run as Claude Code runs it, exits 2 on each spelling with no gh on PATH.
+for cmd in _LOCALE:
+    _r = _run([g.sys.executable, str(Path(__file__).parent.parent / "scripts" / "pr-guard.py")],
+              input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(_home)}),
+              capture_output=True, text=True, timeout=20, cwd=str(_home),
+              env={"PATH": "/usr/bin:/bin", "HOME": str(_home), "CLAUDE_PROJECT_DIR": str(_home), "AGENT_FEEDBACK_BIN": ""})
+    assert _r.returncode == 2 and "run the merge on its own" in _r.stderr, (cmd, _r.returncode, _r.stderr)
 # Round 9: case-insensitive APFS runs `GH` as gh, so the name check ignores case.
 assert "never bypass" in merge("GH pr merge 5 --admin --squash", rollup=ok)
 for cmd in ("GH" + PROMO[2:], "/opt/homebrew/bin/Gh" + PIN[2:]):

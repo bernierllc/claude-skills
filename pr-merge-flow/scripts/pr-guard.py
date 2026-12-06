@@ -31,6 +31,7 @@ text is what the agent sees.
 Every tool call passes through here, so non-Bash input exits at once.
 """
 import base64
+import codecs
 import json
 import os
 import re
@@ -623,26 +624,40 @@ def merge_alone(cmd):
 
     No `$`, backtick, `<` or `>` anywhere (round 7): a `$(…)` or backtick in an argument runs a command first,
     and a redirection can hide a flag or a second command (`> --squash`, `&>log -R o/other`).
-    No backslash or carriage return anywhere, and no unquoted brace, glob or tilde (round 8): Bash expands
-    `--{repo=o/x,delete-branch}` into flags the guard never read, and reads a carriage return or an escaped space differently from shlex.
-    With no backslash, quotes have no escapes, so the quote scan below is exact.
-    Round 13: those characters count only where the shell acts on them. A comment is ignored; single quotes make
-    everything literal; double quotes make `<>{}*?[]~` literal but still expand `$` and backticks. So
-    `--body 'a > b'`, `--subject 'price $5'` and `# price $5` pass."""
-    if re.search(r"[\\\r]", cmd):
-        return False
+    No unquoted brace, glob or tilde (round 8): Bash expands `--{repo=o/x,delete-branch}` into flags the guard
+    never read. No backslash or carriage return outside single quotes: Bash reads an escaped space or a carriage
+    return differently from shlex, and with no backslash in double quotes the quote scan below is exact.
+    Rounds 13-14: those characters count only where the shell acts on them. A comment is ignored; single quotes
+    make everything literal (`--body 'C:\\docs'`); double quotes still expand `$` and backticks and take escapes.
+    No `$'...'` or `$"..."` word at all (round 14): the `$` outside quotes refuses it."""
     code = strip_comments_and_heredocs(cmd)
-    if any(q.startswith('"') and re.search(r"[$`]", q) for q in re.findall(r"'[^']*'|\"[^\"]*\"", code)):
+    if ANSI in code:
         return False
-    if re.search(r"[$`<>{}*?\[\]~]", re.sub(r"'[^']*'|\"[^\"]*\"", "", code)):
+    if any(q.startswith('"') and re.search(r"[$`\\]", q) for q in re.findall(r"'[^']*'|\"[^\"]*\"", code)):
+        return False
+    if re.search(r"[$`<>{}*?\[\]~\\\r'\"]", re.sub(r"'[^']*'|\"[^\"]*\"", "", code)):
         return False
     toks = shell_tokens(code.strip())
     return bool(toks) and os.path.basename(toks[0]).lower() == "gh" and not any(t and set(t) <= OPERATORS for t in toks)
 
 
+def names_gh_merge(cmd):
+    """True when the command's text, after every quoting form is removed, holds the words `gh` and `merge`
+    (round 14, design reset). A merge has to pass merge_alone() before anything else reads it, so a spelling the
+    word parser misreads (`$"gh" pr merge`, `$'\\x67h'`, `g''h`, `\\gh`) is refused, not missed.
+    shortcut: a word built at run time (`$G`, `$(printf gh)`, eval, `bash -c`) is not seen; the guard reads text."""
+    def ansi(m):
+        try:
+            return codecs.decode(m.group(1), "unicode_escape")
+        except ValueError:  # UnicodeError is a ValueError; keep the raw escapes
+            return m.group(1)
+    text = re.sub(r"[\\'\"$`]", "", re.sub(r"\$'((?:\\.|[^'\\])*)'", ansi, cmd, flags=re.S))
+    return bool(re.search(r"(?i)(?<![\w-])gh(?![\w-])", text) and re.search(r"(?i)(?<![\w-])merge(?![\w-])", text))
+
+
 RUN_ALONE = ("Blocked: run the merge on its own, as one `gh pr merge …` call with no other command, `cd`, "
-             "`NAME=value` prefix, pipe, redirection, `$`/backtick expansion, backslash or unquoted `{}*?[]~` "
-             "(quote a subject or body instead): the guard checks the PR as it is "
+             "`NAME=value` prefix, pipe, redirection, `$`/backtick expansion, `$'…'` or `$\"…\"` quoting, "
+             "backslash outside single quotes or unquoted `{}*?[]~` (single-quote a subject or body instead): the guard checks the PR as it is "
              "before the command runs, and anything else in the call could change the PR, its repo or the "
              "directory first, or hide a flag.")
 
@@ -1483,7 +1498,9 @@ def _check(cmd, cwd, notes=None):
             and shell_tokens(strip_comments_and_heredocs(cmd)) is None):
         return ("Blocked: can't parse this command, and it may merge a PR. Run the merge on its own, as one plain "
                 "`gh pr merge …` call.")
-    for d, ref, toks, repo in merge_calls(cmd, cwd):
+    calls = list(merge_calls(cmd, cwd))
+    # First pass, no lookups: the refusals a merge the parser did read gets whatever else the command holds.
+    for d, ref, toks, repo in calls:
         if repo is None:
             return ("Blocked: can't parse this merge (a short-flag cluster such as `-dR x` or `-st 5`). "
                     "Spell each flag separately and pass the repo as a standalone `-R owner/repo`.")
@@ -1495,18 +1512,21 @@ def _check(cmd, cwd, notes=None):
                     "so auto-merge can land a PR a late P2 should have stopped. Hand the PR to the repo's "
                     f"traffic cop, which merges with `gh pr merge {ref or '<n>'} --squash --match-head-commit <sha>` "
                     "(`--merge` for promotions into main).")
+        heads = [t.partition("=")[2] for t in toks if t.partition("=")[0] == "--match-head-commit"]
+        if not flag_on(toks, ("--disable-auto",)) and (not heads or not re.fullmatch(r"[0-9a-f]{40}", heads[-1])):
+            return (f"Blocked: pin the reviewed head with its full 40-hex SHA: `gh pr merge {ref or '<n>'} --squash --match-head-commit <sha>` "
+                    "(`--merge` for promotions into main), so a push after review cannot be merged unreviewed.")
+    # Round 14 (design reset): text naming gh and merge in any quoting must be one plain gh call, so no spelling
+    # the word parser misreads (`$"gh" pr merge`) can skip the checks below. It also covers every call above:
+    # a redirection can fake `--disable-auto` (`> --disable-auto`), and nothing else may run beside a merge.
+    if (calls or names_gh_merge(cmd)) and not merge_alone(cmd):
+        return RUN_ALONE
+    for d, ref, toks, repo in calls:
         # merges nothing: cancels an enabled auto-merge (--admin/--auto blocked above). Only when on:
         # `--disable-auto=false` leaves the option off, so that call merges and takes the full checks.
         if flag_on(toks, ("--disable-auto",)):
-            if not merge_alone(cmd):  # a redirection can fake the flag: `> --disable-auto`
-                return RUN_ALONE
             continue
         heads = [t.partition("=")[2] for t in toks if t.partition("=")[0] == "--match-head-commit"]
-        if not heads or not re.fullmatch(r"[0-9a-f]{40}", heads[-1]):
-            return (f"Blocked: pin the reviewed head with its full 40-hex SHA: `gh pr merge {ref or '<n>'} --squash --match-head-commit <sha>` "
-                    "(`--merge` for promotions into main), so a push after review cannot be merged unreviewed.")
-        if not merge_alone(cmd):  # before the first lookup
-            return RUN_ALONE
         seen = {}
         why = not_green(ref, repo, d, notes, seen)
         if why:
