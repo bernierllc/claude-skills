@@ -1,6 +1,6 @@
-"""Run: python3 review-gate/tests/test_adversarial_review_shape.py
+"""Run: python3 adversarial-review/tests/test_adversarial_review_shape.py (CI: unittest discover)
 
-Pins the reviewer shape in adversarial-review/SKILL.md (plan P12): one primary reviewer per round,
+Pins the reviewer shape in adversarial-review/SKILL.md and its references/ (plan P12): one primary reviewer per round,
 batched findings, a blocking-severity rule, DESIGN RESET, and the security pass.
 
 Each check asserts a whole load-bearing clause (its direction and its condition) inside its section,
@@ -19,7 +19,10 @@ if not (_repo_root / "skills-manifest.json").is_file():  # an installed skill ha
     print("skip: adversarial-review not beside this skill")
     raise SystemExit(0)
 
-DOC = (_repo_root / "adversarial-review" / "SKILL.md").read_text(encoding="utf-8")
+# 3.0.0 moved some sections into references/ (text move only); the clauses hold over the core plus its references.
+_adv_dir = _repo_root / "adversarial-review"
+DOC = "\n".join(p.read_text(encoding="utf-8")
+                for p in [_adv_dir / "SKILL.md", *sorted((_adv_dir / "references").glob("*.md"))])
 
 
 def section(doc, heading):
@@ -140,12 +143,15 @@ MUTATIONS = {
     "stale cap wording reintroduced": ("## Severity and convergence\n", "## Severity and convergence\n\nOn the " + "third P0/P1 in the same area, " + "simplify " + "or plan.\n"),
 }
 
+class ReviewerShape(unittest.TestCase):
+    # Lived in review-gate/tests until adversarial-review 3.0.0; it pins this skill's text, so it sits here now.
+    def test_doc_meets_its_clauses(self):
+        self.assertEqual(failures(DOC), [])
+
+    def test_every_mutation_is_caught(self):
+        survived = [name for name, (old, new) in MUTATIONS.items() if not failures(mutate(DOC, old, new))]
+        self.assertEqual(survived, [], "mutations the clauses did not catch")
+
+
 if __name__ == "__main__":
-    real = failures(DOC)
-    assert not real, "SKILL.md fails its own clauses:\n  " + "\n  ".join(real)
-    survived = []
-    for name, (old, new) in MUTATIONS.items():
-        if not failures(mutate(DOC, old, new)):
-            survived.append(name)
-    assert not survived, "mutations the clauses did not catch: " + "; ".join(survived)
-    print(f"ok ({len(CLAUSES)} clauses, {len(MUTATIONS)} mutations killed)")
+    unittest.main()

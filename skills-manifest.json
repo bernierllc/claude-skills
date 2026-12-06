@@ -1,12 +1,12 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-06T01:15:25.361949+00:00",
+  "generatedAt": "2026-12-06T16:36:45.399616+00:00",
   "skills": {
     "adversarial-review": {
-      "version": "2.9.0",
+      "version": "3.0.0",
       "description": "Run the adversarial PR review loop with Codex-first spend and inline line-item PR comments. Use whenever you open or push a PR, say a PR is ready, hand work to a traffic cop, need a code review, or fall through reviewers after Codex/Cursor quota failures. Prefer this skill over remembering review order from AGENTS.md prose.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:353b7d8a6c5f9e1417d9ec2ec9c1252deacc19b5ccfc19907a9f5e4694bb10fc"
+      "contentDigest": "sha256:b15113c7c334c2649843e0b24a9b4c8a4f2d3a417f5543259beb072b827ef8a8"
     },
     "algorithmic-art": {
       "version": "1.2.0",
@@ -155,10 +155,10 @@
       "contentDigest": "sha256:97fe404689eb0c390896d8cb0cc47de3d8545faeddd7fa3429ca5df63ccd7af6"
     },
     "review-gate": {
-      "version": "5.2.3",
+      "version": "5.2.4",
       "description": "Enforce adversarial review before merge via a trusted pull_request_target gate and PreToolUse merge guard. Use when installing review gates on a repo, when merge must wait for unresolved threads or unanswered P2s, or when doctoring whether a repo's ruleset and review-gate.yml are configured. Companion to adversarial-review and pr-merge-flow.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:5266be8a1c811646f03d3b7a6daa8cdff6dfe3310f1aeadd2450d869f4a72af8"
+      "contentDigest": "sha256:cb4db7521d385e1adb3e3703a802d45860cf34d1304d611972d8d4c23c95ad05"
     },
     "seed-data": {
       "version": "1.1.0",
