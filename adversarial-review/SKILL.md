@@ -83,11 +83,11 @@ Install **`review-gate`** in the same repos so merge/CI enforcement matches this
 
 These bind as fully as the rules above.
 
-- `references/probe-isolation.md`: read when you write any reviewer brief or run a review yourself (its rules and env line are copied into the brief verbatim), and before any reviewer runs a probe.
-- `references/specialists-and-security.md`: read when the diff touches a trust-sensitive surface (auth, RLS or migrations, routes, MCP tools, CI workflows, shared guards, manifests, skills, dependencies), the repo requires any specialist, or the PR's `Security Scan` is not green.
+- `references/probe-isolation.md`: read when you write any reviewer brief or run a review yourself (its rules and env line are copied into the brief verbatim), and before any reviewer runs any command.
+- `references/specialists-and-security.md`: read when starting every round, before choosing its reviewers, and whenever the PR's `Security Scan` is not green.
 - `references/batched-findings.md`: read when starting every round, before collecting or posting any findings.
-- `references/design-reset.md`: read when a third round raises P0/P1 in the same area.
-- `references/plan-and-interim-prs.md`: read when the PR is a plan or spec PR or an interim build standing in for a service that has not shipped (handovers), or the repo runs `check-handovers`.
+- `references/design-reset.md`: read when a round is the third to raise P0/P1 in the same area, and until that design reset has ended.
+- `references/plan-and-interim-prs.md`: read when the PR is a plan or spec PR (before it is opened) or an interim build standing in for a service that has not shipped (handovers), or the repo runs `check-handovers`.
 - `references/review-gate-refresh.md`: read when Codex has completed and required check `Review Gate` is still red.
 - `references/feedback.md`: read when the `feedback-loop` skill is installed and this skill or the project's own process (CI, tests, plans, review, deploy, dev) causes friction during this skill's work, and at the end of every run.
 

@@ -8,8 +8,8 @@
 - The rules that must stay in the core (reviewer order, never agy, inline P0/P1 threads, the attestation line,
   never post a Codex-bot review request, one primary and one push per round, severity, done) are pinned to
   SKILL.md, not just to "somewhere".
-- Every reference file is named in the core with a "read when <trigger>" line whose trigger is at least as wide
-  as the rules it guards (TRIGGERS, checked in the core line and the reference's own intro line), and the core
+- Every reference file is named in the core with a "read when <trigger>" line whose trigger is the exact approved
+  clause in TRIGGERS (at least as wide as the rules it guards), in the core line and the reference's own intro, and the core
   stays about 8 KB.
 """
 import re
@@ -36,17 +36,25 @@ CORE_RULES = [
     "One push per round.",
 ]
 
-# Key conditions each trigger must carry, so it cannot narrow below the rules in its file (PR #208 round 1:
-# batching applies every round, feedback covers project-process friction, handovers cover check-handovers runs).
+# The complete approved trigger clause for each reference, pinned exactly in the core line and the reference's own
+# intro line, so no condition can be added, dropped or narrowed (PR #208 rounds 1-2: batching applies every round,
+# feedback covers project-process friction, any specialist's surface fires its reference). Each clause is at least
+# as wide as every rule in its file; changing one means editing this table, which a reviewer sees.
 TRIGGERS = {
-    "references/probe-isolation.md": ["any reviewer brief", "before any reviewer runs a probe"],
-    "references/specialists-and-security.md": ["trust-sensitive surface", "the repo requires any specialist",
-                                               "`Security Scan` is not green"],
-    "references/batched-findings.md": ["every round, before collecting or posting any findings"],
-    "references/design-reset.md": ["a third round raises P0/P1 in the same area"],
-    "references/plan-and-interim-prs.md": ["plan or spec PR", "interim build", "the repo runs `check-handovers`"],
-    "references/review-gate-refresh.md": ["`Review Gate` is still red"],
-    "references/feedback.md": ["this skill or the project's own process", "at the end of every run"],
+    "references/probe-isolation.md": "you write any reviewer brief or run a review yourself (its rules and env line"
+                                     " are copied into the brief verbatim), and before any reviewer runs any command",
+    "references/specialists-and-security.md": "starting every round, before choosing its reviewers, and whenever the"
+                                              " PR's `Security Scan` is not green",
+    "references/batched-findings.md": "starting every round, before collecting or posting any findings",
+    "references/design-reset.md": "a round is the third to raise P0/P1 in the same area, and until that design reset"
+                                  " has ended",
+    "references/plan-and-interim-prs.md": "the PR is a plan or spec PR (before it is opened) or an interim build"
+                                          " standing in for a service that has not shipped (handovers), or the repo"
+                                          " runs `check-handovers`",
+    "references/review-gate-refresh.md": "Codex has completed and required check `Review Gate` is still red",
+    "references/feedback.md": "the `feedback-loop` skill is installed and this skill or the project's own process"
+                              " (CI, tests, plans, review, deploy, dev) causes friction during this skill's work, and"
+                              " at the end of every run",
 }
 
 
@@ -71,18 +79,18 @@ def failures(d):
         if dest != "SKILL.md" and any(rule in line for rule in CORE_RULES):
             out.append(f"core rule mapped to {dest}: {line[:90]}")
     for ref in (f for f in d if f != "SKILL.md"):
-        core = re.search(rf"^- `{re.escape(ref)}`: read when (.+)$", d["SKILL.md"], re.M)
-        intro = re.search(r"^Read when (.+?)\. Moved verbatim", d[ref], re.M)
+        core = re.search(rf"^- `{re.escape(ref)}`: read when (.+)\.$", d["SKILL.md"], re.M)
+        intro = re.search(r"^Read when (.+)\. Moved verbatim", d[ref], re.M)
         if not core:
             out.append(f"no trigger line in SKILL.md for {ref}")
         if not intro:
             out.append(f"no trigger intro line in {ref}")
         if ref not in TRIGGERS:
-            out.append(f"no pinned trigger conditions for {ref}")
-        for cond in TRIGGERS.get(ref, []):
-            for where, m in (("SKILL.md", core), (ref, intro)):
-                if m and cond not in m.group(1):
-                    out.append(f"{where}: trigger for {ref} lost condition: {cond}")
+            out.append(f"no pinned trigger clause for {ref}")
+            continue
+        for where, m in (("SKILL.md", core), (ref, intro)):
+            if m and m.group(1) != TRIGGERS[ref]:
+                out.append(f"{where}: trigger for {ref} is not the approved clause: {m.group(1)[:90]}")
     size = len(d["SKILL.md"].encode("utf-8"))
     if size > CORE_MAX_BYTES:
         out.append(f"SKILL.md is {size} bytes, over {CORE_MAX_BYTES}")
@@ -112,6 +120,12 @@ class RulePreservation(unittest.TestCase):
             "batching intro trigger narrowed": {**base, "references/batched-findings.md":
                 base["references/batched-findings.md"].replace("starting every round, before collecting or posting any findings",
                                                                "a round has findings from more than one source")},
+            "batching trigger narrowed by a suffix": {**base, "SKILL.md": base["SKILL.md"].replace(
+                "before collecting or posting any findings.", "before collecting or posting any findings,"
+                " only for multi-source findings.")},
+            "specialists trigger narrowed to security": {**base, "references/specialists-and-security.md":
+                base["references/specialists-and-security.md"].replace("starting every round, before choosing its"
+                " reviewers", "the diff touches a trust-sensitive surface")},
             "feedback trigger drops process friction": {**base, "SKILL.md": base["SKILL.md"].replace(
                 "this skill or the project's own process", "this skill")},
             "core over budget": {**base, "SKILL.md": base["SKILL.md"] + "x" * CORE_MAX_BYTES},

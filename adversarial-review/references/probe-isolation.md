@@ -1,6 +1,6 @@
 # adversarial-review reference: probe-isolation
 
-Read when you write any reviewer brief or run a review yourself (its rules and env line are copied into the brief verbatim), and before any reviewer runs a probe. Moved verbatim from `SKILL.md` 2.9.0; every rule here binds exactly as it did there.
+Read when you write any reviewer brief or run a review yourself (its rules and env line are copied into the brief verbatim), and before any reviewer runs any command. Moved verbatim from `SKILL.md` 2.9.0; every rule here binds exactly as it did there.
 
 ## Probe isolation (reviewer brief)
 

@@ -1,6 +1,6 @@
 # adversarial-review reference: plan-and-interim-prs
 
-Read when the PR is a plan or spec PR or an interim build standing in for a service that has not shipped (handovers), or the repo runs `check-handovers`. Moved verbatim from `SKILL.md` 2.9.0; every rule here binds exactly as it did there.
+Read when the PR is a plan or spec PR (before it is opened) or an interim build standing in for a service that has not shipped (handovers), or the repo runs `check-handovers`. Moved verbatim from `SKILL.md` 2.9.0; every rule here binds exactly as it did there.
 
 ## Interim builds (handovers)
 

@@ -1,6 +1,6 @@
 # adversarial-review reference: design-reset
 
-Read when a third round raises P0/P1 in the same area. Moved verbatim from `SKILL.md` 2.9.0; every rule here binds exactly as it did there.
+Read when a round is the third to raise P0/P1 in the same area, and until that design reset has ended. Moved verbatim from `SKILL.md` 2.9.0; every rule here binds exactly as it did there.
 
 ### DESIGN RESET (three rounds of P0/P1 in the same area)
 
