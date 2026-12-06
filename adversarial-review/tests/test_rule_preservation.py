@@ -8,7 +8,9 @@
 - The rules that must stay in the core (reviewer order, never agy, inline P0/P1 threads, the attestation line,
   never post a Codex-bot review request, one primary and one push per round, severity, done) are pinned to
   SKILL.md, not just to "somewhere".
-- Every reference file is named in the core with a "read when <trigger>" line, and the core stays about 8 KB.
+- Every reference file is named in the core with a "read when <trigger>" line whose trigger is at least as wide
+  as the rules it guards (TRIGGERS, checked in the core line and the reference's own intro line), and the core
+  stays about 8 KB.
 """
 import re
 import unittest
@@ -34,6 +36,19 @@ CORE_RULES = [
     "One push per round.",
 ]
 
+# Key conditions each trigger must carry, so it cannot narrow below the rules in its file (PR #208 round 1:
+# batching applies every round, feedback covers project-process friction, handovers cover check-handovers runs).
+TRIGGERS = {
+    "references/probe-isolation.md": ["any reviewer brief", "before any reviewer runs a probe"],
+    "references/specialists-and-security.md": ["trust-sensitive surface", "the repo requires any specialist",
+                                               "`Security Scan` is not green"],
+    "references/batched-findings.md": ["every round, before collecting or posting any findings"],
+    "references/design-reset.md": ["a third round raises P0/P1 in the same area"],
+    "references/plan-and-interim-prs.md": ["plan or spec PR", "interim build", "the repo runs `check-handovers`"],
+    "references/review-gate-refresh.md": ["`Review Gate` is still red"],
+    "references/feedback.md": ["this skill or the project's own process", "at the end of every run"],
+}
+
 
 def rules():
     return [tuple(l.split("\t", 1)) for l in FIXTURE.read_text(encoding="utf-8").splitlines() if l]
@@ -56,8 +71,18 @@ def failures(d):
         if dest != "SKILL.md" and any(rule in line for rule in CORE_RULES):
             out.append(f"core rule mapped to {dest}: {line[:90]}")
     for ref in (f for f in d if f != "SKILL.md"):
-        if not re.search(rf"^- `{re.escape(ref)}`: read when \S", d["SKILL.md"], re.M):
+        core = re.search(rf"^- `{re.escape(ref)}`: read when (.+)$", d["SKILL.md"], re.M)
+        intro = re.search(r"^Read when (.+?)\. Moved verbatim", d[ref], re.M)
+        if not core:
             out.append(f"no trigger line in SKILL.md for {ref}")
+        if not intro:
+            out.append(f"no trigger intro line in {ref}")
+        if ref not in TRIGGERS:
+            out.append(f"no pinned trigger conditions for {ref}")
+        for cond in TRIGGERS.get(ref, []):
+            for where, m in (("SKILL.md", core), (ref, intro)):
+                if m and cond not in m.group(1):
+                    out.append(f"{where}: trigger for {ref} lost condition: {cond}")
     size = len(d["SKILL.md"].encode("utf-8"))
     if size > CORE_MAX_BYTES:
         out.append(f"SKILL.md is {size} bytes, over {CORE_MAX_BYTES}")
@@ -81,6 +106,14 @@ class RulePreservation(unittest.TestCase):
             "core rule moved out": {**base, "SKILL.md": base["SKILL.md"].replace("One push per round.\n", "")},
             "trigger line dropped": {**base, "SKILL.md": re.sub(r"^- `references/design-reset\.md`.*\n", "",
                                                                 base["SKILL.md"], flags=re.M)},
+            "batching trigger narrowed": {**base, "SKILL.md": base["SKILL.md"].replace(
+                "read when starting every round, before collecting or posting any findings",
+                "read when the moon turns purple")},
+            "batching intro trigger narrowed": {**base, "references/batched-findings.md":
+                base["references/batched-findings.md"].replace("starting every round, before collecting or posting any findings",
+                                                               "a round has findings from more than one source")},
+            "feedback trigger drops process friction": {**base, "SKILL.md": base["SKILL.md"].replace(
+                "this skill or the project's own process", "this skill")},
             "core over budget": {**base, "SKILL.md": base["SKILL.md"] + "x" * CORE_MAX_BYTES},
         }
         for name, d in cases.items():

@@ -1,6 +1,6 @@
 # adversarial-review reference: batched-findings
 
-Read when a round has findings from more than one source (the primary, specialists, or the bot's first-head threads) to post. Moved verbatim from `SKILL.md` 2.9.0; every rule here binds exactly as it did there.
+Read when starting every round, before collecting or posting any findings. Moved verbatim from `SKILL.md` 2.9.0; every rule here binds exactly as it did there.
 
 ## Batched findings
 

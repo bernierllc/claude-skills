@@ -1,6 +1,6 @@
 # adversarial-review reference: feedback
 
-Read when the `feedback-loop` skill is installed and this skill causes rework, a wrong default, a missed case or a needless pause, and at the end of every run. Moved verbatim from `SKILL.md` 2.9.0; every rule here binds exactly as it did there.
+Read when the `feedback-loop` skill is installed and this skill or the project's own process (CI, tests, plans, review, deploy, dev) causes friction during this skill's work, and at the end of every run. Moved verbatim from `SKILL.md` 2.9.0; every rule here binds exactly as it did there.
 
 <!-- feedback-loop:begin -->
 ## Feedback

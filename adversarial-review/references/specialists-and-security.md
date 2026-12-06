@@ -1,6 +1,6 @@
 # adversarial-review reference: specialists-and-security
 
-Read when the diff touches a trust-sensitive surface or a repo-required specialist's surface, or the PR's `Security Scan` is not green. Moved verbatim from `SKILL.md` 2.9.0; every rule here binds exactly as it did there.
+Read when the diff touches a trust-sensitive surface (auth, RLS or migrations, routes, MCP tools, CI workflows, shared guards, manifests, skills, dependencies), the repo requires any specialist, or the PR's `Security Scan` is not green. Moved verbatim from `SKILL.md` 2.9.0; every rule here binds exactly as it did there.
 
 ## Required specialists and the security pass
 
