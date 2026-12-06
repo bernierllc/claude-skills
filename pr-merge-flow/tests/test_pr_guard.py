@@ -1420,6 +1420,41 @@ for cmd in _LOCALE:
               capture_output=True, text=True, timeout=20, cwd=str(_home),
               env={"PATH": "/usr/bin:/bin", "HOME": str(_home), "CLAUDE_PROJECT_DIR": str(_home), "AGENT_FEEDBACK_BIN": ""})
     assert _r.returncode == 2 and "run the merge on its own" in _r.stderr, (cmd, _r.returncode, _r.stderr)
+# Round 15 (R3 batch 3): nothing is decoded. Bash control escapes, NUL truncation and incomplete escapes in
+# `$'...'` (which Python's unicode_escape does not implement) become wildcards, so each spelling still refuses.
+_ANSI15 = ("$'gh\\c@' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
+           "$'gh\\0\\x' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
+           "gh pr $'merge\\c@' 5 --merge --match-head-commit=" + HEAD_SHA,
+           "$'g\\x' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
+           "$'\\u0067\\U00000068' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
+           '$"x"h pr merge 5 --merge --match-head-commit=' + HEAD_SHA)
+for cmd in _ANSI15:
+    res, runs, paths = promo(cmd)
+    assert res and "run the merge on its own" in res and not runs and not paths, (cmd, res, len(runs), paths)
+# Fuzz-style table: every letter of gh and merge spelled literally or through each ANSI-C escape form, with and
+# without a trailing control escape, NUL or incomplete escape. Each one names gh and merge, so each refuses.
+import itertools
+_FORMS = (lambda c: c, lambda c: "\\x%02x" % ord(c), lambda c: "\\%03o" % ord(c), lambda c: "\\u%04x" % ord(c),
+          lambda c: "\\U%08x" % ord(c), lambda c: c.upper())
+_TAILS = ("", "\\c@", "\\0", "\\x", "\\u", "\\c", "\\")
+for w in ("gh", "merge"):
+    for forms, tail in itertools.product(itertools.product(_FORMS, repeat=2), _TAILS):
+        spelled = "$'" + "".join(forms[i % 2](c) for i, c in enumerate(w)) + tail + "'"
+        cmd = (spelled + " pr merge 5" if w == "gh" else "gh pr " + spelled + " 5") + " --merge --match-head-commit=" + HEAD_SHA
+        assert g.names_gh_merge(cmd), cmd
+        assert "run the merge on its own" in (g.check(cmd, "/r") or ""), cmd
+# Allow parity: a literal glob is no wildcard, and ANSI-C text beside no gh-and-merge pair is not read as one.
+assert not g.names_gh_merge("ls * && gh pr view 5") and not g.names_gh_merge("git commit -m $'a\\nb'")
+assert not g.names_gh_merge("printf $'\\t' x") and g.check("git commit -m $'fix\\n\\nmerge notes'", "/r") is None
+for cmd in (PROMO + "  # harmless \\ comment", PROMO + " --body 'C:\\docs'", PIN + " --subject 'a\\b'"):
+    assert promo(cmd)[0] is None, cmd
+# Process level: the real hook exits 2 on the batch-3 spellings with no gh on PATH.
+for cmd in _ANSI15[:3]:
+    _r = _run([g.sys.executable, str(Path(__file__).parent.parent / "scripts" / "pr-guard.py")],
+              input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(_home)}),
+              capture_output=True, text=True, timeout=20, cwd=str(_home),
+              env={"PATH": "/usr/bin:/bin", "HOME": str(_home), "CLAUDE_PROJECT_DIR": str(_home), "AGENT_FEEDBACK_BIN": ""})
+    assert _r.returncode == 2 and "run the merge on its own" in _r.stderr, (cmd, _r.returncode, _r.stderr)
 # Round 9: case-insensitive APFS runs `GH` as gh, so the name check ignores case.
 assert "never bypass" in merge("GH pr merge 5 --admin --squash", rollup=ok)
 for cmd in ("GH" + PROMO[2:], "/opt/homebrew/bin/Gh" + PIN[2:]):

@@ -31,7 +31,7 @@ text is what the agent sees.
 Every tool call passes through here, so non-Bash input exits at once.
 """
 import base64
-import codecs
+import fnmatch
 import json
 import os
 import re
@@ -642,17 +642,27 @@ def merge_alone(cmd):
 
 
 def names_gh_merge(cmd):
-    """True when the command's text, after every quoting form is removed, holds the words `gh` and `merge`
-    (round 14, design reset). A merge has to pass merge_alone() before anything else reads it, so a spelling the
-    word parser misreads (`$"gh" pr merge`, `$'\\x67h'`, `g''h`, `\\gh`) is refused, not missed.
+    """True when the command's text could spell the words `gh` and `merge`, as two separate words, in any quoting
+    (rounds 14-15, design reset). A merge has to pass merge_alone() before anything else reads it, so a spelling the
+    word parser misreads (`$"gh" pr merge`, `$'\\x67h'`, `$'gh\\c@'`, `g''h`, `\\gh`) is refused, not missed.
+    Round 15: nothing is decoded, so no decoder can be wrong. Every escape inside `$'...'` (`\\c@`, `\\0`, `\\x`,
+    `\\u`, `\\155`, an incomplete one) becomes a wildcard `*` that can stand for any text, and every `$"..."` adds
+    one (a message catalog can translate it into anything) while keeping its text. Then the remaining quotes,
+    backslashes, NULs and line continuations are dropped and a word can be `gh` when its letters and wildcards
+    could match it (`*h`, `g*`, `*`). In doubt, it refuses.
     shortcut: a word built at run time (`$G`, `$(printf gh)`, eval, `bash -c`) is not seen; the guard reads text."""
-    def ansi(m):
-        try:
-            return codecs.decode(m.group(1), "unicode_escape")
-        except ValueError:  # UnicodeError is a ValueError; keep the raw escapes
-            return m.group(1)
-    text = re.sub(r"[\\'\"$`]", "", re.sub(r"\$'((?:\\.|[^'\\])*)'", ansi, cmd, flags=re.S))
-    return bool(re.search(r"(?i)(?<![\w-])gh(?![\w-])", text) and re.search(r"(?i)(?<![\w-])merge(?![\w-])", text))
+    def seg(m):
+        t = m.group(0)
+        if t.startswith('$"'):
+            return " \x01 " + t[2:].rstrip('"') + " \x01 "
+        return re.sub(r"\\(?:c.?|x[0-9A-Fa-f]{0,2}|u[0-9A-Fa-f]{0,4}|U[0-9A-Fa-f]{0,8}|[0-7]{1,3}|.?)", "\x01",
+                      t[2:-1] if t.endswith("'") and len(t) > 2 else t[2:], flags=re.S)
+    text = re.sub(r"\$'(?:\\.|[^'\\])*'?|\$\"(?:\\.|[^\"\\])*\"?", seg, cmd.replace("\x01", ""), flags=re.S)
+    text = re.sub(r"[\\'\"$`\x00]", "", re.sub(r"\\\r?\n", "", text)).lower()
+    words = [w.replace("\x01", "*") for w in re.findall(r"[\w\x01-]+", text)]  # a literal * is no wildcard
+    hits = [(fnmatch.fnmatchcase("gh", w), fnmatch.fnmatchcase("merge", w)) for w in words]
+    return any(g for g, _ in hits) and any(m for i, (_, m) in enumerate(hits)
+                                           if any(g for j, (g, _) in enumerate(hits) if j != i))
 
 
 RUN_ALONE = ("Blocked: run the merge on its own, as one `gh pr merge …` call with no other command, `cd`, "
