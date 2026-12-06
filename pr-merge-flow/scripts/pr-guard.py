@@ -1010,10 +1010,13 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None):
     elif cwd and ("$" in cwd or "`" in cwd):
         return f"can't resolve the merge's working directory ({cwd}); pass -R owner/repo"
     deadline = min(time.monotonic() + GH_BUDGET_S, HOOK_END)
+    timeout = _left(deadline, 8)
+    if timeout is None:  # the hook's budget is spent: refuse now rather than let the hook time out (which allows)
+        return "the guard ran out of time checking this command; merge one PR per command"
     try:
         out = subprocess.run(["gh", "pr", "view", *([ref] if ref else []), *(["-R", repo] if repo else []), "--json",
                               "statusCheckRollup,mergeStateStatus,headRefOid,number,url,headRefName,headRepository,baseRefName"],
-                             cwd=cwd, capture_output=True, text=True, timeout=8)
+                             cwd=cwd, capture_output=True, text=True, timeout=timeout)
         if out.returncode != 0:
             return f"gh failed: {out.stderr.strip()}"
         view = json.loads(out.stdout)
@@ -1118,10 +1121,10 @@ def stale_guard(h, sha):
     app = os.environ.get("CHECKS_APP_ID") or CHECKS_APP_ID
     if not app.isdigit():
         return f"CHECKS_APP_ID must be a numeric App id, got {app!r}"
-    # shortcut: GitHub lists check runs from the head's latest 1,000 check suites only; an App run older than
-    # that skips the script. Upgrade to the App's check-suites listing if a head ever nears that many suites.
-    runs, why = _api(h.view, f"commits/{sha}/check-runs?app_id={app}&filter=all&per_page=100",
-                     ".check_runs[] | .id", h.cwd, deadline)
+    # The App's check suites, not check-runs: that lists runs from the head's latest 1,000 suites only, so an
+    # older App run would read as "none" and skip the script.
+    runs, why = _api(h.view, f"commits/{sha}/check-suites?app_id={app}&per_page=100",
+                     ".check_suites[] | select(.latest_check_runs_count > 0) | .id", h.cwd, deadline)
     if why:
         return f"can't list the checks App's runs on {sha} ({why}); try again"
     if not runs:
@@ -1135,7 +1138,7 @@ def stale_guard(h, sha):
         return "no PR URL or no time left to run the freshness check; try again"
     try:
         out = subprocess.run([sys.executable, str(FRESHNESS_SCRIPT), "--pr", str(number), "--head-sha", sha],
-                             env={**os.environ, "REPO": m.group(2), "GH_HOST": m.group(1)}, cwd=h.cwd,
+                             env={**os.environ, "REPO": m.group(2), "GH_HOST": m.group(1)}, cwd=FRESHNESS_SCRIPT.parent,
                              capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as e:
         return f"the freshness check could not run ({e}); try again"

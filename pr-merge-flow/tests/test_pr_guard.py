@@ -161,10 +161,10 @@ def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(),
                 calls.append(args)
         if args[:2] == ["gh", "api"] and api_rc:
             return _R(api_rc, "", "boom")
-        if args[:2] == ["gh", "api"] and "/check-runs" in path:
-            app_q = path.partition("check-runs?app_id=")[2].partition("&")[0]
+        if args[:2] == ["gh", "api"] and ("/check-runs" in path or "/check-suites" in path):
+            app_q = path.partition("check-suites?app_id=")[2].partition("&")[0]
             assert path in (f"repos/o/r/commits/{HEAD_SHA}/check-runs?filter=all&per_page=100",
-                            f"repos/o/r/commits/{HEAD_SHA}/check-runs?app_id={app_q}&filter=all&per_page=100"), args
+                            f"repos/o/r/commits/{HEAD_SHA}/check-suites?app_id={app_q}&per_page=100"), args
             if cr is not None:
                 return cr
             runs = check_runs
@@ -178,8 +178,10 @@ def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(),
                     runs.append({"id": int(m.group(2)) if real else 900000 + k,
                                  "app": {"id": e.get("_app", ACTIONS_APP if m else 99)},
                                  "name": e["name"], "details_url": e.get("detailsUrl")})
-            if app_q:  # GitHub filters by the App that published the run
-                runs = [r for r in runs if str(r["app"]["id"]) == app_q]
+            if app_q:  # one suite per App, filtered by the App that published it, as GitHub does
+                n = sum(str(r["app"]["id"]) == app_q for r in runs)
+                return _jq(args, {"check_suites": [{"id": 1, "app": {"id": int(app_q)}, "latest_check_runs_count": n}]
+                                  if n else []}, 0)
             return _jq(args, {"check_runs": runs}, 0)
         if args[:2] == ["gh", "api"] and "/contents/" in path:
             assert path == "repos/o/r/contents/.github/required-checks.json", args  # no ref: the default branch
@@ -201,7 +203,7 @@ def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(),
         if args[0] == g.sys.executable:
             assert args[1] == str(g.FRESHNESS_SCRIPT), args
             if calls is not None:
-                calls.append(("script", args, k["env"]))
+                calls.append(("script", args, k["env"], k["cwd"]))
             if isinstance(fresh, Exception):
                 raise fresh
             return fresh
@@ -1253,6 +1255,7 @@ assert res is None, res
 assert len(runs) == 1, runs
 assert runs[0][1] == [g.sys.executable, str(g.FRESHNESS_SCRIPT), "--pr", "5", "--head-sha", HEAD_SHA], runs
 assert (runs[0][2]["REPO"], runs[0][2]["GH_HOST"]) == ("o/r", "github.com"), runs
+assert runs[0][3] == g.FRESHNESS_SCRIPT.parent, runs[0][3]  # runs from its install dir, never the checkout
 assert "repos/o/r/pulls?state=open&per_page=100" in paths, paths
 assert promo("gh pr merge 5 -m --match-head-commit " + HEAD_SHA)[0] is None  # -m is --merge
 assert len(promo("gh pr merge 5 -m --match-head-commit " + HEAD_SHA)[1]) == 1
@@ -1312,11 +1315,13 @@ for base in ("staging", "release/v1"):
 res, runs, paths = promo("gh pr merge 5 --match-head-commit " + HEAD_SHA, fresh=_R(1))
 assert "not fresh" in res and len(runs) == 1, res
 assert "not fresh" in promo("gh pr merge 5 --squash=false --match-head-commit " + HEAD_SHA, fresh=_R(1))[0]
-# One hook-wide budget: once it is spent, nothing more runs and the merge is refused (a timed-out hook allows).
+# One hook-wide budget: once it is spent, no gh call or script runs and every merge is refused, squash
+# included, rather than letting the hook time out (a timed-out hook allows the command).
 _budget, g.HOOK_BUDGET_S = g.HOOK_BUDGET_S, 0
 try:
-    res, runs, _ = promo()
-    assert res and not runs, res
+    for cmd in (PROMO, PIN):
+        res, runs, paths = promo(cmd)
+        assert "ran out of time" in res and not runs and not paths, (cmd, res)
 finally:
     g.HOOK_BUDGET_S = _budget
 # A red check still blocks first, before any freshness lookup.
