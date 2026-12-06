@@ -689,7 +689,7 @@ def unpinned_fork(cwd):
 GREEN = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 MERGE_FLAGS_WITH_VALUE = {"-t", "-b", "-F", "-A", "-R", "--subject", "--body", "--body-file",
                           "--author-email", "--match-head-commit", "--repo"}
-STATUS_QUERY = re.compile(r"^(?i:gh)\b.*\b(pr (checks|view|status)|run (view|watch|list))\b")
+STATUS_READS = {("pr", "checks"), ("pr", "view"), ("pr", "status"), ("run", "view"), ("run", "watch"), ("run", "list")}
 
 
 def merge_args(argv):
@@ -1237,7 +1237,7 @@ def env_split_string(cmd):
 def polls(cmd):
     segs = list(segments(cmd))
     heads = [a[0] for a in segs]
-    reads = [a for a in segs if STATUS_QUERY.match(" ".join(a))]
+    reads = [a for a in segs if tuple((gh_words(a) or ([],))[0][:2]) in STATUS_READS]  # gh_words owns "is this gh"
     if "sleep" not in heads or not reads:
         return False
     # One sleep and one read after a merge is a verify, not a poll. The merge is found by command tokens
