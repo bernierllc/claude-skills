@@ -132,11 +132,11 @@ class Hook(Base):
         hook.chmod(hook.stat().st_mode | stat.S_IEXEC)
 
     def tool_path(self, **extra: str) -> str:
-        """A PATH of one temp dir holding git, python3, mktemp and rm (what the hook needs) and nothing else, so no aec."""
+        """A PATH of one temp dir holding git, python3, mktemp, rm and rmdir (what the hook needs) and nothing else, so no aec."""
         import shutil
         d = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
-        for name, target in (("git", shutil.which("git")), ("python3", sys.executable), ("mktemp", shutil.which("mktemp")), ("rm", shutil.which("rm"))):
+        for name, target in (("git", shutil.which("git")), ("python3", sys.executable), ("mktemp", shutil.which("mktemp")), ("rm", shutil.which("rm")), ("rmdir", shutil.which("rmdir"))):
             if name not in extra:  # an override is written as a file, never through a symlink to the real tool
                 os.symlink(target, d / name)
         for name, body in extra.items():
@@ -381,8 +381,35 @@ class Hook(Base):
         os.symlink(sentinel, r.dir / ".git/plan-labels-checker")
         r.write({"plans/b.md": "# no frontmatter\n"})
         r.git("add", "-A")
-        self.run_hook(r, self.tool_path())
+        p = self.run_hook(r, self.tool_path())
+        self.assertIn("[status]", p.stderr)  # the checker really ran, so the hook did not just exit early
         self.assertEqual(sentinel.read_text(), "keep\n")
+
+    def test_checker_runs_from_a_private_directory_and_leaves_nothing_behind(self):
+        r = self.vendored_repo()
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        log = tmp / "mktemp-args"
+        real = __import__("shutil").which("mktemp")
+        shim = f'#!/bin/sh\necho "$@" >> "{log}"\nexec "{real}" "$@"\n'
+        import subprocess
+        env = {**GIT_ENV, "PATH": self.tool_path(mktemp=shim), "TMPDIR": str(tmp)}
+        p = subprocess.run(["/bin/sh", "-c", HOOK["command"]], cwd=r.dir, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertIn("[status]", p.stderr)
+        self.assertTrue(log.read_text().startswith("-d "), log.read_text())  # a private directory, not a file in a shared one
+        self.assertEqual([x.name for x in tmp.iterdir()], ["mktemp-args"])
+
+    def test_intent_to_add_checker_is_not_run_as_an_empty_script(self):
+        r = self.vendored_repo()
+        r.git("rm", "-q", "--cached", self.CHECKER)
+        r.git("commit", "-qm", "drop checker from HEAD")
+        r.git("add", "-N", self.CHECKER)  # the index lists an empty blob that the commit will omit
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "plans/b.md")
+        p = self.run_hook(r, self.tool_path())
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
 
     def test_marker_lookup_error_blocks_instead_of_dropping_to_report_mode(self):
         r = self.vendored_repo()
