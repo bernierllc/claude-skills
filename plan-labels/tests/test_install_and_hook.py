@@ -516,6 +516,22 @@ class Hook(Base):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("3 violations", p.stdout + p.stderr)
 
+    def test_a_repo_directory_name_ending_in_a_newline_still_commits_when_clean(self):
+        import shutil, subprocess
+        r = self.vendored_repo()
+        parent = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(parent, ignore_errors=True))
+        odd = parent / "repo\n"
+        shutil.copytree(r.dir, odd, symlinks=True)
+        env = {**GIT_ENV, "PATH": self.tool_path()}
+        p = subprocess.run(["/bin/sh", "-c", HOOK["command"]], cwd=odd, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        (odd / "plans" / "b.md").write_text("# no frontmatter\n")
+        subprocess.run(["git", "add", "-A"], cwd=odd, env=GIT_ENV, check=True)
+        p = subprocess.run(["/bin/sh", "-c", HOOK["command"]], cwd=odd, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("[status]", p.stderr)
+
     def test_a_replacement_ref_for_the_commit_tree_cannot_swap_the_checker(self):
         import os as _os, subprocess
         r = self.vendored_repo()
