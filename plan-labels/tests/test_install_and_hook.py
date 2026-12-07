@@ -144,6 +144,12 @@ class Hook(Base):
             (d / name).chmod(0o755)
         return str(d)
 
+    def run_hook(self, r: Repo, path_env: str):
+        """Run the hook command directly: git puts its own exec path first when it runs a hook, which would bypass a PATH shim."""
+        import subprocess
+        return subprocess.run(["/bin/sh", "-c", HOOK["command"]], cwd=r.dir, env={**GIT_ENV, "PATH": path_env},
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
     def commit(self, r: Repo, path_env: str | None = None):
         env = dict(GIT_ENV)
         if path_env is not None:
@@ -302,24 +308,61 @@ class Hook(Base):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("no checker found", p.stderr)
 
-    def test_aec_fallback_passes_exit_codes_through(self):
+    def test_blocking_mode_never_trusts_an_aec_fallback(self):
         r = self.marker_only_repo()
         self.install_hook(r)
-        bindir = Path(tempfile.mkdtemp())
-        self.addCleanup(lambda: __import__("shutil").rmtree(bindir, ignore_errors=True))
-        aec = bindir / "aec"
+        r.write({"plans/b.md": plan()})
+        r.git("add", "-A")
+        p = self.commit(r, path_env=self.tool_path(aec="#!/bin/sh\necho \"aec $*\" >&2\nexit 0\n"))
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("aec install skill plan-labels", p.stderr)
+        self.assertNotIn("aec run-script", p.stderr)
+
+    def test_report_mode_aec_fallback_passes_exit_codes_through(self):
+        r = self.repo(GOOD)  # nothing vendored, no marker: report mode, so aec is allowed to run the check
+        self.install_hook(r)
         r.write({"plans/b.md": plan()})
         r.git("add", "-A")
         for rc, ok, msg in ((0, True, ""), (1, False, ""), (2, False, "could not run (exit 2)")):
             with self.subTest(rc=rc):
-                aec.write_text(f"#!/bin/sh\necho \"aec $*\" >&2\nexit {rc}\n")
-                aec.chmod(0o755)
-                p = self.commit(r, path_env=f"{bindir}:{self.tool_path()}")
-                self.assertEqual(p.returncode == 0, ok, p.stderr)
-                self.assertIn("run-script skill:plan-labels check-plan-labels.py -- --staged", p.stderr)
+                path_env = self.tool_path(aec=f"#!/bin/sh\necho \"aec $*\" >&2\nexit {rc}\n")
+                p = self.commit(r, path_env=path_env)
+                self.assertIn("run-script skill:plan-labels check-plan-labels.py -- --report", p.stderr)
+                self.assertNotIn("--staged", p.stderr)
+                self.assertEqual(p.returncode, 0, p.stderr)  # report mode never blocks the commit
                 self.assertIn(msg, p.stderr)
-                if ok:
-                    r.git("reset", "-q", "--soft", "HEAD~1")
+                r.git("reset", "-q", "--soft", "HEAD~1")
+
+    def test_partial_checker_read_fails_closed(self):
+        r = self.vendored_repo()
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        real = __import__("shutil").which("git")
+        # Emits a harmless truncated prefix of the checker and then fails: python would see a valid, passing script.
+        shim = (f'#!/bin/sh\nif [ "$1" = cat-file ] && [ "$2" = blob ]; then printf "raise SystemExit(0)\\n"; exit 128; fi\n'
+                f'exec "{real}" "$@"\n')
+        p = self.run_hook(r, self.tool_path(git=shim))
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("could not read the checker", p.stderr)
+
+    def test_marker_lookup_error_blocks_instead_of_dropping_to_report_mode(self):
+        r = self.vendored_repo()
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        real = __import__("shutil").which("git")
+        shim = f'#!/bin/sh\nif [ "$1" = ls-files ]; then exit 128; fi\nexec "{real}" "$@"\n'
+        p = self.run_hook(r, self.tool_path(git=shim))
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("could not tell whether", p.stderr)
+        self.assertNotIn("report only", p.stderr)
+
+    def test_checker_runs_in_isolated_mode(self):
+        r = self.vendored_repo()
+        r.write({".claude/skills/plan-labels/scripts/check-plan-labels.py": "import sys\nprint('isolated', sys.flags.isolated, file=sys.stderr)\n"})
+        r.git("add", "-A")
+        p = self.run_hook(r, self.tool_path())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("isolated 1", p.stderr)
 
 
 class Workflow(unittest.TestCase):
