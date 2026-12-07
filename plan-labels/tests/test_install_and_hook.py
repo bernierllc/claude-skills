@@ -461,6 +461,26 @@ class Hook(Base):
         self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("plan-labels: could not make a private directory", p.stderr)
 
+    def test_checker_that_exits_two_is_named_by_the_hook(self):
+        r = self.vendored_repo()
+        r.write({self.CHECKER: "raise SystemExit(2)\n"})
+        r.git("add", "-A")
+        p = self.run_hook(r, self.tool_path())
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("the checker could not run (exit 2)", p.stderr)
+
+    def test_checker_refuses_a_foreign_git_dir_and_a_git_dir_cwd(self):
+        import subprocess
+        r = self.vendored_repo()
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        for cwd, extra in ((r.dir.parent, {"GIT_DIR": str(r.dir / ".git"), "GIT_WORK_TREE": str(r.dir)}), (r.dir / ".git", {})):
+            for flag in ("--report", "--enable"):
+                p = subprocess.run([sys.executable, "-B", str(CHECK), flag], cwd=cwd, env={**GIT_ENV, **extra}, capture_output=True, text=True)
+                self.assertEqual(p.returncode, 2, f"{cwd} {flag}: {p.stdout}{p.stderr}")
+                self.assertIn("check-plan-labels: error", p.stderr)
+        self.assertFalse((r.dir.parent / ".claude").exists())
+
     def test_a_replacement_ref_for_the_commit_tree_cannot_swap_the_checker(self):
         import os as _os, subprocess
         r = self.vendored_repo()

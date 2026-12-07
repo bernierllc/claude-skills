@@ -457,9 +457,12 @@ def main(argv: list[str]) -> int:
         return 2
     staged = "--staged" in flags
     try:
-        if git("rev-parse", "--show-prefix").strip():
-            raise CheckError("run this from the repository root: from a subdirectory it would see only that directory "
-                             "(and --enable would write the marker in the wrong place)")
+        # --show-toplevel fails inside .git and in a bare repo, and names the worktree even when GIT_DIR/GIT_WORK_TREE
+        # point elsewhere, where --show-prefix would be empty.
+        top = git("rev-parse", "--show-toplevel").decode().strip()
+        if not top or os.path.realpath(top) != os.path.realpath(os.getcwd()):
+            raise CheckError("run this from the repository root: from anywhere else it would see only part of the tree "
+                             "or another tree (and --enable would write the marker in the wrong place)")
         if staged:
             if not touches_scan_root():
                 return 0

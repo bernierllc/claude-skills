@@ -64,7 +64,7 @@ From the repo root:
 ```bash
 python3 .claude/skills/plan-labels/scripts/check-plan-labels.py            # whole working tree (CI)
 python3 .claude/skills/plan-labels/scripts/check-plan-labels.py --staged   # what the commit will contain (pre-commit)
-python3 .claude/skills/plan-labels/scripts/check-plan-labels.py --report   # counts per rule, always exit 0
+python3 .claude/skills/plan-labels/scripts/check-plan-labels.py --report   # counts per rule, exit 0 unless the check cannot run (2)
 python3 .claude/skills/plan-labels/scripts/check-plan-labels.py --enable   # turn on the blocking pre-commit hook (see below)
 ```
 
@@ -72,7 +72,7 @@ Exit codes: `0` clean, `1` violations, `2` the check itself could not run (unrea
 
 Each violation prints as `path:line: [rule] message. Fix: ...`.
 
-**`--staged`** reads only the git index and the tree it produces (`git write-tree`, `git ls-tree -r`, `git show :path`), never the working tree, so unstaged edits neither hide nor cause failures. `git write-tree` takes the index lock, so a `--staged` run fails with exit 2 (never a wrong answer) while another git process holds it. All modes must run from the repository root and exit 2 from a subdirectory, where they would see a partial tree. It reports violations for the paths the commit touches, plus every doc linked from the HEAD or index version of a touched ROADMAP or plan: a commit that only edits a ROADMAP and drops an unchanged plan's last link still fails. A commit that touches nothing under a scan root exits 0 at once. The same rules apply mid-merge, because the index is what the merge commit will hold.
+**`--staged`** reads only the git index and the tree it produces (`git write-tree`, `git ls-tree -r`, `git show :path`), never the working tree, so unstaged edits neither hide nor cause failures. When it reads the tree it takes the index lock (`git write-tree`), so it fails with exit 2 (never a wrong answer) while another git process holds it. All modes must run from the worktree's top directory and exit 2 from anywhere else (a subdirectory, a parent directory with `GIT_DIR` set, inside `.git`, a bare repo), where they would see part of the tree or another tree. It reports violations for the paths the commit touches, plus every doc linked from the HEAD or index version of a touched ROADMAP or plan: a commit that only edits a ROADMAP and drops an unchanged plan's last link still fails. A commit that touches nothing under a scan root exits 0 at once. The same rules apply mid-merge, because the index is what the merge commit will hold.
 
 ## Installing it in a repo
 
@@ -90,7 +90,7 @@ Each violation prints as `path:line: [rule] message. Fix: ...`.
 
    An existing copy is kept unless you pass `--force`.
 3. Run `--report`, fix what it lists (or get the repo's plan sweep to 0 first), then commit both paths. CI runs the committed copy, so a change to the checker is checked by itself.
-4. Install the pre-commit hook: `aec` installs the `git` entry in this skill's `hooks.json` into the repo's active hooks directory. It starts in report-only mode, so installing it never blocks a commit.
+4. Install the pre-commit hook: `aec` installs the `git` entry in this skill's `hooks.json` into the repo's active hooks directory. It starts in report-only mode, so installing it never blocks a commit for plan problems (it still blocks when git itself cannot be read, see below).
 5. Once `--report` reads 0 violations, enable enforcement: run `--enable` and commit the marker file it writes (below).
 
 ### The enforce marker
@@ -109,7 +109,7 @@ The hook decides from the tree the commit will hold (`git write-tree`), not from
 
 Every git call that decides the mode or selects the checker is checked by its exit status, and an error blocks the commit; in enforce mode so does a failed read or hash of the checker. All of its output goes to stderr. The hook resets what an earlier hook in the same file could have changed (the working directory, `IFS`, `set -u`, globbing, the pathspec variables) and sets `GIT_NO_REPLACE_OBJECTS=1`, so a `git replace` ref cannot make it read or run a different tree than the commit will hold. In enforce mode it runs in a subshell ending `|| exit 1`, so a failing check cannot be masked by a later command in the same hook file, and a checker that cannot run (exit 2, or no checker at all) fails the commit and says why. In report-only mode a checker that cannot run is named on stderr and does not fail the commit; the only report-mode failures are errors reading the index or the commit tree itself (`write-tree`, the marker lookup, the checker lookup), which block because the hook cannot trust what it read.
 
-Limit: a different pre-commit hook that changes the index after this one has run is outside what this hook can guard, and CI's whole-tree check does not catch every such change either (a checker replaced by an empty one passes both). Keep other index-changing hooks ahead of this one.
+Limit: a different pre-commit hook that changes the index after this one has run, or an earlier hook in the same file that changes into another repository (the hook then sees that repository, not this one), is outside what this hook can guard, and CI's whole-tree check does not catch every such change either (a checker replaced by an empty one passes both). Keep other index-changing hooks ahead of this one.
 
 ## A repo that already validates plans
 
