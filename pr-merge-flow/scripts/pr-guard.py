@@ -20,6 +20,9 @@ text is what the agent sees.
    re-run on late review/thread events, so auto-merge can land a PR a late P2 should have
    stopped). Every merge pins the reviewed head with `--match-head-commit <sha>` and needs every
    check SUCCESS/SKIPPED/NEUTRAL (PR #325 merged on a CANCELLED check). Fails closed.
+   A merge commit into main (`--merge`, a promotion) also needs the pinned head to be the head of no other
+   open PR, and check-guard-freshness.py must exit 0 for it on every such merge, whether or not the checks App
+   has published on the head (stale_guard). 1.7.0.
 5. No polling: `sleep` plus a `gh pr checks|view|status` / `gh run view|watch|list` query in
    one command. Use `gh pr checks <n> --watch --fail-fast` in the background instead.
 6. No Codex mention in a posted comment (`gh pr comment`, `gh issue comment`, `gh pr review`,
@@ -33,6 +36,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -409,13 +413,13 @@ def pr_state(d):
     """Return (baseRefName, mergeStateStatus) for the open PR of d's branch, or None."""
     try:
         branch = subprocess.run(["git", "-C", d, "rev-parse", "--abbrev-ref", "HEAD"],
-                                capture_output=True, text=True, timeout=5).stdout.strip()
+                                capture_output=True, text=True, timeout=_hook_timeout(5)).stdout.strip()
         if not branch or branch == "HEAD":
             return None
         for attempt in range(2):
             out = subprocess.run(
                 ["gh", "pr", "view", branch, "--json", "state,baseRefName,mergeStateStatus"],
-                cwd=d, capture_output=True, text=True, timeout=8)
+                cwd=d, capture_output=True, text=True, timeout=_hook_timeout(8))
             if out.returncode != 0:
                 return None
             pr = json.loads(out.stdout)
@@ -437,7 +441,7 @@ def gh_words(argv):
 
     `-R/--repo` is inherited, so it may come before the command group.
     """
-    if argv[0] != "gh":
+    if argv[0].lower() != "gh":  # case-insensitive APFS runs `GH` as gh
         return None
     pos, has_repo, skip = [], False, False
     for a in argv[1:]:
@@ -610,6 +614,44 @@ def flag_on(argv, names):
     return on
 
 
+def merge_alone(cmd):
+    """True when the command is one `gh` call and nothing else: no other command, operator, `cd`, NAME=value
+    prefix or wrapper. The merge checks read the PR's repo, base, state and head in the hook's own directory
+    and environment before the command runs. Any other command in the same call can change those first (a
+    retarget, a push onto the head, a remote or default-repo switch, a `cd` or `GIT_DIR=`), and three review
+    rounds showed that telling a harmless command from a harmful one means re-reading git and gh's own
+    parsing (aliases, `--template`, selectors). A merge that runs alone has nothing to check.
+
+    No `$`, backtick, `<` or `>` anywhere (round 7): a `$(…)` or backtick in an argument runs a command first,
+    and a redirection can hide a flag or a second command (`> --squash`, `&>log -R o/other`).
+    No unquoted brace, glob or tilde (round 8): Bash expands `--{repo=o/x,delete-branch}` into flags the guard
+    never read. No backslash or carriage return outside single quotes: Bash reads an escaped space or a carriage
+    return differently from shlex, and with no backslash in double quotes the quote scan below is exact.
+    Rounds 13-14: those characters count only where the shell acts on them. A comment is ignored; single quotes
+    make everything literal (`--body 'C:\\docs'`); double quotes still expand `$` and backticks and take escapes.
+    No `$'...'` or `$"..."` word at all (round 14): the `$` outside quotes refuses it.
+    shortcut: only a merge the parser recognises reaches this check. A `gh` or `merge` spelled with `$'...'` or
+    `$"..."` quoting (`$'\\x67h' pr merge`), or built at run time (`g[h]`, `g?`, `$G`, eval), is not recognised,
+    so none of the merge checks run on it, the same as main 1.6.6. The fix is the shared tokenizer:
+    plans/2026-12-06-pr-guard-quoting-scanner.md (aec cop ruling, ops#218 comment 7469958977)."""
+    code = strip_comments_and_heredocs(cmd)
+    if ANSI in code:
+        return False
+    if any(q.startswith('"') and re.search(r"[$`\\]", q) for q in re.findall(r"'[^']*'|\"[^\"]*\"", code)):
+        return False
+    if re.search(r"[$`<>{}*?\[\]~\\\r'\"]", re.sub(r"'[^']*'|\"[^\"]*\"", "", code)):
+        return False
+    toks = shell_tokens(code.strip())
+    return bool(toks) and os.path.basename(toks[0]).lower() == "gh" and not any(t and set(t) <= OPERATORS for t in toks)
+
+
+RUN_ALONE = ("Blocked: run the merge on its own, as one `gh pr merge …` call with no other command, `cd`, "
+             "`NAME=value` prefix, pipe, redirection, `$`/backtick expansion, `$'…'` or `$\"…\"` quoting, "
+             "backslash outside single quotes or unquoted `{}*?[]~` (single-quote a subject or body instead): the guard checks the PR as it is "
+             "before the command runs, and anything else in the call could change the PR, its repo or the "
+             "directory first, or hide a flag.")
+
+
 def draft_violation(cmd):
     for argv in segments(cmd):
         pr = gh_pr(argv)
@@ -642,10 +684,10 @@ def unpinned_fork(cwd):
     """Return 'owner/repo (fork of parent)' when cwd is a fork with no gh default repo."""
     try:
         if subprocess.run(["gh", "repo", "set-default", "--view"], cwd=cwd,
-                          capture_output=True, text=True, timeout=8).stdout.strip():
+                          capture_output=True, text=True, timeout=_hook_timeout(8)).stdout.strip():
             return None
         out = subprocess.run(["gh", "repo", "view", "--json", "nameWithOwner,isFork,parent"],
-                             cwd=cwd, capture_output=True, text=True, timeout=8)
+                             cwd=cwd, capture_output=True, text=True, timeout=_hook_timeout(8))
         r = json.loads(out.stdout) if out.returncode == 0 else {}
         if r.get("isFork") and r.get("parent"):
             p = r["parent"]
@@ -658,7 +700,7 @@ def unpinned_fork(cwd):
 GREEN = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 MERGE_FLAGS_WITH_VALUE = {"-t", "-b", "-F", "-A", "-R", "--subject", "--body", "--body-file",
                           "--author-email", "--match-head-commit", "--repo"}
-STATUS_QUERY = re.compile(r"^gh\b.*\b(pr (checks|view|status)|run (view|watch|list))\b")
+STATUS_READS = {("pr", "checks"), ("pr", "view"), ("pr", "status"), ("run", "view"), ("run", "watch"), ("run", "list")}
 
 
 def merge_args(argv):
@@ -713,15 +755,36 @@ def merge_calls(cmd, cwd):
             yield ("$UNRESOLVED" if async_op and d != cwd else d, *merge_args(argv))
 
 RUN_ID = re.compile(r"/actions/runs/(\d+)/job/(\d+)")
-# All gh calls of one merge check share this budget, under the hook's 20 s timeout_ms (hooks.json):
+# All gh calls of one merge check share this budget (and the hook-wide one below):
 # a per-run jobs lookup that would overrun it is skipped, and that run supersedes nothing (fail closed).
 GH_BUDGET_S = 15
+# Every gh call and the freshness script in one hook run end by this, under hooks.json's 45 s timeout_ms:
+# a hook that times out lets the tool call through, so the budgets of several merges in one command may
+# never add up past it. check() sets HOOK_END; a spent budget fails closed (_left returns None).
+HOOK_BUDGET_S = 40
+HOOK_END = float("inf")
 
 
 def _left(deadline, cap):
     """Seconds a gh call may take: at most cap, never past the shared deadline; None when spent."""
     left = min(cap, deadline - time.monotonic())
     return left if left >= 1 else None
+
+
+OUT_OF_TIME = "the guard ran out of time checking this command; run each merge, PR create or base sync on its own"
+
+
+class OutOfTime(Exception):
+    """The hook's budget is spent. Not a SubprocessError, so the fork and base-sync lookups, which allow on their
+    own errors, let it through to check(), which refuses (a timed-out hook would allow instead)."""
+
+
+def _hook_timeout(cap):
+    """_left against the hook's deadline, for the lookups outside a merge check; raises OutOfTime when spent."""
+    t = _left(HOOK_END, cap)
+    if t is None:
+        raise OutOfTime
+    return t
 
 
 def green(e):
@@ -988,8 +1051,9 @@ def advisory_path(h, e, required_names):
     return next((p for n, p, ev in ADVISORY_CHECKS if e.get("name") == n and h.prov(e) == (p, ev)), None)
 
 
-def not_green(ref, repo="", cwd=None, notes=None):
-    """Return '' when the PR's checks allow a merge, else a description of why not.
+def not_green(ref, repo="", cwd=None, notes=None, seen=None):
+    """Return '' when the PR's checks allow a merge, else a description of why not. seen, when given, gets the
+    PR view and its Head, for the checks that run after this one on the same merge (stale_guard).
 
     Without .github/required-checks.json on the default branch, every check must be green. With it,
     required checks (policy file, rulesets, classic protection) must be present, pinned and SUCCESS, and
@@ -1001,11 +1065,14 @@ def not_green(ref, repo="", cwd=None, notes=None):
         cwd = None
     elif cwd and ("$" in cwd or "`" in cwd):
         return f"can't resolve the merge's working directory ({cwd}); pass -R owner/repo"
-    deadline = time.monotonic() + GH_BUDGET_S
+    deadline = min(time.monotonic() + GH_BUDGET_S, HOOK_END)
+    timeout = _left(deadline, 8)
+    if timeout is None:  # the hook's budget is spent: refuse now rather than let the hook time out (which allows)
+        return OUT_OF_TIME
     try:
         out = subprocess.run(["gh", "pr", "view", *([ref] if ref else []), *(["-R", repo] if repo else []), "--json",
                               "statusCheckRollup,mergeStateStatus,headRefOid,number,url,headRefName,headRepository,baseRefName"],
-                             cwd=cwd, capture_output=True, text=True, timeout=8)
+                             cwd=cwd, capture_output=True, text=True, timeout=timeout)
         if out.returncode != 0:
             return f"gh failed: {out.stderr.strip()}"
         view = json.loads(out.stdout)
@@ -1015,6 +1082,8 @@ def not_green(ref, repo="", cwd=None, notes=None):
     if not rollup:
         return "no checks reported yet"
     h = Head(view, cwd, deadline)
+    if seen is not None:
+        seen.update(view=view, head=h)
     # The rollup lists every workflow run on the head: a PR whose first Review Gate run failed
     # (body lacked `## Review`) keeps that red run after a newer run goes green. GitHub already
     # collapses re-attempts *within* a run (only the latest attempt is listed), so identity is the
@@ -1067,6 +1136,8 @@ def not_green(ref, repo="", cwd=None, notes=None):
         bad = [e for e in bad if not any(e is a for a, _ in advisory)]
     adv_lines = [f"advisory check {check_label(e)} is {check_state(e)} (pinned advisory: {p}); not blocking"
                  for e, p in advisory]
+    if h.failed and _left(HOOK_END, 1) is None:  # a lookup the spent hook budget cut short: never "all green"
+        return OUT_OF_TIME
     if not bad and not req_lines:
         if notes is not None:
             notes += adv_lines
@@ -1074,6 +1145,55 @@ def not_green(ref, repo="", cwd=None, notes=None):
     return "; ".join(filter(None, [", ".join(f"{check_label(e)}: {check_state(e)}" for e in bad), *req_lines,
                                    *adv_lines, *(f"required-check lookup unavailable: {s} {w}; using the all-green rule"
                                                  for s, w in h.failed)]))
+
+
+# Plan S2b steps 3-4, plans/2026-11-16-unforgeable-required-checks.md in agents-environment-config: the aec script
+# that decides whether the latest guard attempt for a PR has its own App success. Vendored byte-identical from a
+# released aec tag next to this file; absent until a released tag carries it.
+FRESHNESS_SCRIPT = Path(__file__).with_name("check-guard-freshness.py")
+FRESH_BUDGET_S = 20  # the open-PR lookup plus the script's two paginated listings, under hooks.json's timeout_ms
+
+
+def stale_guard(h, sha):
+    """'' when a merge commit into main may go ahead, else why not. Runs right before the merge, on the pinned head,
+    every time (no cached verdict). Two checks, in the plan's order:
+    1. exactly one open PR, this one, has sha as its head: a second PR on the same SHA shares its check suites, so
+       its later success could stand in for this PR's failed guard attempt (step 4);
+    2. check-guard-freshness.py must exit 0 (step 3), on every promotion: never scoped by whether the App has
+       published on the head, because a guard attempt that fails before publishing its App check is exactly the
+       case that must refuse (RULING 7383460862). The script owns CHECKS_APP_ID and reads it from the environment."""
+    deadline = min(time.monotonic() + FRESH_BUDGET_S, HOOK_END)
+    number = h.view.get("number")
+    if sha != h.sha:
+        return f"the pinned head {sha} is not PR #{number}'s head {h.sha or '(unknown)'}"
+    # The open-PR list, not commits/{sha}/pulls: that omits open PRs once the SHA is on the default branch
+    # (a repo whose default branch is staging), so it would refuse every promotion there.
+    rows, why = _api(h.view, "pulls?state=open&per_page=100",
+                     f'.[] | select(.head.sha == "{sha}") | .number', h.cwd, deadline)
+    if why:
+        return f"can't list the open PRs whose head is {sha} ({why}); try again"
+    if rows != [number]:
+        return (f"open PRs with head {sha}: {', '.join(f'#{n}' for n in rows) or 'none'}, not just #{number}. "
+                "PRs sharing a head SHA share its check suites, so close the other PR or move its branch first")
+    if not FRESHNESS_SCRIPT.is_file():
+        return (f"{FRESHNESS_SCRIPT.name} is not vendored next to "
+                "pr-guard.py, so the guard check's freshness can't be evaluated. Install a pr-merge-flow release "
+                "that vendors it")
+    m, timeout = PR_URL.fullmatch(h.view.get("url") or ""), _left(deadline, FRESH_BUDGET_S)
+    if not m or timeout is None:
+        return "no PR URL or no time left to run the freshness check; try again"
+    try:
+        out = subprocess.run([sys.executable, str(FRESHNESS_SCRIPT), "--pr", str(number), "--head-sha", sha],
+                             env={**os.environ, "REPO": m.group(2), "GH_HOST": m.group(1)}, cwd=FRESHNESS_SCRIPT.parent,
+                             capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"the freshness check could not run ({e}); try again"
+    detail = (out.stderr or out.stdout).strip() or f"exit {out.returncode}"
+    if out.returncode == 1:
+        return f"the guard check is not fresh ({detail}). Re-run the guard job on PR #{number}, then merge"
+    if out.returncode:
+        return f"the guard check's freshness could not be evaluated ({detail}); try again"
+    return ""
 
 
 def env_split_string(cmd):
@@ -1116,7 +1236,7 @@ def env_split_string(cmd):
 def polls(cmd):
     segs = list(segments(cmd))
     heads = [a[0] for a in segs]
-    reads = [a for a in segs if STATUS_QUERY.match(" ".join(a))]
+    reads = [a for a in segs if tuple((gh_words(a) or ([],))[0][:2]) in STATUS_READS]  # gh_words owns "is this gh"
     if "sleep" not in heads or not reads:
         return False
     # One sleep and one read after a merge is a verify, not a poll. The merge is found by command tokens
@@ -1308,7 +1428,41 @@ def selector_risk(cmd):
 
 
 def check(cmd, cwd, notes=None):
-    """Return a block message, or None to allow. Lines the model should see on an allowed merge go to notes."""
+    """Return a block message, or None to allow. Lines the model should see on an allowed merge go to notes.
+
+    Runs under a SIGALRM watchdog set just inside the hook budget: anything still running when it fires raises
+    OutOfTime, which no allow-on-error handler catches, and the command is refused. A hook that hits
+    hooks.json's timeout would let the command through instead."""
+    global HOOK_END
+    HOOK_END = time.monotonic() + HOOK_BUDGET_S
+
+    def _alarm(*_):
+        raise OutOfTime
+
+    # shortcut: no watchdog off the main thread or without setitimer (Windows); the per-call deadlines remain
+    armed = hasattr(signal, "setitimer") and threading_main()
+    if armed:
+        prev = signal.signal(signal.SIGALRM, _alarm)
+        signal.setitimer(signal.ITIMER_REAL, max(HOOK_BUDGET_S - 0.5, 0.01))
+    try:
+        try:
+            return _check(cmd, cwd, notes)
+        finally:  # the timer is one-shot: once this line runs (or the alarm has fired) no alarm can follow
+            if armed:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+    except OutOfTime:  # raised in _check or on entry to the inner finally
+        return f"Blocked: {OUT_OF_TIME}."
+    finally:
+        if armed:
+            signal.signal(signal.SIGALRM, prev)
+
+
+def threading_main():
+    import threading
+    return threading.current_thread() is threading.main_thread()
+
+
+def _check(cmd, cwd, notes=None):
     # The shell deletes backslash-newline (outside single quotes) before running, so detectors see the joined
     # text; the mention scan also sees the raw text, where a quoted `\<newline>@codex` stays a mention.
     raw, cmd = cmd, join_continuations(cmd)
@@ -1330,30 +1484,53 @@ def check(cmd, cwd, notes=None):
                 "one the guard checks. Pass the target as `-R owner/repo` (or `-R host/owner/repo`) and drop the "
                 "GH_*/HOME/config-variable settings, `export`/`eval`/`source`-style builtins and `env` wrapper "
                 "from the command that merges.")
-    for d, ref, toks, repo in merge_calls(cmd, cwd):
+    if (re.search(r"\bgh\b", re.sub(r"[\\'\"]", "", cmd)) and re.search(r"\bmerge\b", cmd)
+            and shell_tokens(strip_comments_and_heredocs(cmd)) is None):
+        return ("Blocked: can't parse this command, and it may merge a PR. Run the merge on its own, as one plain "
+                "`gh pr merge …` call.")
+    calls = list(merge_calls(cmd, cwd))
+    # First pass, no lookups: the refusals a merge the parser did read gets whatever else the command holds.
+    for d, ref, toks, repo in calls:
         if repo is None:
             return ("Blocked: can't parse this merge (a short-flag cluster such as `-dR x` or `-st 5`). "
                     "Spell each flag separately and pass the repo as a standalone `-R owner/repo`.")
         if flag_on(toks, ("--admin",)):
             return "Blocked: never bypass required checks with --admin; fix the red check or ask Matt."
+
         if flag_on(toks, ("--auto",)):
             return ("Blocked: never `--auto`: Review Gate does not re-run on late review or thread events, "
                     "so auto-merge can land a PR a late P2 should have stopped. Hand the PR to the repo's "
                     f"traffic cop, which merges with `gh pr merge {ref or '<n>'} --squash --match-head-commit <sha>` "
                     "(`--merge` for promotions into main).")
+        heads = [t.partition("=")[2] for t in toks if t.partition("=")[0] == "--match-head-commit"]
+        if not flag_on(toks, ("--disable-auto",)) and (not heads or not re.fullmatch(r"[0-9a-f]{40}", heads[-1])):
+            return (f"Blocked: pin the reviewed head with its full 40-hex SHA: `gh pr merge {ref or '<n>'} --squash --match-head-commit <sha>` "
+                    "(`--merge` for promotions into main), so a push after review cannot be merged unreviewed.")
+    # A merge the parser recognised must be one plain gh call (merge_alone): nothing else may run beside it, and
+    # a redirection cannot fake `--disable-auto` (`> --disable-auto`). Known gap, not closed here: a gh or merge
+    # spelled with `$'...'`/`$"..."` quoting (`$"gh" pr merge`), also after a comment or quoted `$'`, is not
+    # recognised at all, so it never reaches this line; plans/2026-12-06-pr-guard-quoting-scanner.md owns the fix.
+    if calls and not merge_alone(cmd):
+        return RUN_ALONE
+    for d, ref, toks, repo in calls:
         # merges nothing: cancels an enabled auto-merge (--admin/--auto blocked above). Only when on:
         # `--disable-auto=false` leaves the option off, so that call merges and takes the full checks.
         if flag_on(toks, ("--disable-auto",)):
             continue
         heads = [t.partition("=")[2] for t in toks if t.partition("=")[0] == "--match-head-commit"]
-        if not heads or not re.fullmatch(r"[0-9a-f]{40}", heads[-1]):
-            return (f"Blocked: pin the reviewed head with its full 40-hex SHA: `gh pr merge {ref or '<n>'} --squash --match-head-commit <sha>` "
-                    "(`--merge` for promotions into main), so a push after review cannot be merged unreviewed.")
-        why = not_green(ref, repo, d, notes)
+        seen = {}
+        why = not_green(ref, repo, d, notes, seen)
         if why:
             return (f"Blocked: checks are not all green for {ref or 'this branch'} ({why}): "
                     "wait for them (`gh pr checks <n> --watch --fail-fast` in the background) or fix the red "
                     "check, then merge.")
+        # Promotions into main merge by merge commit; squash and rebase merges into main are not promotions.
+        # No method flag counts as a merge commit: an interactive gh asks for the method after this hook ran.
+        if (not flag_on(toks, ("--squash", "-s")) and not flag_on(toks, ("--rebase", "-r"))
+                and seen and seen["view"].get("baseRefName") == "main"):
+            why = stale_guard(seen["head"], heads[-1])
+            if why:
+                return f"Blocked: merge into main refused for {ref or 'this branch'}: {why}."
     if draft_violation(cmd) and not draft_mode():
         return ("Blocked: PRs open ready for review, never as drafts. Drop --draft / --undo. "
                 "If the user explicitly asked for a draft, ask them to run it with `! gh pr create --draft ...`, "
@@ -1364,7 +1541,10 @@ def check(cmd, cwd, notes=None):
                     "directory the guard can't resolve, so it can't check for an unpinned fork. Pass "
                     "`-R <owner>/<repo>`, or run `gh pr create` without the wrapper.")
         # A dir with $ or a backtick can't be resolved statically: skip, don't block.
-        fork = None if "$" in d or "`" in d else unpinned_fork(d)
+        try:
+            fork = None if "$" in d or "`" in d else unpinned_fork(d)
+        except OutOfTime:
+            return f"Blocked: {OUT_OF_TIME}."
         if fork:
             return (f"Blocked: {fork} has no `gh repo set-default`, so `gh pr create` would open the "
                     "PR on the upstream repo. Pass `-R <owner>/<repo>` or run "
@@ -1382,7 +1562,10 @@ def check(cmd, cwd, notes=None):
                     "mergeable, and each sync restarts their CI and review. Run it per worktree with a "
                     "literal path so each PR is checked, or add `# sync-base: <reason>` if you need a "
                     "specific base commit.")
-        state = pr_state(d)
+        try:
+            state = pr_state(d)
+        except OutOfTime:
+            return f"Blocked: {OUT_OF_TIME}."
         if not state:
             continue
         base, status = state

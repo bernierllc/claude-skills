@@ -117,6 +117,11 @@ class _R:
         self.returncode, self.stdout, self.stderr = rc, out, err
 
 HEAD_SHA = "a" * 40
+# Every merge commit into main runs check-guard-freshness.py, which is not vendored yet: a stand-in file the stub
+# answers for (`fresh`, default exit 0). These tests mock the script; they never run the released one.
+_fresh_dir = Path(tempfile.mkdtemp())
+_real_script, g.FRESHNESS_SCRIPT = g.FRESHNESS_SCRIPT, _fresh_dir / "check-guard-freshness.py"
+g.FRESHNESS_SCRIPT.write_text("# stand-in: the stub answers for it\n")
 def _jq(args, body, api_rc):
     """Apply the guard's own --jq expression to an API-shaped body with real jq, as gh does."""
     if api_rc:
@@ -135,7 +140,7 @@ ACTIONS_APP = 15368
 
 def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(), owners=None, titles=None,
         branches=None, host="github.com", calls=None, check_runs=None, cr=None, policy=NOT_FOUND, rules=(),
-        protection=NOT_PROTECTED, base="main"):
+        protection=NOT_PROTECTED, base="main", pulls=None, fresh=_R(0, "guard check fresh")):
     """`gh pr view` returns the rollup for PR o/r#5 (head branch feat); `gh api .../actions/runs` resolves
     each run id to its workflow file. By default a run's path follows its workflowName; `paths` overrides
     it per run id (None = the API does not list that run), `events` the event, `owners` its pull_requests
@@ -149,7 +154,9 @@ def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(),
     `check_runs` replaces that list, `cr` (a _R) fails the call. `policy` is the default branch's
     .github/required-checks.json: a dict (encoded as the contents API does), a str (raw file text), or a
     _R error (default 404). `rules` lists the base branch's rules, `protection` the classic
-    required_status_checks body, each a _R to fail."""
+    required_status_checks body, each a _R to fail. `pulls` lists the PRs `.../commits/<sha>/pulls` returns
+    (default: PR 5, open, on the head), a _R to fail. `fresh` is what the vendored check-guard-freshness.py
+    returns (a _R, or an exception to raise); its runs land in `calls` as ("script", argv, env)."""
     def run(args, *a, **k):
         if args[:2] == ["gh", "api"]:
             assert args[args.index("--hostname") + 1] == host, args
@@ -159,8 +166,10 @@ def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(),
                 calls.append(args)
         if args[:2] == ["gh", "api"] and api_rc:
             return _R(api_rc, "", "boom")
-        if args[:2] == ["gh", "api"] and "/check-runs" in path:
-            assert path == f"repos/o/r/commits/{HEAD_SHA}/check-runs?filter=all&per_page=100", args
+        if args[:2] == ["gh", "api"] and ("/check-runs" in path or "/check-suites" in path):
+            app_q = path.partition("check-suites?app_id=")[2].partition("&")[0]
+            assert path in (f"repos/o/r/commits/{HEAD_SHA}/check-runs?filter=all&per_page=100",
+                            f"repos/o/r/commits/{HEAD_SHA}/check-suites?app_id={app_q}&per_page=100"), args
             if cr is not None:
                 return cr
             runs = check_runs
@@ -174,6 +183,10 @@ def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(),
                     runs.append({"id": int(m.group(2)) if real else 900000 + k,
                                  "app": {"id": e.get("_app", ACTIONS_APP if m else 99)},
                                  "name": e["name"], "details_url": e.get("detailsUrl")})
+            if app_q:  # one suite per App, filtered by the App that published it, as GitHub does
+                n = sum(str(r["app"]["id"]) == app_q for r in runs)
+                return _jq(args, {"check_suites": [{"id": 1, "app": {"id": int(app_q)}, "latest_check_runs_count": n}]
+                                  if n else []}, 0)
             return _jq(args, {"check_runs": runs}, 0)
         if args[:2] == ["gh", "api"] and "/contents/" in path:
             assert path == "repos/o/r/contents/.github/required-checks.json", args  # no ref: the default branch
@@ -187,6 +200,18 @@ def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(),
         if args[:2] == ["gh", "api"] and "/protection/required_status_checks" in path:
             assert path == f"repos/o/r/branches/{quote(base, safe='')}/protection/required_status_checks", args
             return protection if isinstance(protection, _R) else _jq(args, protection, 0)
+        if args[:2] == ["gh", "api"] and "/pulls?" in path:
+            assert path == "repos/o/r/pulls?state=open&per_page=100", args
+            if isinstance(pulls, _R):
+                return pulls
+            return _jq(args, [{"number": 5, "state": "open", "head": {"sha": HEAD_SHA}}] if pulls is None else pulls, 0)
+        if args[0] == g.sys.executable:
+            assert args[1] == str(g.FRESHNESS_SCRIPT), args
+            if calls is not None:
+                calls.append(("script", args, k["env"], k["cwd"]))
+            if isinstance(fresh, Exception):
+                raise fresh
+            return fresh
         if args[:2] == ["gh", "api"] and "/jobs?" in path:
             run_id = re.search(r"/runs/(\d+)/jobs", path).group(1)
             jobs = [{"id": int(m.group(2)), "name": e.get("name"), "conclusion": e.get("conclusion") or None}
@@ -295,15 +320,17 @@ assert "never bypass" in merge("gh pr merge 5 --admin=true --squash --match-head
 # prevost#379 P1: any short-flag cluster fails closed (`-st 5 6`: gh merges 6 with title 5).
 for c in ["gh pr merge -st 5 6 --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "gh pr merge 6 -sd --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]:
     assert "can't parse this merge" in merge(c, rollup=ok), c
-# prevost#379 P1: the status lookup runs in the merge's effective dir (`cd`, `env -C`), not the hook's cwd.
+# prevost#379 P1: the status lookup runs in the merge's dir. Since 1.7.0 a merge runs alone, so a `cd` or
+# `env -C` in the merge command refuses (`cd a || cd b` picked the wrong clone) and the dir is the hook's cwd.
 def _gh_cwd(want):
     def run(args, *a, cwd=None, **k):
         rollup = ok if cwd == want else [{"name": "pytest", "conclusion": "FAILURE"}]
         return _R(0, json.dumps({"statusCheckRollup": rollup}))
     return run
-for c, want in [("cd /other && gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/other"),
-                ("env -C /other gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/other"),
-                ("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/r")]:
+for c in ("cd /other && gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "env -C /other gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"):
+    assert "run the merge on its own" in (merge(c, rollup=ok) or ""), c
+for c, want in [("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/r")]:
     g.subprocess.run = _gh_cwd(want)
     try:
         assert g.check(c, "/r") is None, (c, g.check(c, "/r"))
@@ -311,26 +338,26 @@ for c, want in [("cd /other && gh pr merge 5 --squash --match-head-commit aaaaaa
         assert "not all green" in (g.check(c, "/r") or ""), c
     finally:
         g.subprocess.run = _run
-assert "working directory" in merge("cd $D && gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", rollup=ok)
+assert "run the merge on its own" in merge("cd $D && gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", rollup=ok)
 # claude-skills#83 Codex: a cd in a background job / pipeline stage doesn't reach the merge: fail closed.
 for c in ["cd /other & gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "cd /other | gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "cd /other |& gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "cd /other &>/dev/null & gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]:
-    assert "working directory" in (merge(c, rollup=ok) or ""), c
-assert merge("cd /other && gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 2>&1", rollup=ok) is None
-# Redirections and quoted operators are not pipeline boundaries.
-for c in ["cd /other && gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa &>/dev/null",
-          "cd /other && gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa >&2",
-          "cd /other && gh pr merge 5 -b 'a | b & c' --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]:
+    assert "run the merge on its own" in (merge(c, rollup=ok) or ""), c
+# Round 7: a redirection can hide a flag or a second command, so a merge takes none.
+for c in ["gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 2>&1", "gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa &>/dev/null", "gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa >&2", "gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa >/tmp/merge.log 2>&1"]:
+    assert "run the merge on its own" in (merge(c, rollup=ok) or ""), c
+# Quoted operators are not pipeline boundaries.
+for c in ["gh pr merge 5 -b 'a | b & c' --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]:
     assert merge(c, rollup=ok) is None, (c, merge(c, rollup=ok))
 # Backtick dirs are as unresolved as $(…); an explicit -R makes the dir irrelevant.
-assert "working directory" in merge("cd `pwd`/x && gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", rollup=ok)
+assert "run the merge on its own" in merge("cd `pwd`/x && gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", rollup=ok)
 g.subprocess.run = _gh_repo("owner/target")
 try:
     for c in ['cd "$D" && gh pr merge 5 -R owner/target --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
               "cd `x` && gh pr merge 5 -R owner/target --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]:
-        assert g.check(c, "/r") is None, (c, g.check(c, "/r"))
+        assert "run the merge on its own" in (g.check(c, "/r") or ""), c
 finally:
     g.subprocess.run = _run
 assert merge("gh pr merge https://github.com/o/r/pull/5 -t 'x y' --merge --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", rollup=ok) is None
@@ -533,7 +560,7 @@ assert merge("gh pr view 5 && echo done", rollup=[]) is None
 
 for c in ["while true; do gh pr checks 12 | grep -q pending || break; sleep 30; done",
           "sleep 60 && gh pr view 12", "gh run watch 9; sleep 1", "until gh run list; do sleep 5; done",
-          "for i in 1 2; do sleep 10\n gh pr status\n done"]:
+          "for i in 1 2; do sleep 10\n gh pr status\n done", "while true; do GH pr checks 5; sleep 5; done"]:
     assert "never poll" in (g.check(c, "/r") or ""), c
 for c in ["gh pr checks 12 --watch --fail-fast", "sleep 5", "gh pr view 12", "echo gh pr checks; sleep 5",
           "sleep 5 # gh pr checks 12", "cat <<EOF\ngh pr checks 12\nEOF\nsleep 5"]:
@@ -777,7 +804,7 @@ print("ok")
 
 # Codex on prevost #332: the fork check uses the dir `gh pr create` runs in, not the hook cwd.
 seen = []
-g.unpinned_fork = lambda d: seen.append(d)
+_real_fork, g.unpinned_fork = g.unpinned_fork, lambda d: seen.append(d)
 def forks(c):
     seen.clear()
     assert g.check(c, "/hook") is None
@@ -1213,6 +1240,248 @@ for _bad in ({"tool_name": "Bash", "tool_input": {"command": ["gh", "pr", "merge
               capture_output=True, text=True, timeout=20, cwd=str(_home),
               env={"PATH": "/usr/bin:/bin", "HOME": str(_home), "CLAUDE_PROJECT_DIR": str(_home), "AGENT_FEEDBACK_BIN": ""})
     assert _r.returncode == 2, (_bad, _r.returncode, _r.stderr)
+
+# ---- 1.7.0: a merge commit into main checks the shared head and the guard's freshness ----
+# aec plans/2026-11-16-unforgeable-required-checks.md, S2b steps 3-4 (the handoff to claude-skills).
+import tempfile as _tempfile
+PROMO = "gh pr merge 5 --merge --match-head-commit " + HEAD_SHA
+APP_GUARD = {"name": "PRs into main must come from staging", "conclusion": "SUCCESS", "_app": 6029937}
+def promo(cmd=PROMO, rollup=ok + [APP_GUARD], fresh=_R(0, "guard check fresh"), **kw):
+    """(block message, script runs, gh api paths) for one merge."""
+    log = []
+    res = merge(cmd, rollup=rollup, fresh=fresh, calls=log, **kw)
+    return (res, [c for c in log if c[0] == "script"],
+            [next(x for x in c if x.startswith("repos/")) for c in log if c[0] != "script"])
+
+# Fresh: one open PR on the head, the script exits 0. Exact argv and environment per the handoff.
+res, runs, paths = promo()
+assert res is None, res
+# Failure messages name argv and the two env keys only: never the child environment (it holds tokens).
+assert len(runs) == 1, len(runs)
+assert runs[0][1] == [g.sys.executable, str(g.FRESHNESS_SCRIPT), "--pr", "5", "--head-sha", HEAD_SHA], runs[0][1]
+assert (runs[0][2]["REPO"], runs[0][2]["GH_HOST"]) == ("o/r", "github.com"), (runs[0][2].get("REPO"), runs[0][2].get("GH_HOST"))
+assert runs[0][3] == g.FRESHNESS_SCRIPT.parent, runs[0][3]  # runs from its install dir, never the checkout
+assert "repos/o/r/pulls?state=open&per_page=100" in paths, paths
+assert promo("gh pr merge 5 -m --match-head-commit " + HEAD_SHA)[0] is None  # -m is --merge
+assert len(promo("gh pr merge 5 -m --match-head-commit " + HEAD_SHA)[1]) == 1
+# Each non-zero exit refuses: 1 = not fresh (re-run the guard job), 2 = can't evaluate, anything else too.
+res = promo(fresh=_R(1, "", "::error::guard check not fresh for PR #5: latest guard attempt 9-2 has no App check"))[0]
+assert "not fresh" in res and "latest guard attempt 9-2" in res and "Re-run the guard job" in res, res
+res = promo(fresh=_R(2, "", "::error::could not evaluate guard freshness, failing closed: boom"))[0]
+assert "could not be evaluated" in res and "boom" in res, res
+for rc in (3, 127, -9):
+    assert "could not be evaluated" in promo(fresh=_R(rc))[0], rc
+assert "could not run" in promo(fresh=g.subprocess.TimeoutExpired("x", 1))[0]
+assert "could not run" in promo(fresh=OSError("no python"))[0]
+# Two open PRs sharing the head refuse before the script runs; so does any set that is not exactly this PR.
+for pulls in ([{"number": 5, "state": "open", "head": {"sha": HEAD_SHA}}, {"number": 7, "state": "open", "head": {"sha": HEAD_SHA}}],
+              [{"number": 7, "state": "open", "head": {"sha": HEAD_SHA}}], []):
+    res, runs, _ = promo(pulls=pulls)
+    assert "open PRs with head" in res and not runs, (pulls, res)
+assert "#5, #7" in promo(pulls=[{"number": 5, "state": "open", "head": {"sha": HEAD_SHA}},
+                                {"number": 7, "state": "open", "head": {"sha": HEAD_SHA}}])[0]
+# An open PR on another head shares nothing.
+assert promo(pulls=[{"number": 5, "state": "open", "head": {"sha": HEAD_SHA}},
+                    {"number": 8, "state": "open", "head": {"sha": "b" * 40}}])[0] is None
+assert "can't list the open PRs" in promo(pulls=_gh_error(502, "Bad Gateway"))[0]
+# The pinned head must be the PR's head (gh would refuse the merge anyway; the check never runs on another SHA).
+res, runs, _ = promo("gh pr merge 5 --merge --match-head-commit " + "b" * 40)
+assert "is not PR #5's head" in res and not runs, res
+# No App check on the head (a guard attempt that failed before publishing it): the script still runs and its
+# verdict decides; R1 of the round-13 Codex batch (RULING 7383460862), so a head with no App check can't escape.
+res, runs, _ = promo(rollup=ok, fresh=_R(1, "", "no App check"))
+assert "is not fresh" in res and len(runs) == 1, res
+res, runs, paths = promo(rollup=ok)
+assert res is None and len(runs) == 1 and not any("check-suites" in x for x in paths), (res, paths)
+# The script is not vendored: refuse every promotion, App check or not.
+_vendored, g.FRESHNESS_SCRIPT = g.FRESHNESS_SCRIPT, _fresh_dir / "absent.py"
+try:
+    assert "is not vendored" in promo()[0]
+    assert "is not vendored" in promo(rollup=ok)[0]
+finally:
+    g.FRESHNESS_SCRIPT = _vendored
+# CHECKS_APP_ID belongs to the script: the guard passes the environment through and does not read it.
+g.os.environ["CHECKS_APP_ID"] = "99"
+try:
+    res, runs, _ = promo(rollup=ok)
+    assert res is None and len(runs) == 1 and runs[0][2]["CHECKS_APP_ID"] == "99", (res, len(runs), runs and runs[0][2].get("CHECKS_APP_ID"))
+finally:
+    del g.os.environ["CHECKS_APP_ID"]
+# A squash or rebase merge into main is not a promotion: neither check runs, whatever the script would say.
+for cmd in (PIN, "gh pr merge 5 --rebase --match-head-commit " + HEAD_SHA, "gh pr merge 5 --merge=false --squash --match-head-commit " + HEAD_SHA,
+            "gh pr merge 5 -s --match-head-commit " + HEAD_SHA, "gh pr merge 5 -r --match-head-commit " + HEAD_SHA):
+    res, runs, paths = promo(cmd, fresh=_R(1))
+    assert res is None and not runs and not any("/pulls" in x for x in paths), (cmd, res)
+# Merges into any other base are unaffected, merge commit or not.
+for base in ("staging", "release/v1"):
+    res, runs, paths = promo(base=base, fresh=_R(1), pulls=[])
+    assert res is None and not runs and not any("/pulls" in x for x in paths), (base, res)
+# No method flag: an interactive gh would ask for one after the hook ran, so it is checked as a merge commit.
+res, runs, paths = promo("gh pr merge 5 --match-head-commit " + HEAD_SHA, fresh=_R(1))
+assert "not fresh" in res and len(runs) == 1, res
+assert "not fresh" in promo("gh pr merge 5 --squash=false --match-head-commit " + HEAD_SHA, fresh=_R(1))[0]
+# One hook-wide budget: once it is spent, no gh call or script runs and every merge is refused, squash
+# included, rather than letting the hook time out (a timed-out hook allows the command).
+def _no_call(args, *a, **k):
+    raise AssertionError(f"ran {args[:3]} with the budget spent")
+_budget, g.HOOK_BUDGET_S, g.subprocess.run, _fake_fork, g.unpinned_fork = g.HOOK_BUDGET_S, 0, _no_call, g.unpinned_fork, _real_fork
+try:
+    for cmd in (PROMO, PIN, "gh pr create --fill", "git merge origin/main"):
+        assert "ran out of time" in g.check(cmd, "/r"), cmd
+finally:
+    g.HOOK_BUDGET_S, g.subprocess.run, g.unpinned_fork = _budget, _run, _fake_fork
+# A lookup the spent budget cut short refuses; it never falls back to the all-green rule (round-3 P1): the
+# required-checks policy lookup "fails" with the budget spent, which alone would mean "every check green".
+def _spend(args, *a, **k):
+    if "/contents/" in " ".join(args):
+        g.HOOK_END = g.time.monotonic() - 1
+        raise g.subprocess.TimeoutExpired(args, 15)
+    return _stub(args, *a, **k)
+_stub = _gh(rollup=ok, base="staging", policy={"required": ["pytest"]})
+g.subprocess.run = _spend
+try:
+    assert "ran out of time" in g.check(PIN, "/r")
+finally:
+    g.subprocess.run = _run
+# A merge runs alone (round-6 design reset of rounds 3-6): anything else in the call could change the PR, its repo
+# or the directory before the merge, so every compound spelling refuses before any lookup.
+for cmd in ("gh pr edit 5 --base main && " + PROMO, "gh pr edit 5 -B main; " + PROMO,
+            "gh api -X PATCH repos/o/r/pulls/5 -f base=main --template --method=GET && " + PROMO,
+            "gh pr reopen 7 && " + PROMO, "git push origin HEAD:other && " + PROMO,
+            "git -c alias.publish=push publish origin HEAD:other && " + PROMO.replace("gh pr merge 5", "gh pr merge 5 -R o/r"),
+            "git remote -v set-url origin git@x:t/r && " + PROMO,
+            "git config --replace-all remote.origin.url x list && " + PROMO,
+            "gh repo set-default t/r && " + PROMO, "cd /a || cd /b; " + PROMO, "cd /r && " + PIN,
+            "GIT_DIR=/a/.git " + PROMO, "env " + PIN, PROMO + " 2>&1 | tail -5", PROMO + " && echo done", PROMO + " & git push",
+            "git config --get-color color.ui && " + PROMO, "gh pr view 5 && " + PIN):
+    res, runs, _ = promo(cmd, base="staging")
+    assert res and "run the merge on its own" in res and not runs, (cmd, res)
+for cmd in (PROMO, PIN, PROMO + "  # reviewed", "/usr/local/bin/" + PIN):
+    assert promo(cmd)[0] is None, cmd
+# Round 7: an expansion runs a command before the merge; a redirection can hide a flag or a second command.
+for cmd in (PROMO + ' --body "$(gh pr edit 5 --base main)"', PROMO + " --body `gh pr edit 5 --base main`",
+            PROMO + " 2>&1", PIN + " &>/dev/null", PROMO + " &>log -R o/other", PROMO + " & >log gh pr edit 5 -B main",
+            PROMO + " > --squash", PROMO + " > --disable-auto", PROMO + " <<EOF\nx\nEOF"):
+    res, runs, _ = promo(cmd, base="staging")
+    assert res and "run the merge on its own" in res and not runs, (cmd, res)
+# Round 8: a brace expansion adds flags the guard never read; `\r` and `\ ` lex differently in Bash and shlex.
+for cmd in (PROMO + " --{repo=owner/other,delete-branch}", PROMO + " --body note\r--squash",
+            PROMO + " --body note\r--disable-auto", PROMO + " --subject Release\\ #42", PROMO + " --squa?h",
+            PROMO + " --[s]quash", PROMO + " -R ~/x"):
+    res, runs, _ = promo(cmd, base="staging")
+    assert res and "run the merge on its own" in res and not runs, (cmd, res)
+# Quoted text may hold those characters.
+for cmd in (PROMO + " --subject 'Release #42 {x} [ci] *~?'", PROMO + ' --body "a {b} [c]"'):
+    assert promo(cmd)[0] is None, cmd
+# Round 13 (R2): only active shell syntax refuses. Literal characters in single quotes, `<>{}*?[]~` in double
+# quotes, and anything in a comment pass; `$` or a backtick inside double quotes still expands, so it refuses.
+for cmd in (PROMO + " --body 'a > b'", PROMO + " --subject 'price $5'", PROMO + "  # price $5",
+            PIN + " --body 'see `x` and $(y) | z; w'", PROMO + ' --body "a > b < c"', PROMO + " --body 'it''s'"):
+    assert promo(cmd)[0] is None, cmd
+for cmd in (PROMO + ' --subject "price $5"', PROMO + ' --body "`id`"', PROMO + " --body 'a' $(x)",
+            PROMO + " --body 'unclosed $(x)", PROMO + " --body \"it's $(x)\"", PROMO + " --body 'a'>b",
+            PROMO + " # x\n" + "gh pr edit 5 -B main"):
+    res, runs, _ = promo(cmd, base="staging")
+    assert res and not runs, (cmd, res)
+# Allow parity (round 13): the common merge shapes the guard is meant to keep allowing.
+for cmd in (PIN, PROMO, "gh pr merge 5 --squash --delete-branch --match-head-commit " + HEAD_SHA,
+            "gh pr merge 5 --squash --match-head-commit " + HEAD_SHA + " --subject 'feat(x): y (#5)'",
+            "gh pr merge 5 --merge --match-head-commit " + HEAD_SHA + " --body 'Promote staging to main'",
+            "gh pr merge https://github.com/o/r/pull/5 --squash --match-head-commit " + HEAD_SHA,
+            "gh pr merge 5 -R o/r --squash --match-head-commit " + HEAD_SHA,
+            "gh pr merge 5 --rebase --match-head-commit " + HEAD_SHA, PIN + "  # cop: review gate green"):
+    assert promo(cmd)[0] is None, cmd
+# Round 14 (R2): a backslash in a comment or inside single quotes is literal, so it passes (allow parity).
+for cmd in (PROMO + "  # harmless \\ comment", PROMO + " --body 'C:\\docs'", PIN + " --subject 'a\\b'"):
+    assert promo(cmd)[0] is None, cmd
+# An active backslash still refuses: unquoted, or inside double quotes where it escapes.
+for cmd in (PROMO + ' --body "C:\\docs"', PROMO + ' --body "a\\"b"', PROMO + " --body a\\ b"):
+    res, runs, _ = promo(cmd, base="staging")
+    assert res and "run the merge on its own" in res and not runs, (cmd, res)
+# Known gap, pinned (aec cop ruling, nevar-platform-ops#218 comment 7469958977; fix owned by
+# plans/2026-12-06-pr-guard-quoting-scanner.md). The parser does not decode `$'...'` or `$"..."` words or
+# expand globs, so a gh or merge spelled that way is not recognised as a merge and none of the merge checks run:
+# check() allows it and the real hook exits 0, the same as main 1.6.6. When the shared tokenizer lands, these
+# flip to refusals; move them to the refusal tables then, deliberately.
+_KNOWN_GAP = ('$"gh" pr merge 5 --merge --match-head-commit=' + HEAD_SHA,
+              'gh $"pr" merge 5 --merge --match-head-commit=' + HEAD_SHA,
+              'gh pr $"merge" 5 --merge --match-head-commit=' + HEAD_SHA,
+              "$'\\x67h' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
+              "gh pr $'\\155erge' 5 --merge --match-head-commit=" + HEAD_SHA,
+              "$'gh\\0junk' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
+              "gh pr $'merge\\0junk' 5 --merge --match-head-commit=" + HEAD_SHA,
+              "# $'\n$'\\x67h' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
+              "printf %s \"$'\"; $'gh\\0junk' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
+              "g[h] pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
+              "g? pr merge 5 --merge --match-head-commit=" + HEAD_SHA)
+for cmd in _KNOWN_GAP:
+    assert not list(g.merge_calls(cmd, "/r")) and g.check(cmd, "/r") is None, ("known gap changed; see plan", cmd)
+for cmd in _KNOWN_GAP[7:9]:  # the cop batch-5 inputs, through the real hook as Claude Code runs it
+    _r = _run([g.sys.executable, str(Path(__file__).parent.parent / "scripts" / "pr-guard.py")],
+              input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(_home)}),
+              capture_output=True, text=True, timeout=20, cwd=str(_home),
+              env={"PATH": "/usr/bin:/bin", "HOME": str(_home), "CLAUDE_PROJECT_DIR": str(_home), "AGENT_FEEDBACK_BIN": ""})
+    assert _r.returncode == 0, ("known gap changed; see plan", cmd, _r.returncode)
+# Spellings the parser does read as a merge still refuse unless the merge runs alone (`g''h` reads as gh
+# and runs alone, so it gets the full checks).
+for cmd in ("$'gh' pr merge 5 --merge --match-head-commit=" + HEAD_SHA, "\\gh pr merge 5 --merge --match-head-commit=" + HEAD_SHA):
+    res, runs, paths = promo(cmd)
+    assert res and "run the merge on its own" in res and not runs and not paths, (cmd, res, len(runs), paths)
+assert g.check("gh pr comment 5 --body 'will merge after CI'", "/r") is None
+# Text that only mentions gh and merge is not a merge.
+for cmd in ("git status # gh merge", "printf %s 'gh pr merge'", "git commit -m $'fix\\n\\nmerge notes'"):
+    assert g.check(cmd, "/r") is None, cmd
+for cmd in (PROMO + "  # harmless \\ comment", PROMO + " --body 'C:\\docs'", PIN + " --subject 'a\\b'"):
+    assert promo(cmd)[0] is None, cmd
+# Round 9: case-insensitive APFS runs `GH` as gh, so the name check ignores case.
+assert "never bypass" in merge("GH pr merge 5 --admin --squash", rollup=ok)
+for cmd in ("GH" + PROMO[2:], "/opt/homebrew/bin/Gh" + PIN[2:]):
+    assert promo(cmd)[0] is None, cmd
+res, runs, _ = promo("GH" + PROMO[2:] + " --{repo=owner/other,delete-branch}", base="staging")
+assert res and "run the merge on its own" in res and not runs, res
+# Unparseable text that may merge refuses before any lookup.
+res, runs, _ = promo('g"h" pr merge 5 --merge --body "$(printf \'"\')"', base="staging")
+assert res and "can't parse" in res and not runs, res
+# The watchdog (round-4 P1): a lookup or a blocking open still running when the budget ends refuses, never
+# lets the hook time out. Each stub ignores its own timeout; only the alarm can stop it.
+def _hang(args, *a, **k):
+    if g.sys._getframe(1).f_globals is not vars(g):  # the parity replay's other guard copies share subprocess
+        return _run(args, *a, **k)
+    g.time.sleep(30)
+_budget, g.HOOK_BUDGET_S, g.subprocess.run, _fake_fork, g.unpinned_fork = g.HOOK_BUDGET_S, 1.5, _hang, g.unpinned_fork, _real_fork
+_inner = g._check
+try:
+    for cmd in (PROMO, PIN, "gh pr create --fill", "git merge origin/main"):
+        _t0 = g.time.monotonic()
+        assert "ran out of time" in (g.check(cmd, "/r") or ""), cmd
+        assert g.time.monotonic() - _t0 < 3, cmd
+    _fifo = _fresh_dir / "body.fifo"
+    os.mkfifo(_fifo)
+    # a blocking open (a --body-file FIFO with no writer) inside the checks; swapped in through _check so the
+    # parity replay never hands a FIFO path to an older guard, which has no watchdog and would hang
+    g._check = lambda *a: open(_fifo).read()
+    _t0 = g.time.monotonic()
+    assert "ran out of time" in (g.check("true", "/r") or "")
+    assert g.time.monotonic() - _t0 < 3
+finally:
+    g.HOOK_BUDGET_S, g.subprocess.run, g.unpinned_fork, g._check = _budget, _run, _fake_fork, _inner
+assert g.signal.getitimer(g.signal.ITIMER_REAL)[0] == 0  # the alarm is cancelled after every check
+# An alarm on the way out of _check (round-5 P2) still refuses cleanly and restores the previous handler.
+def _late(*a):
+    g.signal.setitimer(g.signal.ITIMER_REAL, 0.05)
+    g.time.sleep(0.2)  # the alarm lands here, after _check has its answer
+    return None
+_inner, g._check = g._check, _late
+_prev = g.signal.getsignal(g.signal.SIGALRM)
+try:
+    assert "ran out of time" in (g.check("true", "/r") or "")
+finally:
+    g._check = _inner
+assert g.signal.getsignal(g.signal.SIGALRM) is _prev
+# A red check still blocks first, before any freshness lookup.
+res, runs, paths = promo(rollup=[{"name": "pytest", "conclusion": "FAILURE"}, APP_GUARD])
+assert "not all green" in res and not runs and not any("/pulls" in x for x in paths), res
+g.FRESHNESS_SCRIPT = _real_script
 
 def test_pr_guard():
     """pytest entry point: the asserts above run at import, so a failure is a collection error."""

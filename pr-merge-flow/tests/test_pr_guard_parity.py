@@ -3,8 +3,9 @@
 Differential check (plans/pr-guard-shell-parsing-design.md, step 1): every command the previous release blocked,
 this guard must still block. The baseline is the newest pr-merge-flow commit on origin/main whose SKILL.md version
 is lower than this tree's. Inputs: every command the head and baseline test files pass to a guard function, plus
-fixtures/pr_guard_inputs.txt. Each runs under eight stubs (base staging/main x checks green/red x the dir an
-unpinned fork or not).
+fixtures/pr_guard_inputs.txt. Each runs under sixteen stubs (base staging/main x checks green/red x the dir an
+unpinned fork or not x the freshness check passing or not). The not_green stub fills in the PR view the way the
+real one does, so a promotion into main reaches stale_guard; the run fails if no input ever reaches it.
 """
 import importlib.util
 import json
@@ -23,16 +24,14 @@ TMP = os.path.realpath(tempfile.gettempdir())
 M = "@" + "codex"
 
 # (cmd, cwd) pairs whose block the head may drop, cwd "<tmp>" for a test's temp dir. Each: reason, approval.
-ALLOWED_FLIPS = {
-    ("gh pr merge 5 -R bernierllc/x --squash --match-head-commit " + "a" * 40
-     + " && sleep 20 && gh pr view 5 -R bernierllc/x --json state", "/r"):
-        ("one sleep and one read after a merge is a verify, not a poll (1.6.6)", "bug brief from Traffic Cop · claude-skills"),
-}
+ALLOWED_FLIPS = {}
 
 GUARD_FUNCS = ("check", "sync_calls", "merge_calls", "draft_violation", "comment_posts", "codex_mention_post",
                "body_file_block", "polls", "runs_async", "segments", "pr_create_dirs", "walk", "shell_comments",
                "has_override")
-CONFIGS = [dict(base=b, green=gr, fork=f) for b in ("staging", "main") for gr in (True, False) for f in (False, True)]
+CONFIGS = [dict(base=b, green=gr, fork=f, fresh=fr) for b in ("staging", "main") for gr in (True, False)
+           for f in (False, True) for fr in (True, False)]
+STALE_CALLS = [0]
 
 
 def git(*args):
@@ -67,7 +66,15 @@ def load(name, path):
 def stubbed(name, path, cfg):
     m = load(name, path)
     m.pr_state = lambda d, b=cfg["base"]: (b, "CLEAN")
-    m.not_green = (lambda *a, **k: "") if cfg["green"] else (lambda *a, **k: "red")
+    def not_green(ref, repo="", cwd=None, notes=None, seen=None):
+        if seen is not None:  # as the real one: the view and head that stale_guard reads next
+            seen.update(view={"baseRefName": cfg["base"], "number": 5}, head=None)
+        return "" if cfg["green"] else "red"
+
+    def stale_guard(h, sha):
+        STALE_CALLS[0] += 1
+        return "" if cfg["fresh"] else "stale (stub)"
+    m.not_green, m.stale_guard = not_green, stale_guard
     m.unpinned_fork = (lambda d: "o/r (fork of u/r)") if cfg["fork"] else (lambda d: None)
     m.draft_mode = lambda *a, **k: False
     m.fb_log = lambda *a, **k: None
@@ -160,8 +167,11 @@ def main():
     for key in ALLOWED_FLIPS.keys() - flipped:  # the list stays exact: an entry that no longer flips is removed
         print(f"STALE allowed flip (no input flips it): {key!r}")
     print(f"inputs={len(seen)} comparisons={len(seen) * len(CONFIGS)} lost={len(lost)} crashed={len(crashed)} "
-          f"new_blocks={gained} allowed_flips={len(ALLOWED_FLIPS)} wall={time.monotonic() - t0:.1f}s")
-    if lost or crashed or ALLOWED_FLIPS.keys() - flipped:
+          f"new_blocks={gained} allowed_flips={len(ALLOWED_FLIPS)} freshness_calls={STALE_CALLS[0]} "
+          f"wall={time.monotonic() - t0:.1f}s")
+    if not STALE_CALLS[0]:
+        print("FAIL: no input reached stale_guard, so parity does not cover the freshness path")
+    if lost or crashed or ALLOWED_FLIPS.keys() - flipped or not STALE_CALLS[0]:
         sys.exit(1)
 
 
