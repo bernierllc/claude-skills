@@ -423,6 +423,14 @@ class Hook(Base):
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertEqual([x for x in os.listdir(r.dir / ".git") if x.startswith("plan-labels.")], [])
 
+    def test_mkdir_killed_after_making_the_directory_does_not_leave_it(self):
+        r = self.vendored_repo()
+        real = __import__("shutil").which("mkdir")
+        mk = f'#!/bin/sh\n"{real}" "$@"\nexit 143\n'  # the directory exists and mkdir reports death by signal
+        p = self.run_hook(r, self.tool_path(mkdir=mk))
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual([x for x in os.listdir(r.dir / ".git") if x.startswith("plan-labels.")], [])
+
     def test_a_taken_name_that_mkdir_refuses_is_not_cleaned_up(self):
         r = self.vendored_repo()
         real = __import__("shutil").which("mkdir")
