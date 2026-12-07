@@ -1,7 +1,7 @@
 ---
 name: plan-labels
 description: Use when a repo keeps plan files (plans/, .plans/, docs/**/plans/, packages/*/plans/) and needs every plan to carry a valid status label, an owner and a ROADMAP link, when wiring the plan-label lint into a repo's CI and pre-commit hook, or when a commit or CI run fails with a `[status]`, `[owner]`, `[done]`, `[listed]`, `[label-location]` or `[pseudo-label]` plan-labels error. One stdlib Python check, run whole-tree in CI and on the git index at pre-commit, with a --report mode for sweeps.
-version: 1.1.3
+version: 1.2.0
 author: Bernier LLC
 ---
 
@@ -113,6 +113,28 @@ Limit: a different pre-commit hook that changes the index after this one has run
 ## A repo that already validates plans
 
 Some repos have their own plan validator (a `check-plan-sync` style script that syncs plans to a tracker). Keep it for what only it knows (tracker ids, sync state), and delete its copies of the rules above in the same PR that wires this check in. Two checks enforcing one rule drift apart and block where nobody is looking.
+
+## Grouping Dependabot updates
+
+By default Dependabot opens one PR per action per workflow file, and every one of those PRs restarts CI and review. Grouping folds them into one PR. This is documentation only: `install-workflow.py` never writes `.github/dependabot.yml`, so add it yourself. The comment names every workflow file the installer writes (a `tests` check fails when this list falls behind the installer).
+
+```yaml
+# .github/dependabot.yml
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      # One PR for every action bump in the workflow file this skill installs:
+      #   .github/workflows/plan-labels.yml
+      github-actions:
+        patterns:
+          - "*"
+```
+
+If the file already has a `github-actions` entry, add only the `groups:` block to it.
 
 ## Updating
 
