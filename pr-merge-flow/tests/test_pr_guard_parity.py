@@ -110,9 +110,10 @@ def main():
     pairs = [(stubbed(f"old{i}", work / "old.py", c), stubbed(f"new{i}", SKILL / "scripts" / "pr-guard.py", c))
              for i, c in enumerate(CONFIGS)]
     seen, lost, crashed, gained, flipped = set(), [], [], 0, set()
+    ansi_gained = 0  # new blocks on inputs with a $'...' or $"..." word: the names_gh_merge fuzz tables
 
     def compare(cmd, cwd):
-        nonlocal gained
+        nonlocal gained, ansi_gained
         if not isinstance(cmd, str) or (cmd, cwd) in seen:
             return
         seen.add((cmd, cwd))
@@ -130,6 +131,7 @@ def main():
             if was and not now:
                 (flipped.add(key) if key in ALLOWED_FLIPS else lost.append((cmd, cwd, cfg)))
             gained += now and not was
+            ansi_gained += now and not was and ("$'" in cmd or '$"' in cmd)
 
     def replay(test_file, guard):
         """Run a test file against `guard`, recording every command it hands a guard function (not the
@@ -167,7 +169,7 @@ def main():
     for key in ALLOWED_FLIPS.keys() - flipped:  # the list stays exact: an entry that no longer flips is removed
         print(f"STALE allowed flip (no input flips it): {key!r}")
     print(f"inputs={len(seen)} comparisons={len(seen) * len(CONFIGS)} lost={len(lost)} crashed={len(crashed)} "
-          f"new_blocks={gained} allowed_flips={len(ALLOWED_FLIPS)} freshness_calls={STALE_CALLS[0]} "
+          f"new_blocks={gained} new_blocks_ansi_quoted={ansi_gained} allowed_flips={len(ALLOWED_FLIPS)} freshness_calls={STALE_CALLS[0]} "
           f"wall={time.monotonic() - t0:.1f}s")
     if not STALE_CALLS[0]:
         print("FAIL: no input reached stale_guard, so parity does not cover the freshness path")

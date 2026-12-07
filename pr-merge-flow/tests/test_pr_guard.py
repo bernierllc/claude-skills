@@ -1256,9 +1256,10 @@ def promo(cmd=PROMO, rollup=ok + [APP_GUARD], fresh=_R(0, "guard check fresh"), 
 # Fresh: one open PR on the head, the script exits 0. Exact argv and environment per the handoff.
 res, runs, paths = promo()
 assert res is None, res
-assert len(runs) == 1, runs
-assert runs[0][1] == [g.sys.executable, str(g.FRESHNESS_SCRIPT), "--pr", "5", "--head-sha", HEAD_SHA], runs
-assert (runs[0][2]["REPO"], runs[0][2]["GH_HOST"]) == ("o/r", "github.com"), runs
+# Failure messages name argv and the two env keys only: never the child environment (it holds tokens).
+assert len(runs) == 1, len(runs)
+assert runs[0][1] == [g.sys.executable, str(g.FRESHNESS_SCRIPT), "--pr", "5", "--head-sha", HEAD_SHA], runs[0][1]
+assert (runs[0][2]["REPO"], runs[0][2]["GH_HOST"]) == ("o/r", "github.com"), (runs[0][2].get("REPO"), runs[0][2].get("GH_HOST"))
 assert runs[0][3] == g.FRESHNESS_SCRIPT.parent, runs[0][3]  # runs from its install dir, never the checkout
 assert "repos/o/r/pulls?state=open&per_page=100" in paths, paths
 assert promo("gh pr merge 5 -m --match-head-commit " + HEAD_SHA)[0] is None  # -m is --merge
@@ -1303,7 +1304,7 @@ finally:
 g.os.environ["CHECKS_APP_ID"] = "99"
 try:
     res, runs, _ = promo(rollup=ok)
-    assert res is None and len(runs) == 1 and runs[0][2]["CHECKS_APP_ID"] == "99", (res, runs)
+    assert res is None and len(runs) == 1 and runs[0][2]["CHECKS_APP_ID"] == "99", (res, len(runs), runs and runs[0][2].get("CHECKS_APP_ID"))
 finally:
     del g.os.environ["CHECKS_APP_ID"]
 # A squash or rebase merge into main is not a promotion: neither check runs, whatever the script would say.
@@ -1409,7 +1410,7 @@ _LOCALE = ('$"gh" pr merge 5 --merge --match-head-commit=' + HEAD_SHA,
            "\\gh pr merge 5 --merge --match-head-commit=" + HEAD_SHA)
 for cmd in _LOCALE:
     res, runs, paths = promo(cmd)
-    assert res and "run the merge on its own" in res and not runs and not paths, (cmd, res, runs, paths)
+    assert res and "run the merge on its own" in res and not runs and not paths, (cmd, res, len(runs), paths)
 assert g.names_gh_merge("gh pr comment 5 --body 'will merge after CI'") and not g.names_gh_merge("gh pr view 5 --json mergeStateStatus")
 assert g.check("gh pr comment 5 --body 'will merge after CI'", "/r") is None  # one plain gh call: read exactly
 assert "run the merge on its own" in (g.check("echo merge && gh pr view 5", "/r") or "")
@@ -1436,7 +1437,7 @@ for cmd in _ANSI15:
 import itertools
 _FORMS = (lambda c: c, lambda c: "\\x%02x" % ord(c), lambda c: "\\%03o" % ord(c), lambda c: "\\u%04x" % ord(c),
           lambda c: "\\U%08x" % ord(c), lambda c: c.upper())
-_TAILS = ("", "\\c@", "\\0", "\\x", "\\u", "\\c", "\\")
+_TAILS = ("", "\\c@", "\\0", "\\x", "\\u", "\\c")  # a lone `\` before the closing quote leaves it unterminated
 for w in ("gh", "merge"):
     for forms, tail in itertools.product(itertools.product(_FORMS, repeat=2), _TAILS):
         spelled = "$'" + "".join(forms[i % 2](c) for i, c in enumerate(w)) + tail + "'"
@@ -1455,6 +1456,34 @@ for cmd in _ANSI15[:3]:
               capture_output=True, text=True, timeout=20, cwd=str(_home),
               env={"PATH": "/usr/bin:/bin", "HOME": str(_home), "CLAUDE_PROJECT_DIR": str(_home), "AGENT_FEEDBACK_BIN": ""})
     assert _r.returncode == 2 and "run the merge on its own" in _r.stderr, (cmd, _r.returncode, _r.stderr)
+# Round 16 (R4 batch 4 P1): an escape that cuts the word short (NUL in any spelling) drops everything after it,
+# so `$'gh\0junk'` runs gh. Literal text before AND after every escape spelling, inside the `$'...'` and outside
+# it, with gh and merge each in turn: each one names gh and merge, so each refuses. 49fada3 let these through.
+_ESC16 = ("\\0", "\\00", "\\000", "\\c@", "\\c`", "\\x00", "\\x0", "\\u0000", "\\u0", "\\U00000000", "\\U0",
+          "\\x67", "\\147", "\\n", "\\\\", "\\'", "\\c", "\\x", "\\q")  # a lone trailing backslash is an unterminated quote: Bash runs nothing
+_ANSI16 = ("$'gh\\0junk' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
+           "$'gh\\c@junk' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
+           "$'gh\\x00junk' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
+           "$'gh\\u0000junk' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
+           "gh pr $'merge\\0junk' 5 --merge --match-head-commit=" + HEAD_SHA)
+_n16 = 0
+for w, pre, suf, esc in itertools.product(("gh", "merge"), ("", "x", "g"), ("", "junk", "h", "-x"), _ESC16):
+    for spelled in ("$'" + pre + w + esc + suf + "'", pre + w + "$'" + esc + "'" + suf,
+                    "$'" + pre + w + "'$'" + esc + suf + "'", pre + "$'" + w + esc + "'" + suf):
+        cmd = (spelled + " pr merge 5" if w == "gh" else "gh pr " + spelled + " 5") + " --merge --match-head-commit=" + HEAD_SHA
+        assert g.names_gh_merge(cmd), cmd
+        assert "run the merge on its own" in (g.check(cmd, "/r") or ""), cmd
+        _n16 += 1
+assert _n16 == 2 * 3 * 4 * len(_ESC16) * 4, _n16
+for cmd in _ANSI16:
+    assert g.names_gh_merge(cmd), cmd
+    _r = _run([g.sys.executable, str(Path(__file__).parent.parent / "scripts" / "pr-guard.py")],
+              input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(_home)}),
+              capture_output=True, text=True, timeout=20, cwd=str(_home),
+              env={"PATH": "/usr/bin:/bin", "HOME": str(_home), "CLAUDE_PROJECT_DIR": str(_home), "AGENT_FEEDBACK_BIN": ""})
+    assert _r.returncode == 2 and "run the merge on its own" in _r.stderr, (cmd, _r.returncode, _r.stderr)
+# Accepted limit (fail closed, documented in names_gh_merge): gh and merge in a comment or one quoted argument.
+assert g.names_gh_merge("git status # gh merge") and g.names_gh_merge("printf %s 'gh pr merge'")
 # Round 9: case-insensitive APFS runs `GH` as gh, so the name check ignores case.
 assert "never bypass" in merge("GH pr merge 5 --admin --squash", rollup=ok)
 for cmd in ("GH" + PROMO[2:], "/opt/homebrew/bin/Gh" + PIN[2:]):

@@ -643,23 +643,26 @@ def merge_alone(cmd):
 
 def names_gh_merge(cmd):
     """True when the command's text could spell the words `gh` and `merge`, as two separate words, in any quoting
-    (rounds 14-15, design reset). A merge has to pass merge_alone() before anything else reads it, so a spelling the
-    word parser misreads (`$"gh" pr merge`, `$'\\x67h'`, `$'gh\\c@'`, `g''h`, `\\gh`) is refused, not missed.
-    Round 15: nothing is decoded, so no decoder can be wrong. Every escape inside `$'...'` (`\\c@`, `\\0`, `\\x`,
-    `\\u`, `\\155`, an incomplete one) becomes a wildcard `*` that can stand for any text, and every `$"..."` adds
-    one (a message catalog can translate it into anything) while keeping its text. Then the remaining quotes,
-    backslashes, NULs and line continuations are dropped and a word can be `gh` when its letters and wildcards
-    could match it (`*h`, `g*`, `*`). In doubt, it refuses.
+    (rounds 14-16, design reset). A merge has to pass merge_alone() before anything else reads it, so a spelling the
+    word parser misreads (`$"gh" pr merge`, `$'\\x67h'`, `$'gh\\0junk'`, `g''h`, `\\gh`) is refused, not missed.
+    Round 16: nothing is decoded and no escape is classified. A word that holds a `$"..."` (a message catalog can
+    translate it into anything) or a `$'...'` with any backslash in it (`\\0`, `\\c@`, `\\x00`, `\\u0000` cut the
+    word short; the others change letters) becomes one wildcard `*` as a whole, with the text before and after it,
+    so no prefix, suffix or truncation of it can be missed: such a word can be `gh` or `merge`. A `$'...'` with no
+    backslash is plain text. Then quotes, backslashes, NULs and line continuations are dropped and every other word
+    is compared literally. In doubt, it refuses.
+    shortcut: over-refuses (fails closed) when gh and merge sit in a comment or inside one quoted argument
+    (`git status # gh merge`, `printf %s 'gh pr merge'`): telling those apart needs a shell tokenizer, and rounds
+    7-15 showed this check must not depend on one. Upgrade only with a real Bash parser.
     shortcut: a word built at run time (`$G`, `$(printf gh)`, eval, `bash -c`) is not seen; the guard reads text."""
     def seg(m):
         t = m.group(0)
-        if t.startswith('$"'):
-            return " \x01 " + t[2:].rstrip('"') + " \x01 "
-        return re.sub(r"\\(?:c.?|x[0-9A-Fa-f]{0,2}|u[0-9A-Fa-f]{0,4}|U[0-9A-Fa-f]{0,8}|[0-7]{1,3}|.?)", "\x01",
-                      t[2:-1] if t.endswith("'") and len(t) > 2 else t[2:], flags=re.S)
-    text = re.sub(r"\$'(?:\\.|[^'\\])*'?|\$\"(?:\\.|[^\"\\])*\"?", seg, cmd.replace("\x01", ""), flags=re.S)
+        if t.startswith('$"') or "\\" in t:
+            return "\x02"
+        return t[2:-1] if t.endswith("'") and len(t) > 2 else t[2:]
+    text = re.sub(r"\$'(?:\\.|[^'\\])*'?|\$\"(?:\\.|[^\"\\])*\"?", seg, cmd.replace("\x02", ""), flags=re.S)
     text = re.sub(r"[\\'\"$`\x00]", "", re.sub(r"\\\r?\n", "", text)).lower()
-    words = [w.replace("\x01", "*") for w in re.findall(r"[\w\x01-]+", text)]  # a literal * is no wildcard
+    words = ["*" if "\x02" in w else w for w in re.findall(r"[\w\x02-]+", text)]
     hits = [(fnmatch.fnmatchcase("gh", w), fnmatch.fnmatchcase("merge", w)) for w in words]
     return any(g for g, _ in hits) and any(m for i, (_, m) in enumerate(hits)
                                            if any(g for j, (g, _) in enumerate(hits) if j != i))
