@@ -202,6 +202,37 @@ class Hook(Base):
         p = self.commit(r)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
+    def test_unstaged_checker_edit_cannot_change_the_result(self):
+        r = self.vendored_repo()
+        self.install_hook(r)
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        (r.dir / ".claude/skills/plan-labels/scripts/check-plan-labels.py").write_text("raise SystemExit(0)\n")
+        p = self.commit(r)
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("[status]", p.stderr)
+
+    def test_staged_checker_is_the_one_that_runs(self):
+        r = self.vendored_repo()
+        self.install_hook(r)
+        r.write({".claude/skills/plan-labels/scripts/check-plan-labels.py": "import sys\nprint('staged copy', sys.argv[1:], file=sys.stderr)\n"})
+        r.git("add", "-A")
+        (r.dir / ".claude/skills/plan-labels/scripts/check-plan-labels.py").write_text("raise SystemExit(1)\n")
+        p = self.commit(r)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("staged copy ['--staged']", p.stderr)
+
+    def test_staged_checker_deletion_falls_back_to_head(self):
+        r = self.vendored_repo()
+        self.install_hook(r)
+        r.git("rm", "-q", ".claude/skills/plan-labels/scripts/check-plan-labels.py")
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        git_dir = os.path.dirname(os.popen("command -v git").read().strip())
+        p = self.commit(r, path_env=f"{git_dir}:/usr/bin:/bin")  # no aec: only HEAD's copy can block this
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("[status]", p.stderr)
+
     def test_no_copy_and_no_aec_fails_with_install_hint(self):
         r = self.marker_only_repo()
         self.install_hook(r)
@@ -257,6 +288,25 @@ class Hook(Base):
                 self.assertIn(msg, p.stderr)
                 if ok:
                     r.git("reset", "-q", "--soft", "HEAD~1")
+
+
+class Workflow(unittest.TestCase):
+    """The CI template: checkout pinned by commit and holding no token, since the checker reads only local files."""
+
+    def test_checkout_is_pinned_and_keeps_no_credentials(self):
+        import re
+        lines = (SKILL / "templates/plan-labels.yml").read_text().splitlines()
+        uses = [i for i, l in enumerate(lines) if "uses:" in l]
+        self.assertTrue(uses)
+        for i in uses:
+            self.assertRegex(lines[i], r"uses: actions/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
+            step = []
+            for l in lines[i + 1:]:
+                if re.match(r"\s*- ", l):
+                    break
+                step.append(l.strip())
+            self.assertIn("with:", step)
+            self.assertTrue(any(re.match(r"persist-credentials: false\b", s) for s in step), step)
 
 
 class Enable(Base):

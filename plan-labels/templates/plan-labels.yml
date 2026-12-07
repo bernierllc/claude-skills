@@ -33,6 +33,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # the checker reads only local files
       - name: Check plan labels (whole tree)
         run: python3 .claude/skills/plan-labels/scripts/check-plan-labels.py
