@@ -369,6 +369,17 @@ class Hook(Base):
         p = self.run_hook(r, self.tool_path(rmdir=f'#!/bin/sh\n"{real}" "$@"\nkill -TERM $PPID\n'))
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
 
+    def test_checker_is_not_started_when_a_signal_lands_while_it_is_being_read(self):
+        r = self.vendored_repo()
+        real_git = __import__("shutil").which("git")
+        ran = r.dir / "checker-ran"
+        git = (f'#!/bin/sh\n"{real_git}" "$@"; rc=$?\n'
+               f'[ "$1" = cat-file ] && kill -TERM $PPID\nexit $rc\n')
+        py = f'#!/bin/sh\n: > "{ran}"\nexit 0\n'
+        p = self.run_hook(r, self.tool_path(git=git, python3=py))
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertFalse(ran.exists(), "the checker ran after a signal was recorded")
+
     def test_temp_checker_is_removed_on_a_normal_exit(self):
         r = self.vendored_repo()
         r.write({"plans/b.md": plan(), "plans/ROADMAP.md": "- [a](a.md)\n- [b](b.md)\n"})
