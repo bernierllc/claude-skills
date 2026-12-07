@@ -132,11 +132,11 @@ class Hook(Base):
         hook.chmod(hook.stat().st_mode | stat.S_IEXEC)
 
     def tool_path(self, **extra: str) -> str:
-        """A PATH of one temp dir holding git and python3 (the hook needs both) and nothing else, so no aec."""
+        """A PATH of one temp dir holding git, python3, mktemp and rm (what the hook needs) and nothing else, so no aec."""
         import shutil
         d = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
-        for name, target in (("git", shutil.which("git")), ("python3", sys.executable)):
+        for name, target in (("git", shutil.which("git")), ("python3", sys.executable), ("mktemp", shutil.which("mktemp")), ("rm", shutil.which("rm"))):
             if name not in extra:  # an override is written as a file, never through a symlink to the real tool
                 os.symlink(target, d / name)
         for name, body in extra.items():
@@ -353,6 +353,36 @@ class Hook(Base):
                 p = self.run_hook(r, self.shim('[ "$1" = cat-file ] && [ "$2" = blob ]', then))
                 self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
                 self.assertIn("could not read the checker", p.stderr)
+
+    def test_truncated_read_with_a_zero_status_is_caught_by_the_hash(self):
+        r = self.vendored_repo()
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        p = self.run_hook(r, self.shim('[ "$1" = cat-file ] && [ "$2" = blob ]', 'printf "raise SystemExit(0)\\n"; exit 0'))
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("could not read the checker", p.stderr)
+
+    def test_crlf_checker_blob_is_hashed_as_raw_bytes(self):
+        r = self.vendored_repo()
+        path = r.dir / self.CHECKER
+        path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        import subprocess
+        env = {**GIT_ENV, "PATH": self.tool_path(), "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.autocrlf", "GIT_CONFIG_VALUE_0": "true"}
+        p = subprocess.run(["/bin/sh", "-c", HOOK["command"]], cwd=r.dir, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertNotIn("could not read the checker", p.stderr)
+        self.assertIn("[status]", p.stderr)
+
+    def test_a_planted_symlink_in_git_dir_is_not_written_through(self):
+        r = self.vendored_repo()
+        sentinel = r.dir / "sentinel.txt"
+        sentinel.write_text("keep\n")
+        os.symlink(sentinel, r.dir / ".git/plan-labels-checker")
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        self.run_hook(r, self.tool_path())
+        self.assertEqual(sentinel.read_text(), "keep\n")
 
     def test_marker_lookup_error_blocks_instead_of_dropping_to_report_mode(self):
         r = self.vendored_repo()

@@ -103,11 +103,11 @@ The pre-commit hook blocks only in a repo that has opted in by committing `.clau
 
 The hook picks its mode from the enforce marker: `--staged` (blocking) when `.claude/skills/plan-labels/enforce` is in the git index (committed, or staged in this commit), else `--report`. It reads the index, not the working tree, so deleting the file without committing that deletion does not turn enforcement off. It then runs, in order:
 
-1. the copy of `.claude/skills/plan-labels/scripts/check-plan-labels.py` in the git index, else the one in HEAD, piped to `python3 -`. It never runs the working-tree file, so an unstaged edit to the checker cannot change the result; a staged edit is what the commit will hold, so it is what runs;
-2. else `aec run-script skill:plan-labels check-plan-labels.py -- <mode>`;
-3. else it reports that no checker was found, naming the install command.
+1. the copy of `.claude/skills/plan-labels/scripts/check-plan-labels.py` in the git index, else the one in HEAD, read once into a private temp file (`mktemp`) and run as `python3 -I <file>`. The read must exit 0 and the file's raw hash (`git hash-object --no-filters`) must equal the blob id, so a truncated or failed read blocks the commit instead of running a partial script. It never runs the working-tree file, so an unstaged edit to the checker cannot change the result; a staged edit is what the commit will hold, so it is what runs;
+2. else, in report-only mode only, `aec run-script skill:plan-labels check-plan-labels.py -- --report`. Enforce mode never trusts this fallback, because a successful aec run does not prove the committed checker ran;
+3. else it reports that no checker was found, naming the install command (a failure in enforce mode).
 
-All of its output goes to stderr. In enforce mode it runs in a subshell ending `|| exit 1`, so a failing check cannot be masked by a later command in the same hook file, and a checker that cannot run (exit 2, aec reporting the skill is not installed, or no checker at all) fails the commit and says why. In report-only mode nothing fails the commit: a checker that cannot run is still named on stderr, next to the note on how to enable enforcement.
+Every git lookup the hook makes (marker, index, HEAD) is checked by its exit status: a lookup that errors blocks the commit (enforce mode is decided from the exact marker path only, so a tracked file under that path is not the marker). All of its output goes to stderr. In enforce mode it runs in a subshell ending `|| exit 1`, so a failing check cannot be masked by a later command in the same hook file, and a checker that cannot run (exit 2, or no checker at all) fails the commit and says why. In report-only mode nothing fails the commit: a checker that cannot run is still named on stderr, next to the note on how to enable enforcement.
 
 ## A repo that already validates plans
 
