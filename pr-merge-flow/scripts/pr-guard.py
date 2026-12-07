@@ -700,7 +700,11 @@ def unpinned_fork(cwd):
 GREEN = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 MERGE_FLAGS_WITH_VALUE = {"-t", "-b", "-F", "-A", "-R", "--subject", "--body", "--body-file",
                           "--author-email", "--match-head-commit", "--repo"}
+<<<<<<< Updated upstream
 STATUS_READS = {("pr", "checks"), ("pr", "view"), ("pr", "status"), ("run", "view"), ("run", "watch"), ("run", "list")}
+=======
+STATUS_QUERY = re.compile(r"^(?i:gh)\b.*\b(pr (checks|view|status)|run (view|watch|list))\b")
+>>>>>>> Stashed changes
 
 
 def merge_args(argv):

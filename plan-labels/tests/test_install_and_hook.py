@@ -445,7 +445,7 @@ class Hook(Base):
     def test_a_replace_ref_does_not_change_a_manual_staged_check(self):
         import subprocess
         r = self.vendored_repo()
-        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.write({"plans/b.md": "# no frontmatter\n", "plans/ROADMAP.md": "- [a](a.md)\n- [b](b.md)\n"})  # listed, so only the blob is wrong
         r.git("add", "-A")
         bad = r.git("rev-parse", ":plans/b.md").stdout.strip()
         good = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=r.dir, env=GIT_ENV, capture_output=True, text=True,
