@@ -93,6 +93,13 @@ def git(*args: str, input: bytes | None = None) -> bytes:
     return p.stdout
 
 
+def names(out: bytes) -> set[str]:
+    """NUL-separated git paths. A path git stores as raw bytes that are not UTF-8 is kept (surrogateescape), never an
+    error: a repo may hold such a file anywhere, so it must not stop a commit that touches no plan. A name under a
+    scan root is still checked like any other path."""
+    return {p for p in out.decode("utf-8", errors="surrogateescape").split("\0") if p}
+
+
 class IndexTree:
     """The tree the next commit will produce, as one tree id from `git write-tree` (an intent-to-add entry is not in
     it). Paths, contents and the set of touched paths all come from that id and the HEAD tree id resolved beside it, so
@@ -101,7 +108,7 @@ class IndexTree:
     def __init__(self):
         self.tree = git("write-tree").decode().strip()
         self.base = head_tree()
-        self.files = {p for p in git("ls-tree", "-r", "-z", "--name-only", self.tree).decode().split("\0") if p}
+        self.files = names(git("ls-tree", "-r", "-z", "--name-only", self.tree))
         self._cache: dict[str, str] = {}
 
     def exists(self, path: str) -> bool:
@@ -114,13 +121,12 @@ class IndexTree:
 
     def changed(self) -> set[str]:
         """Paths that differ between the HEAD tree and this tree."""
-        out = git("diff-tree", "-r", "--name-only", "--no-renames", "-z", self.base, self.tree).decode()
-        return {p for p in out.split("\0") if p}
+        return names(git("diff-tree", "-r", "--name-only", "--no-renames", "-z", self.base, self.tree))
 
     def base_version(self, path: str) -> str | None:
         """The HEAD tree's copy of `path`, or None when it has none. A git failure raises, so a read error never looks
         like an absent file."""
-        if path not in git("ls-tree", "--name-only", "-z", self.base, "--", path).decode().split("\0"):
+        if path not in names(git("ls-tree", "--name-only", "-z", self.base, "--", path)):
             return None
         return universal_newlines(git("show", f"{self.base}:{path}").decode("utf-8", errors="replace"))
 
