@@ -121,8 +121,19 @@ def blob(spec: str) -> str:
 
 
 def head_version(path: str) -> str | None:
-    p = subprocess.run(["git", "show", f"HEAD:{path}"], capture_output=True)
-    return universal_newlines(p.stdout.decode("utf-8", errors="replace")) if p.returncode == 0 else None
+    """HEAD's copy of `path`, or None when HEAD (unborn) or the path does not exist. A git failure raises, so a read
+    error never looks like an absent file."""
+    try:
+        unborn = subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], capture_output=True)
+    except OSError as e:
+        raise CheckError(f"cannot run git: {e}") from e
+    if unborn.returncode == 1:
+        return None
+    if unborn.returncode != 0:
+        raise CheckError(f"git rev-parse HEAD failed: {unborn.stderr.decode(errors='replace').strip()}")
+    if path not in git("ls-tree", "--name-only", "-z", "HEAD", "--", path).decode().split("\0"):
+        return None
+    return universal_newlines(git("show", f"HEAD:{path}").decode("utf-8", errors="replace"))
 
 
 # ---------- classification ----------

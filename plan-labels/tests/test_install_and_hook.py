@@ -243,15 +243,13 @@ class Hook(Base):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("staged copy ['--staged']", p.stderr)
 
-    def test_staged_checker_deletion_falls_back_to_head(self):
+    def test_staged_checker_deletion_with_the_marker_kept_is_blocked_even_for_clean_plans(self):
         r = self.vendored_repo()
         self.install_hook(r)
         r.git("rm", "-q", ".claude/skills/plan-labels/scripts/check-plan-labels.py")
-        r.write({"plans/b.md": "# no frontmatter\n"})
-        r.git("add", "-A")
-        p = self.commit(r, path_env=self.tool_path())  # no aec: only HEAD's copy can block this
+        p = self.commit(r, path_env=self.tool_path())  # clean plans: only the missing checker can block this
         self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertIn("[status]", p.stderr)
+        self.assertIn("no checker found", p.stderr)
 
     def test_unreadable_checker_blob_fails_closed(self):
         r = self.vendored_repo()
@@ -415,19 +413,62 @@ class Hook(Base):
         r = self.vendored_repo()
         r.write({"plans/b.md": "# no frontmatter\n"})
         r.git("add", "-A")
-        # Only the hook's own marker lookup fails, so the checker's own git calls still work.
-        p = self.run_hook(r, self.shim(f'[ "$1" = ls-files ] && [ "$3" = {MARKER} ]', "exit 128"))
+        # Only the hook's own marker lookup fails (the ls-tree of the marker path), so the checker's git calls still work.
+        p = self.run_hook(r, self.shim(f'[ "$1" = ls-tree ] && [ "$4" = {MARKER} ]', "exit 128"))
         self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("could not tell whether", p.stderr)
         self.assertNotIn("report only", p.stderr)
 
-    def test_staged_checker_lookup_error_does_not_fall_back_to_head(self):
+    def test_tree_read_error_blocks(self):
+        r = self.vendored_repo()
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        p = self.run_hook(r, self.shim('[ "$1" = write-tree ]', "exit 128"))
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("could not read the index", p.stderr)
+
+    def test_checker_lookup_error_blocks_and_never_falls_back_to_head(self):
         r = self.vendored_repo()
         r.write({self.CHECKER: "raise SystemExit(7)\n"})  # the checker being committed; HEAD's copy would pass
         r.git("add", "-A")
-        p = self.run_hook(r, self.shim(f'[ "$1" = ls-files ] && [ "$3" = {self.CHECKER} ]', "exit 128"))
+        p = self.run_hook(r, self.shim(f'[ "$1" = ls-tree ] && [ "$4" = {self.CHECKER} ]', "exit 128"))
         self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertIn("could not list the index", p.stderr)
+        self.assertIn("could not list the commit tree", p.stderr)
+
+    def test_a_symlink_checker_is_not_run_as_python(self):
+        r = self.vendored_repo()
+        path = r.dir / self.CHECKER
+        path.unlink()
+        os.symlink("pass", path)  # the blob holds the text `pass`; python would run it and exit 0
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        p = self.run_hook(r, self.tool_path())
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("not a regular file", p.stderr)
+
+    def test_case_variant_marker_entry_does_not_hide_the_marker(self):
+        r = self.vendored_repo()
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        sha = __import__("subprocess").run(["git", "hash-object", "-w", "--stdin"], cwd=r.dir, env=GIT_ENV, input="x\n",
+                                           capture_output=True, text=True).stdout.strip()
+        r.git("update-index", "--add", "--cacheinfo", f"100644,{sha},{MARKER.replace('enforce', 'ENFORCE')}")  # index-only, so a case-insensitive disk cannot merge the two
+        r.git("add", "plans/b.md")
+        import subprocess
+        env = {**GIT_ENV, "PATH": self.tool_path(), "GIT_ICASE_PATHSPECS": "1"}
+        p = subprocess.run(["/bin/sh", "-c", HOOK["command"]], cwd=r.dir, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("[status]", p.stderr)
+        self.assertNotIn("report only", p.stderr)
+
+    def test_intent_to_add_marker_does_not_enforce_a_commit_that_omits_it(self):
+        r = self.vendored_repo(enforce=False)
+        r.check("--enable")
+        r.git("add", "-N", MARKER)  # listed in the index as an empty entry; the commit will not contain it
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "plans/b.md")
+        p = self.run_hook(r, self.tool_path())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("report only", p.stderr)
 
     def test_a_tracked_file_under_the_marker_path_is_not_the_marker(self):
         r = self.vendored_repo(enforce=False)
@@ -437,6 +478,16 @@ class Hook(Base):
         p = self.commit(r)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("report only", p.stderr)
+
+    def test_a_failed_head_read_in_the_checker_is_an_error_not_an_absent_file(self):
+        r = self.repo({**GOOD, "plans/ROADMAP.md": "- [a](a.md)\n- [r](r-spec.md)\n", "plans/r-spec.md": "# spec\n"})
+        r.write({"plans/ROADMAP.md": "- [a](a.md)\n"})  # drops the only link to an unchanged reference doc
+        r.git("add", "-A")
+        control = r.check("--staged")
+        self.assertEqual(control.returncode, 1, control.stdout + control.stderr)
+        self.assertIn("[listed]", control.stdout)
+        p = r.check("--staged", env={**GIT_ENV, "PATH": self.shim('[ "$1" = ls-tree ] && [ "$4" = HEAD ]', "exit 128")})
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)  # the check could not run: never read as clean
 
     def test_checker_runs_in_isolated_mode(self):
         r = self.vendored_repo()
