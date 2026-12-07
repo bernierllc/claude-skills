@@ -337,9 +337,9 @@ updates:
           - "*"
 ```
 
-The files listed in the comment are generated, and Dependabot edits them like any other workflow: its action bump makes `doctor-review-gate.py --strict` exit 1, because an installed file now differs from its template. In a grouped PR, revert the edit to those files before you merge it. The bump itself ships upstream, as a new version of this skill (the templates pin each action by commit SHA), and reaches you by re-vendoring with `install-workflow.py --force`. An `ignore:` entry for `actions/create-github-app-token`, which only the installed files use, stops Dependabot proposing that bump. `actions/checkout` is shared with your own workflows, so it cannot be ignored without freezing them; when the doctor workflow is installed, a PR that bumps it touches that file too.
+The files listed in the comment are generated, and Dependabot edits them like any other workflow: its action bump makes `doctor-review-gate.py --strict` exit 1, because an installed file now differs from its template (the doctor compares the Security Refresh workflow only while the security scan marker exists). In a grouped PR, revert the edit to those files before you merge it. The bump itself ships upstream, as a new version of this skill (the templates pin each action by commit SHA), and reaches you by re-vendoring with `install-workflow.py --force`. An `ignore:` entry for `actions/create-github-app-token`, which only the installed files use, stops Dependabot proposing that bump. `actions/checkout` is shared with your own workflows, so it cannot be ignored without freezing them; when the doctor workflow is installed, a PR that bumps it touches that file too.
 
-If the file already has a `github-actions` entry, put the `github-actions:` group with its `patterns` under that entry's existing `groups:` key. A second `groups:` key in one entry is a duplicate YAML key. If the file has no such entry, add the whole entry above.
+If the file already has a `github-actions` entry with no `groups:` key, add `groups:` to that entry with the `github-actions:` group and its `patterns` under it. If the entry already has a `groups:` key, put the group under that key: a second `groups:` key in one entry is a duplicate YAML key. If the file has no such entry, add the whole entry above.
 
 ## Apply across your repos
 
