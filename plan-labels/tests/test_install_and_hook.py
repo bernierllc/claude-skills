@@ -132,11 +132,11 @@ class Hook(Base):
         hook.chmod(hook.stat().st_mode | stat.S_IEXEC)
 
     def tool_path(self, **extra: str) -> str:
-        """A PATH of one temp dir holding git, python3, mktemp, rm and rmdir (what the hook needs) and nothing else, so no aec."""
+        """A PATH of one temp dir holding git, python3, mkdir, rm and rmdir (what the hook needs) and nothing else, so no aec."""
         import shutil
         d = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
-        for name, target in (("git", shutil.which("git")), ("python3", sys.executable), ("mktemp", shutil.which("mktemp")), ("rm", shutil.which("rm")), ("rmdir", shutil.which("rmdir"))):
+        for name, target in (("git", shutil.which("git")), ("python3", sys.executable), ("mkdir", shutil.which("mkdir")), ("rm", shutil.which("rm")), ("rmdir", shutil.which("rmdir"))):
             if name not in extra:  # an override is written as a file, never through a symlink to the real tool
                 os.symlink(target, d / name)
         for name, body in extra.items():
@@ -316,20 +316,87 @@ class Hook(Base):
         self.assertIn("aec install skill plan-labels", p.stderr)
         self.assertNotIn("aec run-script", p.stderr)
 
-    def test_report_mode_aec_fallback_passes_exit_codes_through(self):
-        r = self.repo(GOOD)  # nothing vendored, no marker: report mode, so aec is allowed to run the check
+    def test_report_mode_never_runs_an_aec_fallback(self):
+        r = self.repo(GOOD)  # nothing vendored, no marker: report mode; the working tree must not supply a checker either
         self.install_hook(r)
         r.write({"plans/b.md": plan()})
         r.git("add", "-A")
-        for rc, ok, msg in ((0, True, ""), (1, False, ""), (2, False, "could not run (exit 2)")):
-            with self.subTest(rc=rc):
-                path_env = self.tool_path(aec=f"#!/bin/sh\necho \"aec $*\" >&2\nexit {rc}\n")
-                p = self.commit(r, path_env=path_env)
-                self.assertIn("run-script skill:plan-labels check-plan-labels.py -- --report", p.stderr)
-                self.assertNotIn("--staged", p.stderr)
-                self.assertEqual(p.returncode, 0, p.stderr)  # report mode never blocks the commit
-                self.assertIn(msg, p.stderr)
-                r.git("reset", "-q", "--soft", "HEAD~1")
+        ran = r.dir / "aec-ran"
+        p = self.commit(r, path_env=self.tool_path(aec=f"#!/bin/sh\ntouch '{ran}'\nexit 0\n"))
+        self.assertEqual(p.returncode, 0, p.stderr)  # report mode never blocks the commit
+        self.assertIn("no checker found", p.stderr)
+        self.assertNotIn("aec run-script", p.stderr)
+        self.assertFalse(ran.exists(), "the hook ran aec")
+
+    def test_temp_checker_is_removed_on_a_catchable_signal(self):
+        r = self.vendored_repo()
+        # The checker signals the hook's shell, which runs its trap once the foreground checker has returned.
+        r.write({".claude/skills/plan-labels/scripts/check-plan-labels.py": "import os, signal\nos.kill(os.getppid(), signal.SIGTERM)\n"})
+        r.git("add", "-A")
+        p = self.run_hook(r, self.tool_path())
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)  # a signalled check blocks the commit
+        self.assertEqual(list((r.dir / ".git").glob("plan-labels.*")), [], "the temp checker dir was left behind")
+
+    def test_temp_dir_is_removed_when_a_signal_lands_while_it_is_being_made(self):
+        r = self.vendored_repo()
+        real = __import__("shutil").which("mkdir")
+        # The signal arrives right after the directory exists, before any later step: the trap must already be in place.
+        p = self.run_hook(r, self.tool_path(mkdir=f'#!/bin/sh\n"{real}" "$@" || exit $?\nkill -TERM $PPID\n'))
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual(list((r.dir / ".git").glob("plan-labels.*")), [], "the temp checker dir was left behind")
+
+    def test_cleanup_never_follows_a_symlink_planted_at_the_temp_dir_name(self):
+        r = self.vendored_repo()
+        victim = r.dir / "victim"
+        victim.mkdir()
+        (victim / "check-plan-labels.py").write_text("keep\n")
+        # mkdir refuses (the name is taken by a symlink); the EXIT trap must not delete through it.
+        p = self.run_hook(r, self.tool_path(mkdir=f'#!/bin/sh\n/bin/ln -s "{victim}" "$3"\nexit 1\n'))
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertTrue((victim / "check-plan-labels.py").exists(), "cleanup deleted a file through a symlink")
+
+    def test_temp_dir_is_removed_when_a_signal_lands_during_cleanup(self):
+        r = self.vendored_repo()
+        real = __import__("shutil").which("rm")
+        # A signal after the file is removed and before rmdir must not skip rmdir.
+        p = self.run_hook(r, self.tool_path(rm=f'#!/bin/sh\n"{real}" "$@"\nkill -HUP $PPID\n'))
+        self.assertEqual(list((r.dir / ".git").glob("plan-labels.*")), [], p.stdout + p.stderr)
+
+    def test_a_signal_that_lands_during_cleanup_still_blocks_an_enforcing_commit(self):
+        r = self.vendored_repo()
+        real = __import__("shutil").which("rmdir")
+        # The decision is already made when cleanup runs: the cleanup itself must turn a recorded signal into exit 1.
+        p = self.run_hook(r, self.tool_path(rmdir=f'#!/bin/sh\n"{real}" "$@"\nkill -TERM $PPID\n'))
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+
+    def test_checker_is_not_started_when_a_signal_lands_while_it_is_being_read(self):
+        r = self.vendored_repo()
+        real_git = __import__("shutil").which("git")
+        ran = r.dir / "checker-ran"
+        git = (f'#!/bin/sh\n"{real_git}" "$@"; rc=$?\n'
+               f'[ "$1" = cat-file ] && kill -TERM $PPID\nexit $rc\n')
+        py = f'#!/bin/sh\n: > "{ran}"\nexit 0\n'
+        p = self.run_hook(r, self.tool_path(git=git, python3=py))
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertFalse(ran.exists(), "the checker ran after a signal was recorded")
+
+    def test_temp_checker_is_removed_on_a_normal_exit(self):
+        r = self.vendored_repo()
+        r.write({"plans/b.md": plan(), "plans/ROADMAP.md": "- [a](a.md)\n- [b](b.md)\n"})
+        r.git("add", "-A")
+        p = self.run_hook(r, self.tool_path())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(list((r.dir / ".git").glob("plan-labels.*")), [])
+
+    def test_staged_check_reads_the_tree_it_listed_not_the_live_index(self):
+        r = self.vendored_repo()
+        r.write({"plans/b.md": plan(), "plans/ROADMAP.md": "- [a](a.md)\n- [b](b.md)\n"})
+        r.git("add", "-A")
+        real = __import__("shutil").which("git")
+        # After the checker lists the tree, the index changes to an invalid plan: the commit's tree is still the valid one.
+        then = f'printf "# no frontmatter\\n" >plans/b.md; "{real}" add plans/b.md'
+        p = r.check("--staged", env={**GIT_ENV, "PATH": self.shim('[ "$1" = ls-tree ] && [ "$2" = -r ]', then)})
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
     CHECKER = ".claude/skills/plan-labels/scripts/check-plan-labels.py"
 
@@ -389,17 +456,17 @@ class Hook(Base):
         r.git("add", "-A")
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
-        log = tmp / "mktemp-args"
-        real = __import__("shutil").which("mktemp")
+        log = tmp / "mkdir-args"
+        real = __import__("shutil").which("mkdir")
         shim = f'#!/bin/sh\necho "$@" >> "{log}"\nexec "{real}" "$@"\n'
         import subprocess
-        env = {**GIT_ENV, "PATH": self.tool_path(mktemp=shim), "TMPDIR": str(tmp)}
+        env = {**GIT_ENV, "PATH": self.tool_path(mkdir=shim), "TMPDIR": str(tmp)}
         p = subprocess.run(["/bin/sh", "-c", HOOK["command"]], cwd=r.dir, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertIn("[status]", p.stderr)
         args = log.read_text()
-        self.assertTrue(args.startswith("-d "), args)  # a private directory
+        self.assertTrue(args.startswith("-m 700 "), args)  # a private directory that must not already exist
         self.assertIn("/.git/plan-labels.", args)  # under the repo's own git dir, never a TMPDIR another user can write
-        self.assertEqual([x.name for x in tmp.iterdir()], ["mktemp-args"])
+        self.assertEqual([x.name for x in tmp.iterdir()], ["mkdir-args"])
         self.assertEqual(list((r.dir / ".git").glob("plan-labels.*")), [])
 
     def _run_hook_with_prefix(self, r: Repo, prefix: str):
@@ -453,11 +520,11 @@ class Hook(Base):
         r.git("replace", bad, good)
         self.assertEqual(r.check("--staged").returncode, 1)
 
-    def test_mktemp_failure_names_plan_labels(self):
+    def test_mkdir_failure_names_plan_labels(self):
         r = self.vendored_repo()
         r.write({"plans/b.md": "# no frontmatter\n"})
         r.git("add", "-A")
-        p = self.run_hook(r, self.tool_path(mktemp="#!/bin/sh\nexit 1\n"))
+        p = self.run_hook(r, self.tool_path(mkdir="#!/bin/sh\nexit 1\n"))
         self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("plan-labels: could not make a private directory", p.stderr)
 
@@ -663,7 +730,7 @@ class Hook(Base):
         control = r.check("--staged")
         self.assertEqual(control.returncode, 1, control.stdout + control.stderr)
         self.assertIn("[listed]", control.stdout)
-        p = r.check("--staged", env={**GIT_ENV, "PATH": self.shim('[ "$1" = ls-tree ] && [ "$4" = HEAD ]', "exit 128")})
+        p = r.check("--staged", env={**GIT_ENV, "PATH": self.shim('[ "$1" = ls-tree ] && [ "$2" = --name-only ]', "exit 128")})
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)  # the check could not run: never read as clean
 
     def test_checker_runs_in_isolated_mode(self):
