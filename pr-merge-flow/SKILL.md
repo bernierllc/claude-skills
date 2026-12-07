@@ -1,7 +1,7 @@
 ---
 name: pr-merge-flow
 description: Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's traffic cop (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.
-version: 1.7.0
+version: 1.8.0
 author: Bernier LLC
 ---
 
@@ -222,6 +222,27 @@ that job claimed twice, so neither counts as that run's job and neither can move
 **1.6.0 release note:** without `.github/required-checks.json`, the only change is the authenticated
 collapse, which can only block more (a forged, backdated check run can no longer discard a newer failed
 run). With it, only the pinned `doctor` may be red, and listed checks must be present, pinned and SUCCESS.
+
+## Grouping Dependabot updates
+
+By default Dependabot opens one PR per action per workflow file, and every one of those PRs restarts CI and review, which is the churn this skill exists to stop. Grouping folds them into one PR. This skill installs a guard hook and writes no workflow files, so the snippet has no file list of its own: the workflow files in a repo come from the skills that install them (`review-gate`, `plan-labels`), and each of those documents its own list. This is documentation only: nothing writes `.github/dependabot.yml`, so add it yourself. A `tests` check fails if this skill ever gains an installer that writes a workflow file, until that file is named here.
+
+```yaml
+# .github/dependabot.yml
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      # One PR for every action bump in every workflow file under .github/workflows/.
+      github-actions:
+        patterns:
+          - "*"
+```
+
+If the file already has a `github-actions` entry, add only the `groups:` block to it.
 
 <!-- feedback-loop:begin -->
 ## Feedback

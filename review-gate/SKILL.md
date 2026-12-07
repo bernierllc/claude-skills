@@ -1,7 +1,7 @@
 ---
 name: review-gate
 description: Enforce adversarial review before merge via a trusted pull_request_target gate and PreToolUse merge guard. Use when installing review gates on a repo, when merge must wait for unresolved threads or unanswered P2s, or when doctoring whether a repo's ruleset and review-gate.yml are configured. Companion to adversarial-review and pr-merge-flow.
-version: 5.2.4
+version: 5.3.0
 author: Bernier LLC
 ---
 
@@ -310,6 +310,31 @@ untrusted code.
 ## Merge guard
 
 PreToolUse blocks `gh pr merge` (including `--auto`) when `check-review-gate.py` fails for that PR. **Required form for any compound shell command** (`&&`, `||`, `;`, newlines, subshells, `export`, …): `gh -R owner/repo pr merge <n>` (literal repo). The guard does **not** model cwd/`cd`/`export GH_REPO`/subshell interactions across segments — pass `-R` instead. A selector on the merge itself (`GH_REPO=… gh pr merge`, `env GH_REPO=… gh …`, `GH_HOST=…`) is read into the lookup, and a literal `GH_ENTERPRISE_TOKEN`/`GITHUB_ENTERPRISE_TOKEN` overlay reaches the gate's `gh` calls too (3.8.3). A single-segment `gh pr merge <n>` in the tool cwd is still allowed. Override with `# review-gate-ok: <reason>` in the command only for escapes the repo owner approved.
+
+## Grouping Dependabot updates
+
+By default Dependabot opens one PR per action per workflow file, and every one of those PRs restarts CI and review. Grouping folds them into one PR. This is documentation only: `install-workflow.py` never writes `.github/dependabot.yml`, so add it yourself. The comment names every workflow file the installer writes (a `tests` check fails when this list falls behind the installer).
+
+```yaml
+# .github/dependabot.yml
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      # One PR for every action bump in the workflow files this skill installs:
+      #   .github/workflows/review-gate.yml
+      #   .github/workflows/review-gate-refresh.yml
+      #   .github/workflows/review-gate-doctor.yml           (only with --doctor-job)
+      #   .github/workflows/review-gate-security-refresh.yml (only when review-gate-security-scan.yml exists)
+      github-actions:
+        patterns:
+          - "*"
+```
+
+If the file already has a `github-actions` entry, add only the `groups:` block to it.
 
 ## Apply across your repos
 
