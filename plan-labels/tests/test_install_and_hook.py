@@ -404,16 +404,35 @@ class Hook(Base):
         self.assertEqual([x for x in os.listdir(r.dir / ".git") if x.startswith("plan-labels.")], [])
 
     def test_an_existing_directory_at_the_temp_name_is_left_alone(self):
+        import subprocess
         r = self.vendored_repo()
-        real = __import__("shutil").which("mkdir")
-        # A directory already holds a file at the name: mkdir fails after leaving it there, as it would for a taken name.
-        mk = (f'#!/bin/sh\nfor a in "$@"; do :; done\n"{real}" -m 700 "$a"\n'
-              'echo "not ours" > "$a/check-plan-labels.py"\nexit 1\n')
-        p = self.run_hook(r, self.tool_path(mkdir=mk))
+        # The hook shell's own pid names the directory, so make the name taken from inside that same shell.
+        pre = 'mkdir -m 700 ".git/plan-labels.$$"; echo "not ours" > ".git/plan-labels.$$/check-plan-labels.py"; '
+        p = subprocess.run(["/bin/sh", "-c", pre + HOOK["command"]], cwd=r.dir, env={**GIT_ENV, "PATH": self.tool_path()},
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertIn("could not make a private directory", p.stderr)
-        kept = [x for x in (r.dir / ".git").glob("plan-labels.*/check-plan-labels.py")]
+        kept = list((r.dir / ".git").glob("plan-labels.*/check-plan-labels.py"))
         self.assertEqual([k.read_text() for k in kept], ["not ours\n"], "the exit trap deleted a file it did not make")
+
+    def test_a_signal_during_mkdir_does_not_leave_the_directory_it_made(self):
+        r = self.vendored_repo()
+        real = __import__("shutil").which("mkdir")
+        mk = f'#!/bin/sh\n"{real}" "$@"\nkill -TERM $PPID\nexit 143\n'  # made the directory, then fails as if killed
+        p = self.run_hook(r, self.tool_path(mkdir=mk))
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual([x for x in os.listdir(r.dir / ".git") if x.startswith("plan-labels.")], [])
+
+    def test_a_trap_an_earlier_hook_line_set_survives_the_command(self):
+        import subprocess
+        r = self.vendored_repo(enforce=False)
+        pre = "trap 'echo earlier-trap-ran' TERM; "
+        post = "; kill -TERM $$; echo reached-after"
+        p = subprocess.run(["/bin/sh", "-c", pre + HOOK["command"] + post], cwd=r.dir,
+                           env={**GIT_ENV, "PATH": self.tool_path()}, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL)
+        self.assertIn("earlier-trap-ran", p.stdout, p.stdout + p.stderr)
+        self.assertIn("reached-after", p.stdout)
 
     def test_temp_checker_is_removed_on_a_normal_exit(self):
         r = self.vendored_repo()

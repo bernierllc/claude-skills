@@ -95,8 +95,8 @@ def git(*args: str, input: bytes | None = None) -> bytes:
 
 def names(out: bytes) -> set[str]:
     """NUL-separated git paths. A path git stores as raw bytes that are not UTF-8 is kept (surrogateescape), never an
-    error: a repo may hold such a file anywhere, and it cannot be a plan, so it must not stop a commit that touches
-    no plan."""
+    error: a repo may hold such a file anywhere, so it must not stop a commit that touches no plan. A name under a
+    scan root is still checked like any other path."""
     return {p for p in out.decode("utf-8", errors="surrogateescape").split("\0") if p}
 
 
