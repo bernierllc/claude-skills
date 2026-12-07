@@ -316,20 +316,44 @@ class Hook(Base):
         self.assertIn("aec install skill plan-labels", p.stderr)
         self.assertNotIn("aec run-script", p.stderr)
 
-    def test_report_mode_aec_fallback_passes_exit_codes_through(self):
-        r = self.repo(GOOD)  # nothing vendored, no marker: report mode, so aec is allowed to run the check
+    def test_report_mode_never_runs_an_aec_fallback(self):
+        r = self.repo(GOOD)  # nothing vendored, no marker: report mode; the working tree must not supply a checker either
         self.install_hook(r)
         r.write({"plans/b.md": plan()})
         r.git("add", "-A")
-        for rc, ok, msg in ((0, True, ""), (1, False, ""), (2, False, "could not run (exit 2)")):
-            with self.subTest(rc=rc):
-                path_env = self.tool_path(aec=f"#!/bin/sh\necho \"aec $*\" >&2\nexit {rc}\n")
-                p = self.commit(r, path_env=path_env)
-                self.assertIn("run-script skill:plan-labels check-plan-labels.py -- --report", p.stderr)
-                self.assertNotIn("--staged", p.stderr)
-                self.assertEqual(p.returncode, 0, p.stderr)  # report mode never blocks the commit
-                self.assertIn(msg, p.stderr)
-                r.git("reset", "-q", "--soft", "HEAD~1")
+        ran = r.dir / "aec-ran"
+        p = self.commit(r, path_env=self.tool_path(aec=f"#!/bin/sh\ntouch '{ran}'\nexit 0\n"))
+        self.assertEqual(p.returncode, 0, p.stderr)  # report mode never blocks the commit
+        self.assertIn("no checker found", p.stderr)
+        self.assertNotIn("aec run-script", p.stderr)
+        self.assertFalse(ran.exists(), "the hook ran aec")
+
+    def test_temp_checker_is_removed_on_a_catchable_signal(self):
+        r = self.vendored_repo()
+        # The checker signals the hook's shell, which runs its trap once the foreground checker has returned.
+        r.write({".claude/skills/plan-labels/scripts/check-plan-labels.py": "import os, signal\nos.kill(os.getppid(), signal.SIGTERM)\n"})
+        r.git("add", "-A")
+        p = self.run_hook(r, self.tool_path())
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)  # a signalled check blocks the commit
+        self.assertEqual(list((r.dir / ".git").glob("plan-labels.*")), [], "the temp checker dir was left behind")
+
+    def test_temp_checker_is_removed_on_a_normal_exit(self):
+        r = self.vendored_repo()
+        r.write({"plans/b.md": plan(), "plans/ROADMAP.md": "- [a](a.md)\n- [b](b.md)\n"})
+        r.git("add", "-A")
+        p = self.run_hook(r, self.tool_path())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(list((r.dir / ".git").glob("plan-labels.*")), [])
+
+    def test_staged_check_reads_the_tree_it_listed_not_the_live_index(self):
+        r = self.vendored_repo()
+        r.write({"plans/b.md": plan(), "plans/ROADMAP.md": "- [a](a.md)\n- [b](b.md)\n"})
+        r.git("add", "-A")
+        real = __import__("shutil").which("git")
+        # After the checker lists the tree, the index changes to an invalid plan: the commit's tree is still the valid one.
+        then = f'printf "# no frontmatter\\n" >plans/b.md; "{real}" add plans/b.md'
+        p = r.check("--staged", env={**GIT_ENV, "PATH": self.shim('[ "$1" = ls-tree ] && [ "$2" = -r ]', then)})
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
     CHECKER = ".claude/skills/plan-labels/scripts/check-plan-labels.py"
 
@@ -663,7 +687,7 @@ class Hook(Base):
         control = r.check("--staged")
         self.assertEqual(control.returncode, 1, control.stdout + control.stderr)
         self.assertIn("[listed]", control.stdout)
-        p = r.check("--staged", env={**GIT_ENV, "PATH": self.shim('[ "$1" = ls-tree ] && [ "$4" = HEAD ]', "exit 128")})
+        p = r.check("--staged", env={**GIT_ENV, "PATH": self.shim('[ "$1" = ls-tree ] && [ "$2" = --name-only ]', "exit 128")})
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)  # the check could not run: never read as clean
 
     def test_checker_runs_in_isolated_mode(self):

@@ -94,12 +94,14 @@ def git(*args: str, input: bytes | None = None) -> bytes:
 
 
 class IndexTree:
-    """The tree the next commit will produce: paths from `git write-tree` (an intent-to-add entry is not in it),
-    contents from the index (`:<path>`)."""
+    """The tree the next commit will produce, as one tree id from `git write-tree` (an intent-to-add entry is not in
+    it). Paths, contents and the set of touched paths all come from that id and the HEAD tree id resolved beside it, so
+    an index change while the check runs cannot make them disagree."""
 
     def __init__(self):
-        tree = git("write-tree").decode().strip()
-        self.files = {p for p in git("ls-tree", "-r", "-z", "--name-only", tree).decode().split("\0") if p}
+        self.tree = git("write-tree").decode().strip()
+        self.base = head_tree()
+        self.files = {p for p in git("ls-tree", "-r", "-z", "--name-only", self.tree).decode().split("\0") if p}
         self._cache: dict[str, str] = {}
 
     def exists(self, path: str) -> bool:
@@ -107,8 +109,20 @@ class IndexTree:
 
     def read(self, path: str) -> str:
         if path not in self._cache:
-            self._cache[path] = blob(f":{path}")
+            self._cache[path] = blob(f"{self.tree}:{path}")
         return self._cache[path]
+
+    def changed(self) -> set[str]:
+        """Paths that differ between the HEAD tree and this tree."""
+        out = git("diff-tree", "-r", "--name-only", "--no-renames", "-z", self.base, self.tree).decode()
+        return {p for p in out.split("\0") if p}
+
+    def base_version(self, path: str) -> str | None:
+        """The HEAD tree's copy of `path`, or None when it has none. A git failure raises, so a read error never looks
+        like an absent file."""
+        if path not in git("ls-tree", "--name-only", "-z", self.base, "--", path).decode().split("\0"):
+            return None
+        return universal_newlines(git("show", f"{self.base}:{path}").decode("utf-8", errors="replace"))
 
 
 def universal_newlines(text: str) -> str:
@@ -123,9 +137,9 @@ def blob(spec: str) -> str:
         raise CheckError(f"cannot read {spec}: {e}") from e
 
 
-def head_version(path: str) -> str | None:
-    """HEAD's copy of `path`, or None when HEAD (unborn) or the path does not exist. A git failure raises, so a read
-    error never looks like an absent file."""
+def head_tree() -> str:
+    """The id of HEAD's tree, or of the empty tree when HEAD is a genuinely unborn branch. A HEAD that does not resolve
+    for any other reason raises, so a read error is never treated as an empty history."""
     try:
         unborn = subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], capture_output=True)
     except OSError as e:
@@ -138,13 +152,11 @@ def head_version(path: str) -> str | None:
         if sym.returncode == 0 and name and not git("for-each-ref", "--format=%(refname)", name).strip():
             ref_path = git("rev-parse", "--git-path", name).decode().strip()
             if not os.path.lexists(ref_path):
-                return None
+                return git("hash-object", "-t", "tree", "--stdin", input=b"").decode().strip()
         raise CheckError("HEAD does not resolve to a commit, but it is not an unborn branch either; refusing to treat it as empty")
     if unborn.returncode != 0:
         raise CheckError(f"git rev-parse HEAD failed: {unborn.stderr.decode(errors='replace').strip()}")
-    if path not in git("ls-tree", "--name-only", "-z", "HEAD", "--", path).decode().split("\0"):
-        return None
-    return universal_newlines(git("show", f"HEAD:{path}").decode("utf-8", errors="replace"))
+    return git("rev-parse", "HEAD^{tree}").decode().strip()
 
 
 # ---------- classification ----------
@@ -397,29 +409,28 @@ def run(tree, staged: bool) -> Result:
     for r in roadmaps:
         check_roadmap(tree, r, docs[r][1], docs, res)
     if staged:
-        scope = staged_scope(docs)
+        scope = staged_scope(docs, tree)
         res.violations = [v for v in res.violations if v[4] & scope]
         res.allowed = [a for a in res.allowed if a.split(":", 1)[0] in scope]
     return res
 
 
-def staged_scope(docs: dict[str, tuple[str, str]]) -> set[str]:
-    """Paths the commit touches, plus every doc linked from the HEAD or index version of a touched ROADMAP or plan:
-    a ROADMAP-only commit that drops an unchanged plan's only link is still caught."""
-    changed = {p for p in git("diff", "--cached", "--name-only", "--no-renames", "-z").decode().split("\0") if p}
+def staged_scope(docs: dict[str, tuple[str, str]], tree: IndexTree) -> set[str]:
+    """Paths the commit touches, plus every doc linked from the HEAD or commit-tree version of a touched ROADMAP or
+    plan: a ROADMAP-only commit that drops an unchanged plan's only link is still caught."""
+    changed = tree.changed()
     scope = set(changed)
     for p in changed:
         if not (p.endswith(".md") and plans_root(p)):
             continue
-        for text in (docs.get(p, ("", None))[1], head_version(p)):
+        for text in (docs.get(p, ("", None))[1], tree.base_version(p)):
             if text is not None and kind(p, text) in ("roadmap", "plan"):
                 scope.update(t for _, t in links(text, p))
     return scope
 
 
-def touches_scan_root() -> bool:
-    out = git("diff", "--cached", "--name-only", "--no-renames", "-z").decode()
-    return any(plans_root(p) for p in out.split("\0") if p)
+def touches_scan_root(tree: IndexTree) -> bool:
+    return any(plans_root(p) for p in tree.changed())
 
 
 def enable(res: Result) -> int:
@@ -473,9 +484,9 @@ def main(argv: list[str]) -> int:
             raise CheckError("run this from the repository root: from anywhere else it would see only part of the tree "
                              "or another tree (and --enable would write the marker in the wrong place)")
         if staged:
-            if not touches_scan_root():
-                return 0
             tree = IndexTree()
+            if not touches_scan_root(tree):
+                return 0
         else:
             tree = WorkTree(os.getcwd())
         res = run(tree, staged)
