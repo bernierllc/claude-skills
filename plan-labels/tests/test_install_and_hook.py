@@ -362,6 +362,13 @@ class Hook(Base):
         p = self.run_hook(r, self.tool_path(rm=f'#!/bin/sh\n"{real}" "$@"\nkill -HUP $PPID\n'))
         self.assertEqual(list((r.dir / ".git").glob("plan-labels.*")), [], p.stdout + p.stderr)
 
+    def test_a_signal_that_lands_during_cleanup_still_blocks_an_enforcing_commit(self):
+        r = self.vendored_repo()
+        real = __import__("shutil").which("rmdir")
+        # The decision is already made when cleanup runs: the cleanup itself must turn a recorded signal into exit 1.
+        p = self.run_hook(r, self.tool_path(rmdir=f'#!/bin/sh\n"{real}" "$@"\nkill -TERM $PPID\n'))
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+
     def test_temp_checker_is_removed_on_a_normal_exit(self):
         r = self.vendored_repo()
         r.write({"plans/b.md": plan(), "plans/ROADMAP.md": "- [a](a.md)\n- [b](b.md)\n"})
