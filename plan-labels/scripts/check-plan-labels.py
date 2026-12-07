@@ -464,9 +464,11 @@ def main(argv: list[str]) -> int:
         # The same question with GIT_DIR/GIT_WORK_TREE/GIT_COMMON_DIR cleared: a lone GIT_DIR makes the cwd the "worktree"
         # of some other repository, and the two answers then differ.
         clean = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")}
-        found = subprocess.run(["git", "rev-parse", "--show-toplevel", "--absolute-git-dir"], capture_output=True, env=clean)
-        here = [top, git("rev-parse", "--absolute-git-dir").decode().removesuffix("\n")]
-        if found.returncode != 0 or found.stdout.decode().removesuffix("\n").split("\n") != here or not top \
+        def ask(env: dict[str, str], opt: str) -> str | None:
+            r = subprocess.run(["git", "rev-parse", opt], capture_output=True, env=env)
+            return r.stdout.decode().removesuffix("\n") if r.returncode == 0 else None
+        gdir = git("rev-parse", "--absolute-git-dir").decode().removesuffix("\n")
+        if not top or ask(clean, "--show-toplevel") != top or ask(clean, "--absolute-git-dir") != gdir \
                 or os.path.realpath(top) != os.path.realpath(os.getcwd()):
             raise CheckError("run this from the repository root: from anywhere else it would see only part of the tree "
                              "or another tree (and --enable would write the marker in the wrong place)")

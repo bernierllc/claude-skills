@@ -504,6 +504,18 @@ class Hook(Base):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("3 violations", p.stdout + p.stderr)
 
+    def test_a_repo_directory_name_with_a_newline_still_checks(self):
+        import shutil, subprocess
+        r = self.vendored_repo()
+        parent = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(parent, ignore_errors=True))
+        odd = parent / "round\ncheckout"
+        shutil.copytree(r.dir, odd, symlinks=True)
+        (odd / "plans" / "b.md").write_text("# no frontmatter\n")
+        p = subprocess.run([sys.executable, "-B", str(CHECK), "--report"], cwd=odd, env=GIT_ENV, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("3 violations", p.stdout + p.stderr)
+
     def test_a_replacement_ref_for_the_commit_tree_cannot_swap_the_checker(self):
         import os as _os, subprocess
         r = self.vendored_repo()
