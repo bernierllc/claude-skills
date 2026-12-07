@@ -1,7 +1,7 @@
 ---
 name: plan-labels
 description: Use when a repo keeps plan files (plans/, .plans/, docs/**/plans/, packages/*/plans/) and needs every plan to carry a valid status label, an owner and a ROADMAP link, when wiring the plan-label lint into a repo's CI and pre-commit hook, or when a commit or CI run fails with a `[status]`, `[owner]`, `[done]`, `[listed]`, `[label-location]` or `[pseudo-label]` plan-labels error. One stdlib Python check, run whole-tree in CI and on the git index at pre-commit, with a --report mode for sweeps.
-version: 1.1.0
+version: 1.1.1
 author: Bernier LLC
 ---
 
@@ -103,7 +103,7 @@ The pre-commit hook blocks only in a repo that has opted in by committing `.clau
 
 The hook picks its mode from the enforce marker: `--staged` (blocking) when `.claude/skills/plan-labels/enforce` is in the git index (committed, or staged in this commit), else `--report`. It reads the index, not the working tree, so deleting the file without committing that deletion does not turn enforcement off. It then runs, in order:
 
-1. the committed copy at `.claude/skills/plan-labels/scripts/check-plan-labels.py`;
+1. the copy of `.claude/skills/plan-labels/scripts/check-plan-labels.py` in the git index, else the one in HEAD, piped to `python3 -`. It never runs the working-tree file, so an unstaged edit to the checker cannot change the result; a staged edit is what the commit will hold, so it is what runs;
 2. else `aec run-script skill:plan-labels check-plan-labels.py -- <mode>`;
 3. else it reports that no checker was found, naming the install command.
 
