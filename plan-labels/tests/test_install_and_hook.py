@@ -423,6 +423,44 @@ class Hook(Base):
             self.assertEqual(p.returncode, 0, prefix + p.stdout + p.stderr)
             self.assertIn("report only", p.stderr, prefix)
 
+    def test_an_earlier_hook_that_changes_directory_cannot_change_the_decision(self):
+        r = self.vendored_repo()
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        for prefix in ("cd plans; ", "cd .claude; "):
+            p = self._run_hook_with_prefix(r, prefix)
+            self.assertNotEqual(p.returncode, 0, prefix + p.stdout + p.stderr)
+            self.assertIn("[status]", p.stderr, prefix)
+            self.assertNotIn("report only", p.stderr, prefix)
+
+    def test_staged_check_from_a_subdirectory_refuses_instead_of_seeing_a_partial_tree(self):
+        import subprocess
+        r = self.vendored_repo()
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        p = subprocess.run([sys.executable, "-B", str(CHECK), "--staged"], cwd=r.dir / "plans", env=GIT_ENV, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("repository root", p.stderr)
+
+    def test_a_replace_ref_does_not_change_a_manual_staged_check(self):
+        import subprocess
+        r = self.vendored_repo()
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        bad = r.git("rev-parse", ":plans/b.md").stdout.strip()
+        good = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=r.dir, env=GIT_ENV, capture_output=True, text=True,
+                              input="---\nstatus: approved\nowner: x\n---\n# ok\n").stdout.strip()
+        r.git("replace", bad, good)
+        self.assertEqual(r.check("--staged").returncode, 1)
+
+    def test_mktemp_failure_names_plan_labels(self):
+        r = self.vendored_repo()
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        p = self.run_hook(r, self.tool_path(mktemp="#!/bin/sh\nexit 1\n"))
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("plan-labels: could not make a private directory", p.stderr)
+
     def test_a_replacement_ref_for_the_commit_tree_cannot_swap_the_checker(self):
         import os as _os, subprocess
         r = self.vendored_repo()

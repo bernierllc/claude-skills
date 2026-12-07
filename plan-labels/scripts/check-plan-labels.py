@@ -84,7 +84,8 @@ class WorkTree:
 
 def git(*args: str, input: bytes | None = None) -> bytes:
     try:
-        p = subprocess.run(["git", *args], input=input, capture_output=True)
+        # Replace refs would let a local ref swap what is read; the hook sets the same variable for its own calls.
+        p = subprocess.run(["git", *args], input=input, capture_output=True, env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"})
     except OSError as e:
         raise CheckError(f"cannot run git: {e}") from e
     if p.returncode != 0:
@@ -456,9 +457,9 @@ def main(argv: list[str]) -> int:
         return 2
     staged = "--staged" in flags
     try:
-        if "--enable" in flags and git("rev-parse", "--show-prefix").strip():
-            raise CheckError("run --enable from the repository root: from a subdirectory it would check only that "
-                             "directory and write the marker in the wrong place")
+        if git("rev-parse", "--show-prefix").strip():
+            raise CheckError("run this from the repository root: from a subdirectory it would see only that directory "
+                             "(and --enable would write the marker in the wrong place)")
         if staged:
             if not touches_scan_root():
                 return 0
