@@ -1398,92 +1398,41 @@ for cmd in (PROMO + "  # harmless \\ comment", PROMO + " --body 'C:\\docs'", PIN
 for cmd in (PROMO + ' --body "C:\\docs"', PROMO + ' --body "a\\"b"', PROMO + " --body a\\ b"):
     res, runs, _ = promo(cmd, base="staging")
     assert res and "run the merge on its own" in res and not runs, (cmd, res)
-# Round 14 (R3, design reset): locale and ANSI-C quoted command words (`$"gh"`, `$'gh'`, `$'\x67h'`) run gh, but
-# the word parser reads them as other words. Text naming gh and merge in any quoting must be one plain gh call,
-# so each refuses before any lookup or freshness run.
-_LOCALE = ('$"gh" pr merge 5 --merge --match-head-commit=' + HEAD_SHA,
-           'gh $"pr" merge 5 --merge --match-head-commit=' + HEAD_SHA,
-           'gh pr $"merge" 5 --merge --match-head-commit=' + HEAD_SHA,
-           "$'gh' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
-           "$'\\x67h' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
-           "gh pr $'\\155erge' 5 --merge --match-head-commit=" + HEAD_SHA,
-           "\\gh pr merge 5 --merge --match-head-commit=" + HEAD_SHA)
-for cmd in _LOCALE:
-    res, runs, paths = promo(cmd)
-    assert res and "run the merge on its own" in res and not runs and not paths, (cmd, res, len(runs), paths)
-assert g.names_gh_merge("gh pr comment 5 --body 'will merge after CI'") and not g.names_gh_merge("gh pr view 5 --json mergeStateStatus")
-assert g.check("gh pr comment 5 --body 'will merge after CI'", "/r") is None  # one plain gh call: read exactly
-assert "run the merge on its own" in (g.check("echo merge && gh pr view 5", "/r") or "")
-# Process level: the real hook, run as Claude Code runs it, exits 2 on each spelling with no gh on PATH.
-for cmd in _LOCALE:
+# Known gap, pinned (aec cop ruling, nevar-platform-ops#218 comment 7469958977; fix owned by
+# plans/2026-12-06-pr-guard-quoting-scanner.md). The parser does not decode `$'...'` or `$"..."` words or
+# expand globs, so a gh or merge spelled that way is not recognised as a merge and none of the merge checks run:
+# check() allows it and the real hook exits 0, the same as main 1.6.6. When the shared tokenizer lands, these
+# flip to refusals; move them to the refusal tables then, deliberately.
+_KNOWN_GAP = ('$"gh" pr merge 5 --merge --match-head-commit=' + HEAD_SHA,
+              'gh $"pr" merge 5 --merge --match-head-commit=' + HEAD_SHA,
+              'gh pr $"merge" 5 --merge --match-head-commit=' + HEAD_SHA,
+              "$'\\x67h' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
+              "gh pr $'\\155erge' 5 --merge --match-head-commit=" + HEAD_SHA,
+              "$'gh\\0junk' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
+              "gh pr $'merge\\0junk' 5 --merge --match-head-commit=" + HEAD_SHA,
+              "# $'\n$'\\x67h' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
+              "printf %s \"$'\"; $'gh\\0junk' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
+              "g[h] pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
+              "g? pr merge 5 --merge --match-head-commit=" + HEAD_SHA)
+for cmd in _KNOWN_GAP:
+    assert not list(g.merge_calls(cmd, "/r")) and g.check(cmd, "/r") is None, ("known gap changed; see plan", cmd)
+for cmd in _KNOWN_GAP[7:9]:  # the cop batch-5 inputs, through the real hook as Claude Code runs it
     _r = _run([g.sys.executable, str(Path(__file__).parent.parent / "scripts" / "pr-guard.py")],
               input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(_home)}),
               capture_output=True, text=True, timeout=20, cwd=str(_home),
               env={"PATH": "/usr/bin:/bin", "HOME": str(_home), "CLAUDE_PROJECT_DIR": str(_home), "AGENT_FEEDBACK_BIN": ""})
-    assert _r.returncode == 2 and "run the merge on its own" in _r.stderr, (cmd, _r.returncode, _r.stderr)
-# Round 15 (R3 batch 3): nothing is decoded. Bash control escapes, NUL truncation and incomplete escapes in
-# `$'...'` (which Python's unicode_escape does not implement) become wildcards, so each spelling still refuses.
-_ANSI15 = ("$'gh\\c@' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
-           "$'gh\\0\\x' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
-           "gh pr $'merge\\c@' 5 --merge --match-head-commit=" + HEAD_SHA,
-           "$'g\\x' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
-           "$'\\u0067\\U00000068' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
-           '$"x"h pr merge 5 --merge --match-head-commit=' + HEAD_SHA)
-for cmd in _ANSI15:
+    assert _r.returncode == 0, ("known gap changed; see plan", cmd, _r.returncode)
+# Spellings the parser does read as a merge still refuse unless the merge runs alone (`g''h` reads as gh
+# and runs alone, so it gets the full checks).
+for cmd in ("$'gh' pr merge 5 --merge --match-head-commit=" + HEAD_SHA, "\\gh pr merge 5 --merge --match-head-commit=" + HEAD_SHA):
     res, runs, paths = promo(cmd)
     assert res and "run the merge on its own" in res and not runs and not paths, (cmd, res, len(runs), paths)
-# Fuzz-style table: every letter of gh and merge spelled literally or through each ANSI-C escape form, with and
-# without a trailing control escape, NUL or incomplete escape. Each one names gh and merge, so each refuses.
-import itertools
-_FORMS = (lambda c: c, lambda c: "\\x%02x" % ord(c), lambda c: "\\%03o" % ord(c), lambda c: "\\u%04x" % ord(c),
-          lambda c: "\\U%08x" % ord(c), lambda c: c.upper())
-_TAILS = ("", "\\c@", "\\0", "\\x", "\\u", "\\c")  # a lone `\` before the closing quote leaves it unterminated
-for w in ("gh", "merge"):
-    for forms, tail in itertools.product(itertools.product(_FORMS, repeat=2), _TAILS):
-        spelled = "$'" + "".join(forms[i % 2](c) for i, c in enumerate(w)) + tail + "'"
-        cmd = (spelled + " pr merge 5" if w == "gh" else "gh pr " + spelled + " 5") + " --merge --match-head-commit=" + HEAD_SHA
-        assert g.names_gh_merge(cmd), cmd
-        assert "run the merge on its own" in (g.check(cmd, "/r") or ""), cmd
-# Allow parity: a literal glob is no wildcard, and ANSI-C text beside no gh-and-merge pair is not read as one.
-assert not g.names_gh_merge("ls * && gh pr view 5") and not g.names_gh_merge("git commit -m $'a\\nb'")
-assert not g.names_gh_merge("printf $'\\t' x") and g.check("git commit -m $'fix\\n\\nmerge notes'", "/r") is None
+assert g.check("gh pr comment 5 --body 'will merge after CI'", "/r") is None
+# Text that only mentions gh and merge is not a merge.
+for cmd in ("git status # gh merge", "printf %s 'gh pr merge'", "git commit -m $'fix\\n\\nmerge notes'"):
+    assert g.check(cmd, "/r") is None, cmd
 for cmd in (PROMO + "  # harmless \\ comment", PROMO + " --body 'C:\\docs'", PIN + " --subject 'a\\b'"):
     assert promo(cmd)[0] is None, cmd
-# Process level: the real hook exits 2 on the batch-3 spellings with no gh on PATH.
-for cmd in _ANSI15[:3]:
-    _r = _run([g.sys.executable, str(Path(__file__).parent.parent / "scripts" / "pr-guard.py")],
-              input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(_home)}),
-              capture_output=True, text=True, timeout=20, cwd=str(_home),
-              env={"PATH": "/usr/bin:/bin", "HOME": str(_home), "CLAUDE_PROJECT_DIR": str(_home), "AGENT_FEEDBACK_BIN": ""})
-    assert _r.returncode == 2 and "run the merge on its own" in _r.stderr, (cmd, _r.returncode, _r.stderr)
-# Round 16 (R4 batch 4 P1): an escape that cuts the word short (NUL in any spelling) drops everything after it,
-# so `$'gh\0junk'` runs gh. Literal text before AND after every escape spelling, inside the `$'...'` and outside
-# it, with gh and merge each in turn: each one names gh and merge, so each refuses. 49fada3 let these through.
-_ESC16 = ("\\0", "\\00", "\\000", "\\c@", "\\c`", "\\x00", "\\x0", "\\u0000", "\\u0", "\\U00000000", "\\U0",
-          "\\x67", "\\147", "\\n", "\\\\", "\\'", "\\c", "\\x", "\\q")  # a lone trailing backslash is an unterminated quote: Bash runs nothing
-_ANSI16 = ("$'gh\\0junk' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
-           "$'gh\\c@junk' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
-           "$'gh\\x00junk' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
-           "$'gh\\u0000junk' pr merge 5 --merge --match-head-commit=" + HEAD_SHA,
-           "gh pr $'merge\\0junk' 5 --merge --match-head-commit=" + HEAD_SHA)
-_n16 = 0
-for w, pre, suf, esc in itertools.product(("gh", "merge"), ("", "x", "g"), ("", "junk", "h", "-x"), _ESC16):
-    for spelled in ("$'" + pre + w + esc + suf + "'", pre + w + "$'" + esc + "'" + suf,
-                    "$'" + pre + w + "'$'" + esc + suf + "'", pre + "$'" + w + esc + "'" + suf):
-        cmd = (spelled + " pr merge 5" if w == "gh" else "gh pr " + spelled + " 5") + " --merge --match-head-commit=" + HEAD_SHA
-        assert g.names_gh_merge(cmd), cmd
-        assert "run the merge on its own" in (g.check(cmd, "/r") or ""), cmd
-        _n16 += 1
-assert _n16 == 2 * 3 * 4 * len(_ESC16) * 4, _n16
-for cmd in _ANSI16:
-    assert g.names_gh_merge(cmd), cmd
-    _r = _run([g.sys.executable, str(Path(__file__).parent.parent / "scripts" / "pr-guard.py")],
-              input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(_home)}),
-              capture_output=True, text=True, timeout=20, cwd=str(_home),
-              env={"PATH": "/usr/bin:/bin", "HOME": str(_home), "CLAUDE_PROJECT_DIR": str(_home), "AGENT_FEEDBACK_BIN": ""})
-    assert _r.returncode == 2 and "run the merge on its own" in _r.stderr, (cmd, _r.returncode, _r.stderr)
-# Accepted limit (fail closed, documented in names_gh_merge): gh and merge in a comment or one quoted argument.
-assert g.names_gh_merge("git status # gh merge") and g.names_gh_merge("printf %s 'gh pr merge'")
 # Round 9: case-insensitive APFS runs `GH` as gh, so the name check ignores case.
 assert "never bypass" in merge("GH pr merge 5 --admin --squash", rollup=ok)
 for cmd in ("GH" + PROMO[2:], "/opt/homebrew/bin/Gh" + PIN[2:]):

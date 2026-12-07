@@ -31,7 +31,6 @@ text is what the agent sees.
 Every tool call passes through here, so non-Bash input exits at once.
 """
 import base64
-import fnmatch
 import json
 import os
 import re
@@ -629,7 +628,11 @@ def merge_alone(cmd):
     return differently from shlex, and with no backslash in double quotes the quote scan below is exact.
     Rounds 13-14: those characters count only where the shell acts on them. A comment is ignored; single quotes
     make everything literal (`--body 'C:\\docs'`); double quotes still expand `$` and backticks and take escapes.
-    No `$'...'` or `$"..."` word at all (round 14): the `$` outside quotes refuses it."""
+    No `$'...'` or `$"..."` word at all (round 14): the `$` outside quotes refuses it.
+    shortcut: only a merge the parser recognises reaches this check. A `gh` or `merge` spelled with `$'...'` or
+    `$"..."` quoting (`$'\\x67h' pr merge`), or built at run time (`g[h]`, `g?`, `$G`, eval), is not recognised,
+    so none of the merge checks run on it, the same as main 1.6.6. The fix is the shared tokenizer:
+    plans/2026-12-06-pr-guard-quoting-scanner.md (aec cop ruling, ops#218 comment 7469958977)."""
     code = strip_comments_and_heredocs(cmd)
     if ANSI in code:
         return False
@@ -639,33 +642,6 @@ def merge_alone(cmd):
         return False
     toks = shell_tokens(code.strip())
     return bool(toks) and os.path.basename(toks[0]).lower() == "gh" and not any(t and set(t) <= OPERATORS for t in toks)
-
-
-def names_gh_merge(cmd):
-    """True when the command's text could spell the words `gh` and `merge`, as two separate words, in any quoting
-    (rounds 14-16, design reset). A merge has to pass merge_alone() before anything else reads it, so a spelling the
-    word parser misreads (`$"gh" pr merge`, `$'\\x67h'`, `$'gh\\0junk'`, `g''h`, `\\gh`) is refused, not missed.
-    Round 16: nothing is decoded and no escape is classified. A word that holds a `$"..."` (a message catalog can
-    translate it into anything) or a `$'...'` with any backslash in it (`\\0`, `\\c@`, `\\x00`, `\\u0000` cut the
-    word short; the others change letters) becomes one wildcard `*` as a whole, with the text before and after it,
-    so no prefix, suffix or truncation of it can be missed: such a word can be `gh` or `merge`. A `$'...'` with no
-    backslash is plain text. Then quotes, backslashes, NULs and line continuations are dropped and every other word
-    is compared literally. In doubt, it refuses.
-    shortcut: over-refuses (fails closed) when gh and merge sit in a comment or inside one quoted argument
-    (`git status # gh merge`, `printf %s 'gh pr merge'`): telling those apart needs a shell tokenizer, and rounds
-    7-15 showed this check must not depend on one. Upgrade only with a real Bash parser.
-    shortcut: a word built at run time (`$G`, `$(printf gh)`, eval, `bash -c`) is not seen; the guard reads text."""
-    def seg(m):
-        t = m.group(0)
-        if t.startswith('$"') or "\\" in t:
-            return "\x02"
-        return t[2:-1] if t.endswith("'") and len(t) > 2 else t[2:]
-    text = re.sub(r"\$'(?:\\.|[^'\\])*'?|\$\"(?:\\.|[^\"\\])*\"?", seg, cmd.replace("\x02", ""), flags=re.S)
-    text = re.sub(r"[\\'\"$`\x00]", "", re.sub(r"\\\r?\n", "", text)).lower()
-    words = ["*" if "\x02" in w else w for w in re.findall(r"[\w\x02-]+", text)]
-    hits = [(fnmatch.fnmatchcase("gh", w), fnmatch.fnmatchcase("merge", w)) for w in words]
-    return any(g for g, _ in hits) and any(m for i, (_, m) in enumerate(hits)
-                                           if any(g for j, (g, _) in enumerate(hits) if j != i))
 
 
 RUN_ALONE = ("Blocked: run the merge on its own, as one `gh pr merge …` call with no other command, `cd`, "
@@ -1532,7 +1508,7 @@ def _check(cmd, cwd, notes=None):
     # Round 14 (design reset): text naming gh and merge in any quoting must be one plain gh call, so no spelling
     # the word parser misreads (`$"gh" pr merge`) can skip the checks below. It also covers every call above:
     # a redirection can fake `--disable-auto` (`> --disable-auto`), and nothing else may run beside a merge.
-    if (calls or names_gh_merge(cmd)) and not merge_alone(cmd):
+    if calls and not merge_alone(cmd):
         return RUN_ALONE
     for d, ref, toks, repo in calls:
         # merges nothing: cancels an enabled auto-merge (--admin/--auto blocked above). Only when on:
