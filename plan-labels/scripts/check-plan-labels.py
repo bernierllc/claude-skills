@@ -84,7 +84,8 @@ class WorkTree:
 
 def git(*args: str, input: bytes | None = None) -> bytes:
     try:
-        p = subprocess.run(["git", *args], input=input, capture_output=True)
+        # Replace refs would let a local ref swap what is read; the hook sets the same variable for its own calls.
+        p = subprocess.run(["git", *args], input=input, capture_output=True, env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"})
     except OSError as e:
         raise CheckError(f"cannot run git: {e}") from e
     if p.returncode != 0:
@@ -93,10 +94,12 @@ def git(*args: str, input: bytes | None = None) -> bytes:
 
 
 class IndexTree:
-    """The tree the next commit will produce: paths from `git ls-files`, contents from the index (`:<path>`)."""
+    """The tree the next commit will produce: paths from `git write-tree` (an intent-to-add entry is not in it),
+    contents from the index (`:<path>`)."""
 
     def __init__(self):
-        self.files = {p for p in git("ls-files", "-z").decode().split("\0") if p}
+        tree = git("write-tree").decode().strip()
+        self.files = {p for p in git("ls-tree", "-r", "-z", "--name-only", tree).decode().split("\0") if p}
         self._cache: dict[str, str] = {}
 
     def exists(self, path: str) -> bool:
@@ -121,8 +124,27 @@ def blob(spec: str) -> str:
 
 
 def head_version(path: str) -> str | None:
-    p = subprocess.run(["git", "show", f"HEAD:{path}"], capture_output=True)
-    return universal_newlines(p.stdout.decode("utf-8", errors="replace")) if p.returncode == 0 else None
+    """HEAD's copy of `path`, or None when HEAD (unborn) or the path does not exist. A git failure raises, so a read
+    error never looks like an absent file."""
+    try:
+        unborn = subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], capture_output=True)
+    except OSError as e:
+        raise CheckError(f"cannot run git: {e}") from e
+    if unborn.returncode == 1:
+        # `rev-parse -q --verify` also exits 1 for a ref it cannot read, so unborn is proven, not assumed: HEAD names a
+        # branch that no ref store lists and that has no file either.
+        sym = subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], capture_output=True)
+        name = sym.stdout.decode().strip()
+        if sym.returncode == 0 and name and not git("for-each-ref", "--format=%(refname)", name).strip():
+            ref_path = git("rev-parse", "--git-path", name).decode().strip()
+            if not os.path.lexists(ref_path):
+                return None
+        raise CheckError("HEAD does not resolve to a commit, but it is not an unborn branch either; refusing to treat it as empty")
+    if unborn.returncode != 0:
+        raise CheckError(f"git rev-parse HEAD failed: {unborn.stderr.decode(errors='replace').strip()}")
+    if path not in git("ls-tree", "--name-only", "-z", "HEAD", "--", path).decode().split("\0"):
+        return None
+    return universal_newlines(git("show", f"HEAD:{path}").decode("utf-8", errors="replace"))
 
 
 # ---------- classification ----------
@@ -435,9 +457,21 @@ def main(argv: list[str]) -> int:
         return 2
     staged = "--staged" in flags
     try:
-        if "--enable" in flags and git("rev-parse", "--show-prefix").strip():
-            raise CheckError("run --enable from the repository root: from a subdirectory it would check only that "
-                             "directory and write the marker in the wrong place")
+        # --show-toplevel fails inside .git and in a bare repo, and names the worktree even when GIT_DIR/GIT_WORK_TREE
+        # point elsewhere, where --show-prefix would be empty.
+        # Only git's final newline is removed: a directory name may end in a space.
+        top = git("rev-parse", "--show-toplevel").decode().removesuffix("\n")
+        # The same question with GIT_DIR/GIT_WORK_TREE/GIT_COMMON_DIR cleared: a lone GIT_DIR makes the cwd the "worktree"
+        # of some other repository, and the two answers then differ.
+        clean = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")}
+        def ask(env: dict[str, str], opt: str) -> str | None:
+            r = subprocess.run(["git", "rev-parse", opt], capture_output=True, env=env)
+            return r.stdout.decode().removesuffix("\n") if r.returncode == 0 else None
+        gdir = git("rev-parse", "--absolute-git-dir").decode().removesuffix("\n")
+        if not top or ask(clean, "--show-toplevel") != top or ask(clean, "--absolute-git-dir") != gdir \
+                or os.path.realpath(top) != os.path.realpath(os.getcwd()):
+            raise CheckError("run this from the repository root: from anywhere else it would see only part of the tree "
+                             "or another tree (and --enable would write the marker in the wrong place)")
         if staged:
             if not touches_scan_root():
                 return 0

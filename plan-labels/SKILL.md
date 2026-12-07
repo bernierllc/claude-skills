@@ -1,7 +1,7 @@
 ---
 name: plan-labels
 description: Use when a repo keeps plan files (plans/, .plans/, docs/**/plans/, packages/*/plans/) and needs every plan to carry a valid status label, an owner and a ROADMAP link, when wiring the plan-label lint into a repo's CI and pre-commit hook, or when a commit or CI run fails with a `[status]`, `[owner]`, `[done]`, `[listed]`, `[label-location]` or `[pseudo-label]` plan-labels error. One stdlib Python check, run whole-tree in CI and on the git index at pre-commit, with a --report mode for sweeps.
-version: 1.1.1
+version: 1.1.2
 author: Bernier LLC
 ---
 
@@ -64,7 +64,7 @@ From the repo root:
 ```bash
 python3 .claude/skills/plan-labels/scripts/check-plan-labels.py            # whole working tree (CI)
 python3 .claude/skills/plan-labels/scripts/check-plan-labels.py --staged   # what the commit will contain (pre-commit)
-python3 .claude/skills/plan-labels/scripts/check-plan-labels.py --report   # counts per rule, always exit 0
+python3 .claude/skills/plan-labels/scripts/check-plan-labels.py --report   # counts per rule, exit 0 unless the check cannot run (2)
 python3 .claude/skills/plan-labels/scripts/check-plan-labels.py --enable   # turn on the blocking pre-commit hook (see below)
 ```
 
@@ -72,7 +72,7 @@ Exit codes: `0` clean, `1` violations, `2` the check itself could not run (unrea
 
 Each violation prints as `path:line: [rule] message. Fix: ...`.
 
-**`--staged`** reads only the git index (`git ls-files`, `git show :path`), never the working tree, so unstaged edits neither hide nor cause failures. It reports violations for the paths the commit touches, plus every doc linked from the HEAD or index version of a touched ROADMAP or plan: a commit that only edits a ROADMAP and drops an unchanged plan's last link still fails. A commit that touches nothing under a scan root exits 0 at once. The same rules apply mid-merge, because the index is what the merge commit will hold.
+**`--staged`** reads only the git index and the tree it produces (`git write-tree`, `git ls-tree -r`, `git show :path`), never the working tree, so unstaged edits neither hide nor cause failures. When it reads the tree it takes the index lock (`git write-tree`), so it fails with exit 2 (never a wrong answer) while another git process holds it. All modes must run from the worktree's top directory and exit 2 from anywhere else (a subdirectory, a parent directory with `GIT_DIR` set, inside `.git`, a bare repo), where they would see part of the tree or another tree. It reports violations for the paths the commit touches, plus every doc linked from the HEAD or index version of a touched ROADMAP or plan: a commit that only edits a ROADMAP and drops an unchanged plan's last link still fails. A commit that touches nothing under a scan root exits 0 at once. The same rules apply mid-merge, because the index is what the merge commit will hold.
 
 ## Installing it in a repo
 
@@ -90,7 +90,7 @@ Each violation prints as `path:line: [rule] message. Fix: ...`.
 
    An existing copy is kept unless you pass `--force`.
 3. Run `--report`, fix what it lists (or get the repo's plan sweep to 0 first), then commit both paths. CI runs the committed copy, so a change to the checker is checked by itself.
-4. Install the pre-commit hook: `aec` installs the `git` entry in this skill's `hooks.json` into the repo's active hooks directory. It starts in report-only mode, so installing it never blocks a commit.
+4. Install the pre-commit hook: `aec` installs the `git` entry in this skill's `hooks.json` into the repo's active hooks directory. It starts in report-only mode, so installing it never blocks a commit for plan problems (it still blocks when git itself cannot be read, see below).
 5. Once `--report` reads 0 violations, enable enforcement: run `--enable` and commit the marker file it writes (below).
 
 ### The enforce marker
@@ -101,13 +101,15 @@ The pre-commit hook blocks only in a repo that has opted in by committing `.clau
 
 ### The pre-commit hook
 
-The hook picks its mode from the enforce marker: `--staged` (blocking) when `.claude/skills/plan-labels/enforce` is in the git index (committed, or staged in this commit), else `--report`. It reads the index, not the working tree, so deleting the file without committing that deletion does not turn enforcement off. It then runs, in order:
+The hook decides from the tree the commit will hold (`git write-tree`), not from the index listing or the working tree: it is blocking (`--staged`) when `.claude/skills/plan-labels/enforce` is in that tree, else `--report`. An intent-to-add entry, a case-variant name or an unstaged deletion therefore cannot change the mode. It then runs, in order:
 
-1. the copy of `.claude/skills/plan-labels/scripts/check-plan-labels.py` in the git index, else the one in HEAD, piped to `python3 -`. It never runs the working-tree file, so an unstaged edit to the checker cannot change the result; a staged edit is what the commit will hold, so it is what runs;
-2. else `aec run-script skill:plan-labels check-plan-labels.py -- <mode>`;
-3. else it reports that no checker was found, naming the install command.
+1. the checker `.claude/skills/plan-labels/scripts/check-plan-labels.py` as it is in that tree, which must be a regular file (a symlink is refused). It is read once into a private directory made with `mktemp -d` inside the repo's own git directory (never a shared `TMPDIR`, where another user could swap the directory after the hash check) and run as `python3 -I <file>`. The read must exit 0, the file must not be empty, and its raw hash (`git hash-object --no-filters`) must equal the blob id, so a truncated or failed read blocks the commit instead of running a partial script. It never runs the working-tree file, and it never falls back to HEAD's copy: a commit that deletes the checker while keeping the marker is blocked, because the commit would hold a marker with nothing to enforce it;
+2. else, in report-only mode only, `aec run-script skill:plan-labels check-plan-labels.py -- --report`. Enforce mode never trusts this fallback, because a successful aec run does not prove the committed checker ran;
+3. else it reports that no checker was found, naming the install command (a failure in enforce mode).
 
-All of its output goes to stderr. In enforce mode it runs in a subshell ending `|| exit 1`, so a failing check cannot be masked by a later command in the same hook file, and a checker that cannot run (exit 2, aec reporting the skill is not installed, or no checker at all) fails the commit and says why. In report-only mode nothing fails the commit: a checker that cannot run is still named on stderr, next to the note on how to enable enforcement.
+Every git call that decides the mode or selects the checker is checked by its exit status, and an error blocks the commit; in enforce mode so does a failed read or hash of the checker. All of its output goes to stderr. The hook resets what an earlier hook in the same file could have changed (the working directory, `IFS`, `set -u`, globbing, the pathspec variables) and sets `GIT_NO_REPLACE_OBJECTS=1`, so a `git replace` ref cannot make it read or run a different tree than the commit will hold. In enforce mode it runs in a subshell ending `|| exit 1`, so a failing check cannot be masked by a later command in the same hook file, and a checker that cannot run (exit 2, or no checker at all) fails the commit and says why. In report-only mode a checker that cannot run is named on stderr and does not fail the commit; the only report-mode failures are errors reading the index or the commit tree itself (`write-tree`, the marker lookup, the checker lookup), which block because the hook cannot trust what it read.
+
+Limit: a different pre-commit hook that changes the index after this one has run, or an earlier hook in the same file that changes into another repository (the hook then sees that repository, not this one), is outside what this hook can guard, and CI's whole-tree check does not catch every such change either (a checker replaced by an empty one passes both). Keep other index-changing hooks ahead of this one.
 
 ## A repo that already validates plans
 
