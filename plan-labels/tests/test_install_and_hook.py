@@ -333,28 +333,53 @@ class Hook(Base):
                 self.assertIn(msg, p.stderr)
                 r.git("reset", "-q", "--soft", "HEAD~1")
 
-    def test_partial_checker_read_fails_closed(self):
+    CHECKER = ".claude/skills/plan-labels/scripts/check-plan-labels.py"
+
+    def shim(self, condition: str, then: str) -> str:
+        """A PATH whose git runs `then` when `condition` holds (a sh test on the arguments) and is the real git otherwise."""
+        real = __import__("shutil").which("git")
+        return self.tool_path(git=f'#!/bin/sh\nif {condition}; then {then}; fi\nexec "{real}" "$@"\n')
+
+    def test_failed_checker_read_fails_closed(self):
         r = self.vendored_repo()
         r.write({"plans/b.md": "# no frontmatter\n"})
         r.git("add", "-A")
         real = __import__("shutil").which("git")
-        # Emits a harmless truncated prefix of the checker and then fails: python would see a valid, passing script.
-        shim = (f'#!/bin/sh\nif [ "$1" = cat-file ] && [ "$2" = blob ]; then printf "raise SystemExit(0)\\n"; exit 128; fi\n'
-                f'exec "{real}" "$@"\n')
-        p = self.run_hook(r, self.tool_path(git=shim))
-        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertIn("could not read the checker", p.stderr)
+        for name, then in (
+            ("truncated", 'printf "raise SystemExit(0)\\n"; exit 128'),  # a prefix python would run and pass
+            ("whole bytes then a failing status", f'"{real}" cat-file blob "$3"; exit 128'),
+        ):
+            with self.subTest(name):
+                p = self.run_hook(r, self.shim('[ "$1" = cat-file ] && [ "$2" = blob ]', then))
+                self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertIn("could not read the checker", p.stderr)
 
     def test_marker_lookup_error_blocks_instead_of_dropping_to_report_mode(self):
         r = self.vendored_repo()
         r.write({"plans/b.md": "# no frontmatter\n"})
         r.git("add", "-A")
-        real = __import__("shutil").which("git")
-        shim = f'#!/bin/sh\nif [ "$1" = ls-files ]; then exit 128; fi\nexec "{real}" "$@"\n'
-        p = self.run_hook(r, self.tool_path(git=shim))
+        # Only the hook's own marker lookup fails, so the checker's own git calls still work.
+        p = self.run_hook(r, self.shim(f'[ "$1" = ls-files ] && [ "$3" = {MARKER} ]', "exit 128"))
         self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("could not tell whether", p.stderr)
         self.assertNotIn("report only", p.stderr)
+
+    def test_staged_checker_lookup_error_does_not_fall_back_to_head(self):
+        r = self.vendored_repo()
+        r.write({self.CHECKER: "raise SystemExit(7)\n"})  # the checker being committed; HEAD's copy would pass
+        r.git("add", "-A")
+        p = self.run_hook(r, self.shim(f'[ "$1" = ls-files ] && [ "$3" = {self.CHECKER} ]', "exit 128"))
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("could not list the index", p.stderr)
+
+    def test_a_tracked_file_under_the_marker_path_is_not_the_marker(self):
+        r = self.vendored_repo(enforce=False)
+        self.install_hook(r)
+        r.write({f"{MARKER}/note.txt": "x\n", "plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        p = self.commit(r)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("report only", p.stderr)
 
     def test_checker_runs_in_isolated_mode(self):
         r = self.vendored_repo()
