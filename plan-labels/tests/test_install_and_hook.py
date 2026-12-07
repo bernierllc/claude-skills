@@ -423,8 +423,21 @@ class Hook(Base):
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertEqual([x for x in os.listdir(r.dir / ".git") if x.startswith("plan-labels.")], [])
 
+    def test_a_taken_name_that_mkdir_refuses_is_not_cleaned_up(self):
+        r = self.vendored_repo()
+        real = __import__("shutil").which("mkdir")
+        # Another creator takes the name between the check and mkdir: mkdir fails after a sentinel is there.
+        mk = (f'#!/bin/sh\nfor a in "$@"; do :; done\n"{real}" -m 700 "$a"\n'
+              'echo "not ours" > "$a/check-plan-labels.py"\nexit 1\n')
+        p = self.run_hook(r, self.tool_path(mkdir=mk))
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        kept = list((r.dir / ".git").glob("plan-labels.*/check-plan-labels.py"))
+        self.assertEqual([k.read_text() for k in kept], ["not ours\n"], "the exit trap deleted a file it did not make")
+
     def test_a_trap_an_earlier_hook_line_set_survives_the_command(self):
         import subprocess
+        if subprocess.run(["/bin/sh", "-c", "trap ':' TERM; [ -n \"$(trap)\" ]"]).returncode != 0:
+            self.skipTest("this /bin/sh cannot read its traps back from a command substitution (dash)")
         r = self.vendored_repo(enforce=False)
         pre = "trap 'echo earlier-trap-ran' TERM; "
         post = "; kill -TERM $$; echo reached-after"
