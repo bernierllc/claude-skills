@@ -380,6 +380,41 @@ class Hook(Base):
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertFalse(ran.exists(), "the checker ran after a signal was recorded")
 
+    def test_a_term_to_the_top_level_hook_shell_alone_waits_for_the_checker_and_cleans_up(self):
+        import signal
+        import subprocess
+        import time
+        r = self.vendored_repo()
+        started, release = r.dir / "checker-started", r.dir / "checker-release"
+        py = (f'#!/bin/sh\n: > "{started}"\nwhile [ ! -e "{release}" ]; do :; done\nexit 0\n')
+        proc = subprocess.Popen(["/bin/sh", "-c", HOOK["command"]], cwd=r.dir, stdin=subprocess.DEVNULL,
+                                env={**GIT_ENV, "PATH": self.tool_path(python3=py)},
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (release.touch(), proc.kill(), proc.communicate()))
+        deadline = time.time() + 20
+        while not started.exists() and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(started.exists(), "the checker never started")
+        proc.send_signal(signal.SIGTERM)  # the top-level shell only, not the process group
+        time.sleep(0.3)
+        self.assertIsNone(proc.poll(), "the hook shell died at once and orphaned the running checker")
+        release.touch()
+        proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual([x for x in os.listdir(r.dir / ".git") if x.startswith("plan-labels.")], [])
+
+    def test_an_existing_directory_at_the_temp_name_is_left_alone(self):
+        r = self.vendored_repo()
+        real = __import__("shutil").which("mkdir")
+        # A directory already holds a file at the name: mkdir fails after leaving it there, as it would for a taken name.
+        mk = (f'#!/bin/sh\nfor a in "$@"; do :; done\n"{real}" -m 700 "$a"\n'
+              'echo "not ours" > "$a/check-plan-labels.py"\nexit 1\n')
+        p = self.run_hook(r, self.tool_path(mkdir=mk))
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("could not make a private directory", p.stderr)
+        kept = [x for x in (r.dir / ".git").glob("plan-labels.*/check-plan-labels.py")]
+        self.assertEqual([k.read_text() for k in kept], ["not ours\n"], "the exit trap deleted a file it did not make")
+
     def test_temp_checker_is_removed_on_a_normal_exit(self):
         r = self.vendored_repo()
         r.write({"plans/b.md": plan(), "plans/ROADMAP.md": "- [a](a.md)\n- [b](b.md)\n"})
@@ -387,6 +422,31 @@ class Hook(Base):
         p = self.run_hook(r, self.tool_path())
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(list((r.dir / ".git").glob("plan-labels.*")), [])
+
+    def stage_non_utf8_name(self, r: Repo) -> None:
+        """Index an entry whose name is a latin-1 byte string. The file system may refuse such a name (APFS does), so
+        the entry is written straight into the index."""
+        import subprocess
+        blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=r.dir, env=GIT_ENV, input=b"x\n",
+                              capture_output=True, check=True).stdout.decode().strip()
+        subprocess.run(["git", "update-index", "--add", "--cacheinfo", f"100644,{blob},caf\xe9.txt".encode("latin-1")],
+                       cwd=r.dir, env=GIT_ENV, capture_output=True, check=True)
+
+    def test_a_non_utf8_filename_does_not_stop_a_commit_that_touches_no_plan(self):
+        r = self.vendored_repo()
+        self.stage_non_utf8_name(r)
+        p = r.check("--staged")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn("Traceback", p.stderr)
+
+    def test_a_non_utf8_filename_next_to_a_plan_still_checks_the_plan(self):
+        r = self.vendored_repo()
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        self.stage_non_utf8_name(r)
+        p = r.check("--staged")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("[status]", p.stdout)
 
     def test_staged_check_reads_the_tree_it_listed_not_the_live_index(self):
         r = self.vendored_repo()
