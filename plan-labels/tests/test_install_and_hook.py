@@ -132,11 +132,11 @@ class Hook(Base):
         hook.chmod(hook.stat().st_mode | stat.S_IEXEC)
 
     def tool_path(self, **extra: str) -> str:
-        """A PATH of one temp dir holding git, python3, mktemp, rm and rmdir (what the hook needs) and nothing else, so no aec."""
+        """A PATH of one temp dir holding git, python3, mkdir, rm and rmdir (what the hook needs) and nothing else, so no aec."""
         import shutil
         d = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
-        for name, target in (("git", shutil.which("git")), ("python3", sys.executable), ("mktemp", shutil.which("mktemp")), ("rm", shutil.which("rm")), ("rmdir", shutil.which("rmdir"))):
+        for name, target in (("git", shutil.which("git")), ("python3", sys.executable), ("mkdir", shutil.which("mkdir")), ("rm", shutil.which("rm")), ("rmdir", shutil.which("rmdir"))):
             if name not in extra:  # an override is written as a file, never through a symlink to the real tool
                 os.symlink(target, d / name)
         for name, body in extra.items():
@@ -337,6 +337,14 @@ class Hook(Base):
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)  # a signalled check blocks the commit
         self.assertEqual(list((r.dir / ".git").glob("plan-labels.*")), [], "the temp checker dir was left behind")
 
+    def test_temp_dir_is_removed_when_a_signal_lands_while_it_is_being_made(self):
+        r = self.vendored_repo()
+        real = __import__("shutil").which("mkdir")
+        # The signal arrives right after the directory exists, before any later step: the trap must already be in place.
+        p = self.run_hook(r, self.tool_path(mkdir=f'#!/bin/sh\n"{real}" "$@" || exit $?\nkill -TERM $PPID\n'))
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual(list((r.dir / ".git").glob("plan-labels.*")), [], "the temp checker dir was left behind")
+
     def test_temp_checker_is_removed_on_a_normal_exit(self):
         r = self.vendored_repo()
         r.write({"plans/b.md": plan(), "plans/ROADMAP.md": "- [a](a.md)\n- [b](b.md)\n"})
@@ -413,17 +421,17 @@ class Hook(Base):
         r.git("add", "-A")
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
-        log = tmp / "mktemp-args"
-        real = __import__("shutil").which("mktemp")
+        log = tmp / "mkdir-args"
+        real = __import__("shutil").which("mkdir")
         shim = f'#!/bin/sh\necho "$@" >> "{log}"\nexec "{real}" "$@"\n'
         import subprocess
-        env = {**GIT_ENV, "PATH": self.tool_path(mktemp=shim), "TMPDIR": str(tmp)}
+        env = {**GIT_ENV, "PATH": self.tool_path(mkdir=shim), "TMPDIR": str(tmp)}
         p = subprocess.run(["/bin/sh", "-c", HOOK["command"]], cwd=r.dir, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertIn("[status]", p.stderr)
         args = log.read_text()
-        self.assertTrue(args.startswith("-d "), args)  # a private directory
+        self.assertTrue(args.startswith("-m 700 "), args)  # a private directory that must not already exist
         self.assertIn("/.git/plan-labels.", args)  # under the repo's own git dir, never a TMPDIR another user can write
-        self.assertEqual([x.name for x in tmp.iterdir()], ["mktemp-args"])
+        self.assertEqual([x.name for x in tmp.iterdir()], ["mkdir-args"])
         self.assertEqual(list((r.dir / ".git").glob("plan-labels.*")), [])
 
     def _run_hook_with_prefix(self, r: Repo, prefix: str):
@@ -477,11 +485,11 @@ class Hook(Base):
         r.git("replace", bad, good)
         self.assertEqual(r.check("--staged").returncode, 1)
 
-    def test_mktemp_failure_names_plan_labels(self):
+    def test_mkdir_failure_names_plan_labels(self):
         r = self.vendored_repo()
         r.write({"plans/b.md": "# no frontmatter\n"})
         r.git("add", "-A")
-        p = self.run_hook(r, self.tool_path(mktemp="#!/bin/sh\nexit 1\n"))
+        p = self.run_hook(r, self.tool_path(mkdir="#!/bin/sh\nexit 1\n"))
         self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("plan-labels: could not make a private directory", p.stderr)
 
