@@ -6,7 +6,7 @@ priority: P1
 
 # pr-guard: recognise a `gh pr merge` spelled with `$'...'` or `$"..."` quoting
 
-Split out of PR https://github.com/bernierllc/claude-skills/pull/207 (pr-merge-flow 1.7.0, S2b step 3) under design reset option (b). Five review rounds (12 to 16) on that PR found P0/P1 bypasses in one area: a context-free text scanner, `names_gh_merge()`, that tried to spot a `gh ... merge` spelled with bash ANSI-C (`$'...'`) or locale (`$"..."`) quoting. Each fix closed the spellings it was shown, and the next round found another. This plan records the requirement, why the parser and the scanner both miss it, the candidate fixes and their cost.
+Split out of PR https://github.com/bernierllc/claude-skills/pull/207 (pr-merge-flow 1.7.0, S2b step 3) under design reset option (b). Five review rounds (12 to 16) on that PR found P0/P1 bypasses in one area: a context-free text scanner, `names_gh_merge()`, that tried to spot a `gh ... merge` spelled with bash ANSI-C (`$'...'`) or locale (`$"..."`) quoting. Each fix caught the spellings it was shown, and the next round found another. This plan records the requirement, why the parser and the scanner both miss it, the candidate fixes and their cost.
 
 **Ruling (aec cop, the requirement owner, https://github.com/bernierllc/nevar-platform-ops/issues/218#issuecomment-7469958977):** option (i). PR #207 ships the shared-head and freshness checks only, with the existing parser's quoting behaviour; `names_gh_merge()` was removed from it. The gap below stays open after #207, a test in `test_pr_guard.py` pins it (`_KNOWN_GAP`), and this plan owns the fix.
 
@@ -41,7 +41,7 @@ Some spellings are only known when bash runs: `g[h]` and `g?` (pathname expansio
 - `pr-merge-flow/scripts/pr-guard.py`: `merge_calls()` and the tokenizer it uses, the `check()` call site, and `merge_alone()` (which refuses any `$'`/`$"` once it has parsed a merge).
 - `pr-merge-flow/tests/test_pr_guard.py`: `_KNOWN_GAP` pins today's behaviour; the fix moves those inputs to the refusal tables.
 - `pr-merge-flow/SKILL.md`: the boundary text.
-- `review-gate/scripts/merge-guard.py` has the same class of gap. The shared tokenizer below fixes both guards.
+- `review-gate/scripts/merge-guard.py` has the same class of gap. Fix (A) below would cover both guards.
 
 ## Candidate fixes
 
@@ -55,7 +55,7 @@ Some spellings are only known when bash runs: `g[h]` and `g?` (pathname expansio
 
 ## Recommendation
 
-(A). It is the correct fix, it reuses a plan that is already approved and P1, and it closes the same gap in merge-guard. (B) refuses about 1 in 170 Bash commands to buy coverage that main has never had, and it is a third reader of bash quoting that would need its own review rounds.
+(A). It is the correct fix, it reuses a plan that is already approved and P1, and it would also cover the same gap in merge-guard. (B) refuses about 1 in 170 Bash commands to buy coverage that main has never had, and it is a third reader of bash quoting that would need its own review rounds.
 
 ## Not in scope
 

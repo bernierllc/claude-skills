@@ -21,7 +21,8 @@ text is what the agent sees.
    stopped). Every merge pins the reviewed head with `--match-head-commit <sha>` and needs every
    check SUCCESS/SKIPPED/NEUTRAL (PR #325 merged on a CANCELLED check). Fails closed.
    A merge commit into main (`--merge`, a promotion) also needs the pinned head to be the head of no other
-   open PR and, once the checks App publishes on it, a fresh App guard check (stale_guard). 1.7.0.
+   open PR, and check-guard-freshness.py must exit 0 for it on every such merge, whether or not the checks App
+   has published on the head (stale_guard). 1.7.0.
 5. No polling: `sleep` plus a `gh pr checks|view|status` / `gh run view|watch|list` query in
    one command. Use `gh pr checks <n> --watch --fail-fast` in the background instead.
 6. No Codex mention in a posted comment (`gh pr comment`, `gh issue comment`, `gh pr review`,
@@ -1505,9 +1506,10 @@ def _check(cmd, cwd, notes=None):
         if not flag_on(toks, ("--disable-auto",)) and (not heads or not re.fullmatch(r"[0-9a-f]{40}", heads[-1])):
             return (f"Blocked: pin the reviewed head with its full 40-hex SHA: `gh pr merge {ref or '<n>'} --squash --match-head-commit <sha>` "
                     "(`--merge` for promotions into main), so a push after review cannot be merged unreviewed.")
-    # Round 14 (design reset): text naming gh and merge in any quoting must be one plain gh call, so no spelling
-    # the word parser misreads (`$"gh" pr merge`) can skip the checks below. It also covers every call above:
-    # a redirection can fake `--disable-auto` (`> --disable-auto`), and nothing else may run beside a merge.
+    # A merge the parser recognised must be one plain gh call (merge_alone): nothing else may run beside it, and
+    # a redirection cannot fake `--disable-auto` (`> --disable-auto`). Known gap, not closed here: a gh or merge
+    # spelled with `$'...'`/`$"..."` quoting (`$"gh" pr merge`), also after a comment or quoted `$'`, is not
+    # recognised at all, so it never reaches this line; plans/2026-12-06-pr-guard-quoting-scanner.md owns the fix.
     if calls and not merge_alone(cmd):
         return RUN_ALONE
     for d, ref, toks, repo in calls:
