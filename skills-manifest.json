@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-07T10:35:38.947548+00:00",
+  "generatedAt": "2026-12-07T10:37:31.054539+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.0.0",
@@ -146,7 +146,7 @@
       "version": "1.7.0",
       "description": "Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's traffic cop (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:4314be830b98570e023ed188b663de58926df219e0738f1546a15f87eca4b375"
+      "contentDigest": "sha256:b5be794ea51a0f0634e23ae8562d10f6d479068d93518a72d2519658e23cc579"
     },
     "resume": {
       "version": "1.5.0",
