@@ -481,6 +481,29 @@ class Hook(Base):
                 self.assertIn("check-plan-labels: error", p.stderr)
         self.assertFalse((r.dir.parent / ".claude").exists())
 
+    def test_checker_refuses_a_lone_git_dir_from_the_parent(self):
+        import subprocess
+        r = self.vendored_repo()
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        for flag in ("--report", "--enable"):
+            p = subprocess.run([sys.executable, "-B", str(CHECK), flag], cwd=r.dir.parent, env={**GIT_ENV, "GIT_DIR": str(r.dir / ".git")},
+                               capture_output=True, text=True)
+            self.assertEqual(p.returncode, 2, f"{flag}: {p.stdout}{p.stderr}")
+        self.assertFalse((r.dir.parent / ".claude").exists())
+
+    def test_a_repo_directory_whose_name_ends_in_a_space_still_checks(self):
+        import shutil, subprocess
+        r = self.vendored_repo()
+        parent = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(parent, ignore_errors=True))
+        spaced = parent / "repo "
+        shutil.copytree(r.dir, spaced, symlinks=True)
+        (spaced / "plans" / "b.md").write_text("# no frontmatter\n")
+        p = subprocess.run([sys.executable, "-B", str(CHECK), "--report"], cwd=spaced, env=GIT_ENV, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("3 violations", p.stdout + p.stderr)
+
     def test_a_replacement_ref_for_the_commit_tree_cannot_swap_the_checker(self):
         import os as _os, subprocess
         r = self.vendored_repo()
