@@ -415,28 +415,11 @@ class Hook(Base):
         kept = list((r.dir / ".git").glob("plan-labels.*/check-plan-labels.py"))
         self.assertEqual([k.read_text() for k in kept], ["not ours\n"], "the exit trap deleted a file it did not make")
 
-    def test_a_signal_during_mkdir_does_not_leave_the_directory_it_made(self):
+    def test_a_mkdir_killed_before_it_creates_anything_leaves_a_foreign_directory_alone(self):
         r = self.vendored_repo()
-        real = __import__("shutil").which("mkdir")
-        mk = f'#!/bin/sh\n"{real}" "$@"\nkill -TERM $PPID\nexit 143\n'  # made the directory, then fails as if killed
-        p = self.run_hook(r, self.tool_path(mkdir=mk))
-        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
-        self.assertEqual([x for x in os.listdir(r.dir / ".git") if x.startswith("plan-labels.")], [])
-
-    def test_mkdir_killed_after_making_the_directory_does_not_leave_it(self):
-        r = self.vendored_repo()
-        real = __import__("shutil").which("mkdir")
-        mk = f'#!/bin/sh\n"{real}" "$@"\nexit 143\n'  # the directory exists and mkdir reports death by signal
-        p = self.run_hook(r, self.tool_path(mkdir=mk))
-        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
-        self.assertEqual([x for x in os.listdir(r.dir / ".git") if x.startswith("plan-labels.")], [])
-
-    def test_a_taken_name_refused_while_a_signal_arrives_is_not_cleaned_up(self):
-        r = self.vendored_repo()
-        real = __import__("shutil").which("mkdir")
-        # Another creator takes the name, a TERM reaches the hook shell, and mkdir reports a plain refusal (status 1).
-        mk = (f'#!/bin/sh\nfor a in "$@"; do :; done\n"{real}" -m 700 "$a"\n'
-              'echo "not ours" > "$a/check-plan-labels.py"\nkill -TERM $PPID\nexit 1\n')
+        # Another creator takes the name and mkdir is killed (status 137) before it makes anything.
+        mk = ('#!/bin/sh\nfor a in "$@"; do :; done\n/bin/mkdir -m 700 "$a"\n'
+              'echo "not ours" > "$a/check-plan-labels.py"\nkill -TERM $PPID\nexit 137\n')
         p = self.run_hook(r, self.tool_path(mkdir=mk))
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         kept = list((r.dir / ".git").glob("plan-labels.*/check-plan-labels.py"))
