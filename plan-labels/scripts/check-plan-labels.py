@@ -93,10 +93,12 @@ def git(*args: str, input: bytes | None = None) -> bytes:
 
 
 class IndexTree:
-    """The tree the next commit will produce: paths from `git ls-files`, contents from the index (`:<path>`)."""
+    """The tree the next commit will produce: paths from `git write-tree` (an intent-to-add entry is not in it),
+    contents from the index (`:<path>`)."""
 
     def __init__(self):
-        self.files = {p for p in git("ls-files", "-z").decode().split("\0") if p}
+        tree = git("write-tree").decode().strip()
+        self.files = {p for p in git("ls-tree", "-r", "-z", "--name-only", tree).decode().split("\0") if p}
         self._cache: dict[str, str] = {}
 
     def exists(self, path: str) -> bool:
@@ -128,7 +130,15 @@ def head_version(path: str) -> str | None:
     except OSError as e:
         raise CheckError(f"cannot run git: {e}") from e
     if unborn.returncode == 1:
-        return None
+        # `rev-parse -q --verify` also exits 1 for a ref it cannot read, so unborn is proven, not assumed: HEAD names a
+        # branch that no ref store lists and that has no file either.
+        sym = subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], capture_output=True)
+        name = sym.stdout.decode().strip()
+        if sym.returncode == 0 and name and not git("for-each-ref", "--format=%(refname)", name).strip():
+            ref_path = git("rev-parse", "--git-path", name).decode().strip()
+            if not os.path.lexists(ref_path):
+                return None
+        raise CheckError("HEAD does not resolve to a commit, but it is not an unborn branch either; refusing to treat it as empty")
     if unborn.returncode != 0:
         raise CheckError(f"git rev-parse HEAD failed: {unborn.stderr.decode(errors='replace').strip()}")
     if path not in git("ls-tree", "--name-only", "-z", "HEAD", "--", path).decode().split("\0"):

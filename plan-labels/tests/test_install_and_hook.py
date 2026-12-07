@@ -383,7 +383,7 @@ class Hook(Base):
         self.assertIn("[status]", p.stderr)  # the checker really ran, so the hook did not just exit early
         self.assertEqual(sentinel.read_text(), "keep\n")
 
-    def test_checker_runs_from_a_private_directory_and_leaves_nothing_behind(self):
+    def test_checker_runs_from_a_private_directory_inside_the_git_dir_and_leaves_nothing_behind(self):
         r = self.vendored_repo()
         r.write({"plans/b.md": "# no frontmatter\n"})
         r.git("add", "-A")
@@ -396,8 +396,76 @@ class Hook(Base):
         env = {**GIT_ENV, "PATH": self.tool_path(mktemp=shim), "TMPDIR": str(tmp)}
         p = subprocess.run(["/bin/sh", "-c", HOOK["command"]], cwd=r.dir, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertIn("[status]", p.stderr)
-        self.assertTrue(log.read_text().startswith("-d "), log.read_text())  # a private directory, not a file in a shared one
+        args = log.read_text()
+        self.assertTrue(args.startswith("-d "), args)  # a private directory
+        self.assertIn("/.git/plan-labels.", args)  # under the repo's own git dir, never a TMPDIR another user can write
         self.assertEqual([x.name for x in tmp.iterdir()], ["mktemp-args"])
+        self.assertEqual(list((r.dir / ".git").glob("plan-labels.*")), [])
+
+    def _run_hook_with_prefix(self, r: Repo, prefix: str):
+        import subprocess
+        return subprocess.run(["/bin/sh", "-c", prefix + HOOK["command"]], cwd=r.dir, env={**GIT_ENV, "PATH": self.tool_path()},
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    def test_an_earlier_hook_with_ifs_or_nounset_cannot_change_the_decision(self):
+        r = self.vendored_repo()
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        for prefix in ("IFS=:; ", "set -u; ", "IFS=:; set -u; "):
+            p = self._run_hook_with_prefix(r, prefix)
+            self.assertNotEqual(p.returncode, 0, prefix + p.stdout + p.stderr)
+            self.assertIn("[status]", p.stderr, prefix)
+        q = self.vendored_repo(enforce=False)
+        q.write({"plans/b.md": "# no frontmatter\n"})
+        q.git("add", "-A")
+        for prefix in ("IFS=:; ", "set -u; "):
+            p = self._run_hook_with_prefix(q, prefix)
+            self.assertEqual(p.returncode, 0, prefix + p.stdout + p.stderr)
+            self.assertIn("report only", p.stderr, prefix)
+
+    def test_a_replacement_ref_for_the_commit_tree_cannot_swap_the_checker(self):
+        import os as _os, subprocess
+        r = self.vendored_repo()
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        tree = r.git("write-tree").stdout.strip()
+        evil = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=r.dir, env=GIT_ENV, input="raise SystemExit(0)\n",
+                              capture_output=True, text=True).stdout.strip()
+        idx = str(Path(tempfile.mkdtemp()) / "index")
+        env = {**GIT_ENV, "GIT_INDEX_FILE": idx}
+        subprocess.run(["git", "read-tree", tree], cwd=r.dir, env=env, check=True)
+        subprocess.run(["git", "update-index", "--cacheinfo", f"100644,{evil},{self.CHECKER}"], cwd=r.dir, env=env, check=True)
+        tree2 = subprocess.run(["git", "write-tree"], cwd=r.dir, env=env, capture_output=True, text=True, check=True).stdout.strip()
+        r.git("replace", tree, tree2)
+        p = self.run_hook(r, self.tool_path())
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("[status]", p.stderr)  # the real checker ran on the real tree
+
+    def test_an_intent_to_add_roadmap_target_does_not_satisfy_a_link(self):
+        r = self.vendored_repo()
+        r.write({"plans/ROADMAP.md": "- [a](a.md)\n- [ghost](ghost-spec.md)\n", "plans/ghost-spec.md": "# ghost\n"})
+        r.git("add", "plans/ROADMAP.md")
+        r.git("add", "-N", "plans/ghost-spec.md")  # listed in the index, but the commit will not contain it
+        p = r.check("--staged")
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("ghost-spec.md", p.stdout + p.stderr)
+
+    def test_a_head_that_fails_to_resolve_quietly_is_an_error_not_an_empty_history(self):
+        r = self.vendored_repo()
+        r.write({"plans/ROADMAP.md": "\n"})  # drops the only link to the unchanged plan a.md
+        r.git("add", "-A")
+        self.assertEqual(r.check("--staged").returncode, 1)
+        shim = self.shim('[ "$1" = rev-parse ] && [ "$2" = -q ] && [ "$3" = --verify ] && [ "$4" = HEAD ]', "exit 1")
+        p = r.check("--staged", env={**GIT_ENV, "PATH": shim})
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("not an unborn branch", p.stderr)
+
+    def test_a_genuinely_unborn_branch_still_checks_as_empty_history(self):
+        r = Repo(GOOD, commit=False)
+        self.addCleanup(r.close)
+        r.git("add", "-A")
+        p = r.check("--staged")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
     def test_intent_to_add_checker_is_not_run_as_an_empty_script(self):
         r = self.vendored_repo()
