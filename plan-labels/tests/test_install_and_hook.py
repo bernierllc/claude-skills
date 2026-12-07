@@ -345,6 +345,23 @@ class Hook(Base):
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertEqual(list((r.dir / ".git").glob("plan-labels.*")), [], "the temp checker dir was left behind")
 
+    def test_cleanup_never_follows_a_symlink_planted_at_the_temp_dir_name(self):
+        r = self.vendored_repo()
+        victim = r.dir / "victim"
+        victim.mkdir()
+        (victim / "check-plan-labels.py").write_text("keep\n")
+        # mkdir refuses (the name is taken by a symlink); the EXIT trap must not delete through it.
+        p = self.run_hook(r, self.tool_path(mkdir=f'#!/bin/sh\n/bin/ln -s "{victim}" "$3"\nexit 1\n'))
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertTrue((victim / "check-plan-labels.py").exists(), "cleanup deleted a file through a symlink")
+
+    def test_temp_dir_is_removed_when_a_signal_lands_during_cleanup(self):
+        r = self.vendored_repo()
+        real = __import__("shutil").which("rm")
+        # A signal after the file is removed and before rmdir must not skip rmdir.
+        p = self.run_hook(r, self.tool_path(rm=f'#!/bin/sh\n"{real}" "$@"\nkill -HUP $PPID\n'))
+        self.assertEqual(list((r.dir / ".git").glob("plan-labels.*")), [], p.stdout + p.stderr)
+
     def test_temp_checker_is_removed_on_a_normal_exit(self):
         r = self.vendored_repo()
         r.write({"plans/b.md": plan(), "plans/ROADMAP.md": "- [a](a.md)\n- [b](b.md)\n"})
