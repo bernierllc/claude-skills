@@ -1,7 +1,7 @@
 ---
 name: plan-labels
 description: Use when a repo keeps plan files (plans/, .plans/, docs/**/plans/, packages/*/plans/) and needs every plan to carry a valid status label, an owner and a ROADMAP link, when wiring the plan-label lint into a repo's CI and pre-commit hook, or when a commit or CI run fails with a `[status]`, `[owner]`, `[done]`, `[listed]`, `[label-location]` or `[pseudo-label]` plan-labels error. One stdlib Python check, run whole-tree in CI and on the git index at pre-commit, with a --report mode for sweeps.
-version: 1.1.1
+version: 1.1.2
 author: Bernier LLC
 ---
 

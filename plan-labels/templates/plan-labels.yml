@@ -1,28 +1,15 @@
 # Plan labels: every plan file carries a status label, an owner and a ROADMAP link.
 # Installed by the plan-labels skill's scripts/install-workflow.py. It runs the copy of the checker committed
 # at .claude/skills/plan-labels, so a change to that copy is checked by itself.
+#
+# No `paths:` filter on purpose. A required check that a path filter skips never reports, so branch protection
+# waits on it forever for every PR that touches no plan file. The whole-tree check is a few milliseconds.
 name: Plan labels
 
 on:
   pull_request:
-    paths:
-      - "plans/**"
-      - ".plans/**"
-      - "docs/**/plans/**"
-      - "packages/*/plans/**"
-      - "**/ROADMAP.md"
-      - ".github/workflows/plan-labels.yml"
-      - ".claude/skills/plan-labels/**"
   push:
     branches: [__DEFAULT_BRANCH__]
-    paths:
-      - "plans/**"
-      - ".plans/**"
-      - "docs/**/plans/**"
-      - "packages/*/plans/**"
-      - "**/ROADMAP.md"
-      - ".github/workflows/plan-labels.yml"
-      - ".claude/skills/plan-labels/**"
 
 permissions:
   contents: read

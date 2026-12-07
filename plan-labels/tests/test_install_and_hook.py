@@ -131,6 +131,19 @@ class Hook(Base):
         hook.write_text(f"#!/bin/sh\n{HOOK['command']}\n{trailer}")
         hook.chmod(hook.stat().st_mode | stat.S_IEXEC)
 
+    def tool_path(self, **extra: str) -> str:
+        """A PATH of one temp dir holding git and python3 (the hook needs both) and nothing else, so no aec."""
+        import shutil
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
+        for name, target in (("git", shutil.which("git")), ("python3", sys.executable)):
+            if name not in extra:  # an override is written as a file, never through a symlink to the real tool
+                os.symlink(target, d / name)
+        for name, body in extra.items():
+            (d / name).write_text(body)
+            (d / name).chmod(0o755)
+        return str(d)
+
     def commit(self, r: Repo, path_env: str | None = None):
         env = dict(GIT_ENV)
         if path_env is not None:
@@ -144,6 +157,8 @@ class Hook(Base):
         if enforce:
             p = r.check("--enable")
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        else:
+            (r.dir / MARKER).unlink(missing_ok=True)  # install-workflow.py copies a marker the source tree holds
         r.git("add", "-A")
         r.git("commit", "-qm", "vendor")
         return r
@@ -228,18 +243,38 @@ class Hook(Base):
         r.git("rm", "-q", ".claude/skills/plan-labels/scripts/check-plan-labels.py")
         r.write({"plans/b.md": "# no frontmatter\n"})
         r.git("add", "-A")
-        git_dir = os.path.dirname(os.popen("command -v git").read().strip())
-        p = self.commit(r, path_env=f"{git_dir}:/usr/bin:/bin")  # no aec: only HEAD's copy can block this
+        p = self.commit(r, path_env=self.tool_path())  # no aec: only HEAD's copy can block this
         self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("[status]", p.stderr)
+
+    def test_unreadable_checker_blob_fails_closed(self):
+        r = self.vendored_repo()
+        import subprocess
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        real = __import__("shutil").which("git")
+        shim = f'#!/bin/sh\nif [ "$1" = cat-file ] && [ "$2" = blob ]; then exit 1; fi\nexec "{real}" "$@"\n'
+        # Run the command directly: git puts its own exec path first when it runs a hook, which would bypass the shim.
+        p = subprocess.run(["/bin/sh", "-c", HOOK["command"]], cwd=r.dir, env={**GIT_ENV, "PATH": self.tool_path(git=shim)},
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("could not read the checker", p.stderr)
+
+    def test_report_mode_advisory_survives_a_closed_stderr(self):
+        import subprocess
+        r = self.vendored_repo(enforce=False)
+        r.write({"plans/b.md": "# no frontmatter\n"})
+        r.git("add", "-A")
+        p = subprocess.run(["/bin/sh", "-c", HOOK["command"]], cwd=r.dir, env=GIT_ENV, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, preexec_fn=lambda: os.close(2))
+        self.assertEqual(p.returncode, 0, p.stdout)
 
     def test_no_copy_and_no_aec_fails_with_install_hint(self):
         r = self.marker_only_repo()
         self.install_hook(r)
         r.write({"plans/b.md": plan()})
         r.git("add", "-A")
-        git_dir = os.path.dirname(os.popen("command -v git").read().strip())
-        p = self.commit(r, path_env=f"{git_dir}:/usr/bin:/bin")
+        p = self.commit(r, path_env=self.tool_path())
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("aec install skill plan-labels", p.stderr)
 
@@ -248,8 +283,7 @@ class Hook(Base):
         self.install_hook(r)
         r.write({"plans/b.md": plan()})
         r.git("add", "-A")
-        git_dir = os.path.dirname(os.popen("command -v git").read().strip())
-        p = self.commit(r, path_env=f"{git_dir}:/usr/bin:/bin")
+        p = self.commit(r, path_env=self.tool_path())
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("aec install skill plan-labels", p.stderr)
         self.assertIn("report only", p.stderr)
@@ -262,8 +296,7 @@ class Hook(Base):
         r.git("worktree", "add", "-q", str(wt), "-b", "side")
         (wt / "plans/b.md").write_text("# bad\n")
         import subprocess
-        git_dir = os.path.dirname(os.popen("command -v git").read().strip())
-        env = {**GIT_ENV, "PATH": f"{git_dir}:/usr/bin:/bin"}
+        env = {**GIT_ENV, "PATH": self.tool_path()}
         subprocess.run(["git", "add", "-A"], cwd=wt, env=env, check=True)
         p = subprocess.run(["git", "commit", "-qm", "x"], cwd=wt, env=env, capture_output=True, text=True)
         self.assertNotEqual(p.returncode, 0)
@@ -275,14 +308,13 @@ class Hook(Base):
         bindir = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(bindir, ignore_errors=True))
         aec = bindir / "aec"
-        git_dir = os.path.dirname(os.popen("command -v git").read().strip())
         r.write({"plans/b.md": plan()})
         r.git("add", "-A")
         for rc, ok, msg in ((0, True, ""), (1, False, ""), (2, False, "could not run (exit 2)")):
             with self.subTest(rc=rc):
                 aec.write_text(f"#!/bin/sh\necho \"aec $*\" >&2\nexit {rc}\n")
                 aec.chmod(0o755)
-                p = self.commit(r, path_env=f"{bindir}:{git_dir}:/usr/bin:/bin")
+                p = self.commit(r, path_env=f"{bindir}:{self.tool_path()}")
                 self.assertEqual(p.returncode == 0, ok, p.stderr)
                 self.assertIn("run-script skill:plan-labels check-plan-labels.py -- --staged", p.stderr)
                 self.assertIn(msg, p.stderr)
@@ -292,6 +324,11 @@ class Hook(Base):
 
 class Workflow(unittest.TestCase):
     """The CI template: checkout pinned by commit and holding no token, since the checker reads only local files."""
+
+    def test_no_paths_filter_so_a_required_check_always_reports(self):
+        import re
+        text = (SKILL / "templates/plan-labels.yml").read_text()
+        self.assertIsNone(re.search(r"^\s*paths(-ignore)?:", text, re.M))
 
     def test_checkout_is_pinned_and_keeps_no_credentials(self):
         import re
