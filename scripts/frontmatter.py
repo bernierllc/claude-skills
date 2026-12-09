@@ -3,13 +3,18 @@
 One reader for every script, so the manifest, the version-bump check and the README check agree on what a
 value is. It handles the YAML a skill's top-level scalars actually use: plain, single- and double-quoted
 values (`''` in single quotes; in double quotes each escape is decoded on its own: `\\0 \\a \\b \\e \\f \\n \\r \\t \\v
-\\/ \\" \\\\ \\<space> \\N \\_ \\L \\P`, `\\xNN`, `\\uNNNN`, `\\UNNNNNNNN`, and backslash-newline; any other escape raises ValueError
-naming the key), a trailing ` # comment` or a bare `key: # comment` (empty value), a scalar continued on indented
+\\/ \\" \\\\ \\<space> \\N \\_ \\L \\P`, `\\xNN`, `\\uNNNN`, `\\UNNNNNNNN`, and backslash-newline; any other escape, a malformed hex escape or a surrogate raises
+FrontmatterError naming the file and the key), a trailing ` # comment` or a bare `key: # comment` (empty value), a scalar continued on indented
 lines (a line break folds to a space, n blank lines to n newlines, as in YAML), and
 block scalars (`|` literal, `>` folded, with a `-`, `+` or indentation indicator). Nested keys (`metadata:`,
 `dependencies:`) are not read; a block scalar's value is returned trimmed, so a manifest description never
 ends in a newline. Not supported: flow collections (`[a, b]`, `{a: b}`), anchors and tags; they come back as
 their literal text.
+
+Why not PyYAML: the gate scripts run in CI on a bare Python with no third-party packages, and a gate must not
+gain a dependency to read a name and a version. This reader therefore follows YAML by hand for the subset above;
+test_frontmatter_parity.py compares it with `yaml.safe_load` (skipped where PyYAML is not installed) so the two
+cannot drift apart unnoticed.
 """
 from __future__ import annotations
 
@@ -24,7 +29,8 @@ _COMMENT = re.compile(r"[ \t]+#.*$")
 _ESCAPE = re.compile(r"\\(x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|.)", re.S)
 _SIMPLE_ESCAPES = {"0": "\0", "a": "\a", "b": "\b", "e": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t",
                    "v": "\v", "/": "/", '"': '"', "\\": "\\", " ": " ", "\t": "\t",
-                   "N": "\x85", "_": "\xa0", "L": " ", "P": " "}
+                   "N": "\u0085", "_": "\u00a0", "L": "\u2028", "P": "\u2029"}
+_HEX_DIGITS = {"x": 2, "u": 4, "U": 8}
 
 
 class FrontmatterError(ValueError):
@@ -43,6 +49,8 @@ def _unescape(m: re.Match[str]) -> str:
         return char
     if code in _SIMPLE_ESCAPES:
         return _SIMPLE_ESCAPES[code]
+    if code in _HEX_DIGITS:  # \x, \u or \U not followed by enough hex digits
+        raise ValueError(f"malformed \\{code} escape in a double-quoted value: it needs {_HEX_DIGITS[code]} hex digits")
     raise ValueError(f"unknown escape \\{code} in a double-quoted value")
 
 
@@ -132,8 +140,9 @@ def parse_frontmatter_text(text: str, source: str | None = None) -> dict[str, st
     return fields
 
 
-def parse_frontmatter(filepath: Path) -> dict[str, str] | None:
-    return parse_frontmatter_text(filepath.read_text(encoding="utf-8"), str(filepath))
+def parse_frontmatter(filepath: Path, source: str | None = None) -> dict[str, str] | None:
+    """`source` is how errors name the file (callers pass a repo-relative path); it defaults to the path given."""
+    return parse_frontmatter_text(filepath.read_text(encoding="utf-8"), source or str(filepath))
 
 
 def frontmatter_field(text: str, field: str, source: str | None = None) -> str | None:

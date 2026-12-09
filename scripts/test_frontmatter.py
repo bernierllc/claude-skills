@@ -2,13 +2,16 @@
 
 Run: python3 -m unittest discover -s scripts -p 'test_*.py'
 """
+import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from frontmatter import FrontmatterError, frontmatter_field, frontmatter_version, is_retired, parse_frontmatter_text  # noqa: E402
+from frontmatter import (  # noqa: E402
+    FrontmatterError, frontmatter_field, frontmatter_version, is_retired, parse_frontmatter, parse_frontmatter_text,
+)
 
 
 def doc(body: str) -> str:
@@ -88,7 +91,7 @@ class Folding(unittest.TestCase):
 
 class DoubleQuotedEscapes(unittest.TestCase):
     def test_unicode_separator_escapes(self):
-        self.assertEqual(self.field(r'"a\Nb\_c\Ld\Pe"'), "a\x85b\xa0c d e")
+        self.assertEqual(self.field(r'"a\Nb\_c\Ld\Pe"'), "a\u0085b\u00a0c\u2028d\u2029e")
 
     def test_surrogates_are_rejected_in_every_hex_form(self):
         for esc in (r"\uD800", r"\uDFFF", r"\U0000D800"):
@@ -121,6 +124,23 @@ class DoubleQuotedEscapes(unittest.TestCase):
     def test_a_malformed_hex_escape_raises(self):
         with self.assertRaises(ValueError):
             self.field(r'"\UFFFFFFFF"')
+
+    def test_short_or_non_hex_escapes_say_malformed_not_unknown(self):
+        for esc, digits in ((r"\xZZ", 2), (r"\x4", 2), (r"\u12", 4), (r"\U1234", 8)):
+            with self.subTest(esc=esc), self.assertRaises(ValueError) as ctx:
+                self.field(f'"{esc}"')
+            self.assertIn(f"malformed \\{esc[1]} escape", str(ctx.exception))
+            self.assertIn(f"needs {digits} hex digits", str(ctx.exception))
+            self.assertNotIn("unknown escape", str(ctx.exception))
+
+    def test_parse_frontmatter_names_the_given_source_else_the_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "SKILL.md"
+            path.write_text(doc(r'description: "\q"'))
+            with self.assertRaisesRegex(FrontmatterError, r"^rel/SKILL\.md: "):
+                parse_frontmatter(path, "rel/SKILL.md")
+            with self.assertRaisesRegex(FrontmatterError, "^" + re.escape(str(path)) + ": "):
+                parse_frontmatter(path)
 
 
 class BlockScalars(unittest.TestCase):

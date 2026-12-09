@@ -38,6 +38,8 @@ class ScriptsReportABadSkillMd(unittest.TestCase):
         self.assertNotIn("Traceback", out)
         self.assertIn("demo/SKILL.md", out)
         self.assertIn("unknown escape \\q", out)
+        for root in (self.root, self.root.resolve()):  # every script names the file repo-relative, never absolute
+            self.assertNotIn(str(root), out)
 
     def copy_scripts_and_bad_skill(self):
         # generate-manifest, check-readme-skills and check-hook-versions find the repo from their own location
@@ -55,6 +57,17 @@ class ScriptsReportABadSkillMd(unittest.TestCase):
     def test_generate_manifest(self):
         self.copy_scripts_and_bad_skill()
         self.assert_one_line_error(run(self.root, self.root / "scripts/generate-manifest.py"), 2)
+
+    def test_generate_manifest_sends_a_duplicate_name_to_stderr_too(self):
+        self.copy_scripts_and_bad_skill()
+        (self.root / "demo/SKILL.md").write_text(GOOD)
+        (self.root / "other").mkdir()
+        (self.root / "other/SKILL.md").write_text(GOOD)
+        git(self.root, "add", "-A")
+        proc = run(self.root, self.root / "scripts/generate-manifest.py")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout, "")
+        self.assertIn("two skills are named 'demo'", proc.stderr)
 
     def test_check_readme_skills(self):
         self.copy_scripts_and_bad_skill()

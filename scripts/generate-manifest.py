@@ -37,7 +37,7 @@ def build_skills(repo_root: Path) -> dict:
     for skill_md in sorted(repo_root.rglob("SKILL.md")):
         if is_retired(skill_md, repo_root):
             continue  # kept for reference, not installable (a RETIRED marker file; see frontmatter.is_retired)
-        fm = parse_frontmatter(skill_md)
+        fm = parse_frontmatter(skill_md, skill_md.relative_to(repo_root).as_posix())
         if fm and "name" in fm:
             # The manifest (and aec) key on name: a duplicate silently shadows one skill.
             if fm["name"] in paths:
@@ -95,7 +95,7 @@ def main() -> int:
     try:
         return run()
     except DuplicateSkillName as e:
-        print(f"error: {e}. Rename or remove one; `name:` must be unique.")
+        print(f"error: {e}. Rename or remove one; `name:` must be unique.", file=sys.stderr)
         return 1
     except FrontmatterError as e:
         print(f"error: {e}", file=sys.stderr)
