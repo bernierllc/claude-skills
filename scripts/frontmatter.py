@@ -2,8 +2,10 @@
 
 One reader for every script, so the manifest, the version-bump check and the README check agree on what a
 value is. It handles the YAML a skill's top-level scalars actually use: plain, single- and double-quoted
-values (with their escapes: `\\"`, `\\\\`, `\\n` in double quotes, `''` in single quotes), a trailing ` # comment`
-or a bare `key: # comment` (empty value), a scalar continued on indented lines (folded with spaces), and
+values (`''` in single quotes; in double quotes each escape is decoded on its own: `\\0 \\a \\b \\e \\f \\n \\r \\t \\v
+\\/ \\" \\\\ \\<space>`, `\\xNN`, `\\uNNNN`, `\\UNNNNNNNN`, and backslash-newline; any other escape raises ValueError
+naming the key), a trailing ` # comment` or a bare `key: # comment` (empty value), a scalar continued on indented
+lines (a line break folds to a space, n blank lines to n newlines, as in YAML), and
 block scalars (`|` literal, `>` folded, with a `-`, `+` or indentation indicator). Nested keys (`metadata:`,
 `dependencies:`) are not read; a block scalar's value is returned trimmed, so a manifest description never
 ends in a newline. Not supported: flow collections (`[a, b]`, `{a: b}`), anchors and tags; they come back as
@@ -11,7 +13,6 @@ their literal text.
 """
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 
@@ -20,6 +21,21 @@ _BLOCK = re.compile(r"^([|>])[+\-0-9]*[ \t]*(?:#.*)?$")
 _DOUBLE = re.compile(r'^"((?:[^"\\]|\\.)*)"[ \t]*(?:#.*)?$')
 _SINGLE = re.compile(r"^'((?:[^']|'')*)'[ \t]*(?:#.*)?$")
 _COMMENT = re.compile(r"[ \t]+#.*$")
+_ESCAPE = re.compile(r"\\(x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|.)", re.S)
+_SIMPLE_ESCAPES = {"0": "\0", "a": "\a", "b": "\b", "e": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t",
+                   "v": "\v", "/": "/", '"': '"', "\\": "\\", " ": " ", "\t": "\t"}
+
+
+def _unescape(m: re.Match[str]) -> str:
+    code = m.group(1)
+    if len(code) > 1:  # \xNN, \uNNNN, \UNNNNNNNN
+        try:
+            return chr(int(code[1:], 16))
+        except (ValueError, OverflowError) as exc:
+            raise ValueError(f"invalid escape \\{code} in a double-quoted value") from exc
+    if code in _SIMPLE_ESCAPES:
+        return _SIMPLE_ESCAPES[code]
+    raise ValueError(f"unknown escape \\{code!r} in a double-quoted value")
 
 
 def _frontmatter_lines(text: str) -> list[str] | None:
@@ -40,10 +56,7 @@ def _scalar(raw: str) -> str:
         return single.group(1).replace("''", "'")
     double = _DOUBLE.match(raw)
     if double:
-        try:
-            return json.loads(f'"{double.group(1)}"')  # YAML double-quoted escapes (\" \\ \n \t \uXXXX) are JSON's
-        except ValueError:  # a YAML-only escape such as \e: keep the text, decode the common two
-            return double.group(1).replace('\\"', '"').replace("\\\\", "\\")
+        return _ESCAPE.sub(_unescape, double.group(1))
     if raw[:1] in "\"'":  # an unterminated or oddly quoted value: keep the old behaviour (strip a matching pair)
         return raw[1:-1] if raw[-1:] == raw[:1] and len(raw) > 1 else raw
     return _COMMENT.sub("", raw).strip()
@@ -85,11 +98,26 @@ def parse_frontmatter_text(text: str) -> dict[str, str] | None:
                 i += 1
             fields[key] = _block(block.group(1), body)
         elif value:
-            # a plain or quoted scalar may continue on indented lines; YAML folds them into one line with spaces
-            while i < len(lines) and lines[i][:1] in " \t" and lines[i].strip() and not lines[i].strip().startswith("#"):
-                value += " " + lines[i].strip()
+            # a plain or quoted scalar may continue on indented lines; YAML folds a line break into a space and
+            # n blank lines into n newlines. Trailing blank lines belong to nothing and are dropped.
+            blanks = 0
+            while i < len(lines):
+                line = lines[i]
+                if not line.strip():
+                    blanks += 1
+                elif line[0] in " \t" and not line.strip().startswith("#"):
+                    if blanks == 0 and value.startswith('"') and (len(value) - len(value.rstrip("\\"))) % 2:
+                        value = value[:-1] + line.strip()  # backslash-newline: an escaped line break joins with nothing
+                    else:
+                        value += ("\n" * blanks or " ") + line.strip()
+                    blanks = 0
+                else:
+                    break
                 i += 1
-            fields[key] = _scalar(value)
+            try:
+                fields[key] = _scalar(value)
+            except ValueError as exc:
+                raise ValueError(f"frontmatter key {key!r}: {exc}") from exc
     return fields
 
 

@@ -62,6 +62,46 @@ class Escapes(unittest.TestCase):
         self.assertEqual(fm["description"], "one two")
 
 
+class Folding(unittest.TestCase):
+    def test_blank_line_in_a_plain_scalar_is_a_newline_not_a_truncation(self):
+        fm = parse_frontmatter_text(doc("description: first\n\n  second\nname: a"))
+        self.assertEqual((fm["description"], fm["name"]), ("first\nsecond", "a"))
+
+    def test_two_blank_lines_are_two_newlines(self):
+        self.assertEqual(parse_frontmatter_text(doc("description: a\n\n\n  b"))["description"], "a\n\nb")
+
+    def test_blank_line_in_quoted_scalars(self):
+        self.assertEqual(parse_frontmatter_text(doc("description: 'one\n\n  two'"))["description"], "one\ntwo")
+        self.assertEqual(parse_frontmatter_text(doc('description: "one\n\n  two"'))["description"], "one\ntwo")
+
+    def test_trailing_blank_line_before_the_next_key_is_not_swallowed(self):
+        fm = parse_frontmatter_text(doc("description: first\n\nname: a"))
+        self.assertEqual((fm["description"], fm["name"]), ("first", "a"))
+
+    def test_backslash_newline_joins_without_a_space(self):
+        self.assertEqual(parse_frontmatter_text(doc('description: "one\\\n  two"'))["description"], "onetwo")
+
+
+class DoubleQuotedEscapes(unittest.TestCase):
+    def field(self, quoted: str) -> str:
+        return parse_frontmatter_text(doc(f"description: {quoted}"))["description"]
+
+    def test_each_escape_decodes_on_its_own(self):
+        self.assertEqual(self.field(r'"bell\a and \x41 and \n"'), "bell\a and A and \n")
+
+    def test_the_full_escape_set(self):
+        self.assertEqual(self.field(r'"\0\a\b\e\f\n\r\t\v\/\"\\\ "'), '\0\a\b\x1b\f\n\r\t\v/"\\ ')
+        self.assertEqual(self.field(r'"é \U0001F600"'), "é \U0001F600")
+
+    def test_an_unknown_escape_raises_and_names_the_key(self):
+        with self.assertRaisesRegex(ValueError, r"description.*unknown escape"):
+            self.field(r'"bad \q escape"')
+
+    def test_a_malformed_hex_escape_raises(self):
+        with self.assertRaises(ValueError):
+            self.field(r'"\UFFFFFFFF"')
+
+
 class BlockScalars(unittest.TestCase):
     def test_folded_scalar_joins_lines_with_spaces(self):
         text = doc("name: a\ndescription: >-\n  Read-only security audit of a repo\n  BEFORE running its install.\nauthor: x")

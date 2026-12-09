@@ -19,7 +19,7 @@ Vendored from a third-party repository. Credit for this skill belongs to its aut
 
 ## Notes
 
-Apache-2.0 section 4(b): the modified `SKILL.md` keeps its upstream bytes apart from the changes named above and carries no in-file notice. A copy of this file ships inside the skill directory, next to the `SKILL.md` (see below), and is the prominent modification notice.
+Apache-2.0 section 4(b): the modified `SKILL.md` keeps its upstream bytes apart from the changes named above and carries no in-file notice. A copy of this file ships inside the skill directory (see the last entry under Modifications), and is the prominent modification notice.
 
 Vendored test suites are kept as published but CI in this repo does not run them.
 

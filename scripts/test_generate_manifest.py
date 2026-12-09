@@ -3,6 +3,7 @@
 Run: python3 -m unittest discover -s scripts -p 'test_*.py'
 """
 import importlib.util
+import json
 import subprocess
 import tempfile
 import unittest
@@ -84,7 +85,6 @@ class InstallPath(unittest.TestCase):
     def test_every_committed_manifest_entry_resolves_to_a_skill_dir_its_digest_covers(self):
         # The real manifest: aec installs <path or name>, so SKILL.md must be there and the digest must hash
         # exactly that directory (what a consumer gets), not the mirror root.
-        import json
         repo = Path(__file__).resolve().parent.parent
         skills = json.loads((repo / "skills-manifest.json").read_text(encoding="utf-8"))["skills"]
         self.assertGreater(len(skills), 50)

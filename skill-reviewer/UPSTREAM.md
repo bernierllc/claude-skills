@@ -15,13 +15,13 @@ Vendored from a third-party repository. Credit for this skill belongs to its aut
 ## Modifications
 
 - SKILL.md frontmatter: added top-level `author`. No other file differs from upstream.
-- Added byte-identical copies of the mirror-root `LICENSE` and `UPSTREAM.md` inside `skills/skill-reviewer/`. `aec install skill` installs only the skill directory, so the license text (Apache-2.0 4(a)), the NOTICE (4(d)) and this modification notice (4(b)) must be inside it to ship with the skill.
+- Added byte-identical copies of the mirror-root `LICENSE` and `UPSTREAM.md` inside `skills/skill-reviewer/`. `aec install skill` installs only the skill directory, so the license text (Apache-2.0 4(a)) and this modification notice (4(b)) must be inside it to ship with the skill.
 
 ## Notes
 
 Deviation: upstream documents installing this as a Claude Code plugin (plugin install steps and plugin-namespaced slash commands). Those do not apply here: the `.claude-plugin` manifests are not vendored, and the skill installs through `aec install skill`.
 
-Apache-2.0 section 4(b): the modified `SKILL.md` keeps its upstream bytes apart from the changes named above and carries no in-file notice. A copy of this file ships inside the skill directory, next to the `SKILL.md` (see below), and is the prominent modification notice.
+Apache-2.0 section 4(b): the modified `SKILL.md` keeps its upstream bytes apart from the changes named above and carries no in-file notice. A copy of this file ships inside the skill directory (see the last entry under Modifications), and is the prominent modification notice.
 
 Vendored test suites are kept as published but CI in this repo does not run them.
 
