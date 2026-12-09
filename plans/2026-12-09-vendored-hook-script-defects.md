@@ -29,7 +29,7 @@ Fix: with `--quiet` (which only the hook passes; the hook also passes `--root .`
 
 `verification-writer/scripts/route-scanner.py` (around line 211) only tries `src/app` and `./app`, while the hook's `when.repo_has_any` also accepts `pages`, `src/routes`, `src/pages`, `src/screens`, `src/views` and `templates`. nevar-fund has `src/routes` and no `app/`, so every edit prints `Error: ./app is not a directory` and exits 1.
 
-Fix: narrow the hook's `when.repo_has_any` to `src/app` and `app`, and its `match` (`hooks.json:23`) to `app/**` and `src/app/**` so the two agree once aec renders `match`, the only layout the scanner reads (it recognises Next.js App Router `page.*`/`route.*` files only, so walking `src/routes`, `templates` or `src/screens` would turn a loud error into a silently empty result). Other frameworks need their own scanners, a separate plan. With `--quiet` and no root present, exit 0 silently, with no summary on stderr (lines 237-242 print one today). Test a `src/routes`-only repo.
+Fix: narrow the hook's `when.repo_has_any` to `src/app` and `app`, and its `match` (`vw-route-scan-on-edit` in `hooks.json`) to `app/**` and `src/app/**` so the two agree once aec renders `match`, the only layout the scanner reads (it recognises Next.js App Router `page.*`/`route.*` files only, so walking `src/routes`, `templates` or `src/screens` would turn a loud error into a silently empty result). Other frameworks need their own scanners, a separate plan. With `--quiet` and no root present, exit 0 silently, with no summary on stderr (lines 237-242 print one today). Test a `src/routes`-only repo.
 
 ### 3. `sync-tests.js` never reads a Cursor payload (playwright-test-generator)
 
