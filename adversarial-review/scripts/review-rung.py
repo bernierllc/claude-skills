@@ -15,7 +15,7 @@ Record a refusal the moment it happens (Codex "out of credits"/"usage limits", C
 <date>"), then run `next` again and start that rung. Never fall to Sonnet unless `next` prints it. Never ask Matt to
 top up a quota or approve a fallback: an exhausted rung is recorded and skipped (standing consent, Matt 2026-11-04).
 Installed copy: python3 ~/.claude/skills/adversarial-review/scripts/review-rung.py
-A --until without a zone (a date-only reset such as 2026-12-06) is read as UTC.
+A --until is stored in UTC: an offset is converted, no zone (a date-only reset such as 2026-12-06) is read as UTC.
 State: ~/.claude/references/review-rungs.json (synced to the other machine with the references).
 """
 import argparse
@@ -37,9 +37,14 @@ def now():
 
 
 def parse_when(text):
-    """ISO-8601 time; a value without a zone (e.g. a date-only "2026-12-06" reset) is read as UTC."""
+    """ISO-8601 time as UTC; a value without a zone (e.g. a date-only "2026-12-06" reset) is read as UTC."""
     t = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
-    return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+    return t.astimezone(dt.timezone.utc) if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+
+
+def die(msg):
+    print(f"review-rung: {msg}", file=sys.stderr)
+    sys.exit(2)
 
 
 @contextlib.contextmanager
@@ -58,7 +63,10 @@ def load():
             data = json.load(f)
     except FileNotFoundError:
         data = {}
-    data.setdefault("rungs", {})
+    except (OSError, ValueError) as e:
+        die(f"cannot read {PATH}: {e}; fix or delete it (every rung then reads available)")
+    if not isinstance(data, dict) or not isinstance(data.setdefault("rungs", {}), dict):
+        die(f"{PATH} is not a {{'rungs': {{...}}}} object; fix or delete it (every rung then reads available)")
     for r in RUNGS:
         data["rungs"].setdefault(r, {"status": "available"})
     return data
@@ -81,7 +89,11 @@ def available(entry, at):
     if entry.get("status") != "out":
         return True
     until = entry.get("until")
-    return bool(until) and parse_when(until) <= at
+    try:
+        return bool(until) and parse_when(until) <= at
+    except (TypeError, ValueError):
+        print(f"review-rung: unreadable until={until!r}; treating the rung as out until `ok`", file=sys.stderr)
+        return False  # fail closed: a rung we can't date is skipped, never sent work it may refuse
 
 
 def main(argv=None):
@@ -92,7 +104,7 @@ def main(argv=None):
     o = sub.add_parser("out")
     o.add_argument("rung", choices=RUNGS)
     o.add_argument("--reason", required=True, type=lambda r: r if r.strip() else p.error("--reason must not be empty"))
-    o.add_argument("--until", help="ISO-8601 UTC time the rung returns, e.g. a quota reset")
+    o.add_argument("--until", help="ISO-8601 time the rung returns, e.g. a quota reset; offsets are converted, no zone means UTC")
     k = sub.add_parser("ok")
     k.add_argument("rung", choices=RUNGS)
     a = p.parse_args(argv)
@@ -114,18 +126,21 @@ def main(argv=None):
             print(f"{r:14} {state:9} {extra}")
         return 0
     until = None
-    if a.cmd == "out" and a.until:
+    if a.cmd == "out" and a.until is not None:
         try:
             until = parse_when(a.until).strftime("%Y-%m-%dT%H:%M:%SZ")  # stored normalised, so every reader can compare it
         except ValueError:
             p.error(f"--until {a.until!r} is not an ISO-8601 time")
-    with locked():
-        data = load()  # re-read under the lock: another session may have recorded a rung since
-        if a.cmd == "out":
-            data["rungs"][a.rung] = {"status": "out", "reason": a.reason, "until": until, "checked_at": stamp}
-        else:
-            data["rungs"][a.rung] = {"status": "available", "checked_at": stamp}
-        save(data)
+    try:
+        with locked():
+            data = load()  # re-read under the lock: another session may have recorded a rung since
+            if a.cmd == "out":
+                data["rungs"][a.rung] = {"status": "out", "reason": a.reason, "until": until, "checked_at": stamp}
+            else:
+                data["rungs"][a.rung] = {"status": "available", "checked_at": stamp}
+            save(data)
+    except OSError as e:
+        die(f"cannot write {PATH}: {e}")
     return 0
 
 

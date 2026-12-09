@@ -63,6 +63,37 @@ class ReviewRung(unittest.TestCase):
         self.rung("out", "cursor", "--reason", "x", "--until", "2000-01-01")
         self.assertEqual(self.rung("next").stdout.strip(), "cursor")
 
+    def test_an_offset_reset_is_converted_to_utc(self):
+        self.assertEqual(self.rung("out", "cursor", "--reason", "x", "--until", "2026-12-06T17:00:00-08:00").returncode, 0)
+        self.assertEqual(json.load(open(self.state))["rungs"]["cursor"]["until"], "2026-12-07T01:00:00Z")
+        self.assertNotEqual(self.rung("out", "cursor", "--reason", "x", "--until", "").returncode, 0)
+
+    def test_a_bad_state_file_fails_loudly_and_a_bad_until_fails_closed(self):
+        for bad in ("", "{not json", '{"rungs": null}', "[]"):
+            with open(self.state, "w") as f:
+                f.write(bad)
+            r = self.rung("next")
+            self.assertEqual(r.returncode, 2, bad)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertIn("review-rung:", r.stderr)
+        with open(self.state, "w") as f:
+            json.dump({"rungs": {"codex-local": {"status": "out", "until": "soon"}}}, f)
+        r = self.rung("next")
+        self.assertEqual(r.stdout.strip(), "cursor")
+        self.assertIn("unreadable until", r.stderr)
+
+    def test_an_unwritable_state_dir_fails_without_a_traceback(self):
+        d = os.path.join(self.tmp.name, "ro")
+        os.makedirs(d)
+        os.chmod(d, 0o500)
+        self.state = os.path.join(d, "review-rungs.json")
+        try:
+            r = self.rung("out", "cursor", "--reason", "x")
+        finally:
+            os.chmod(d, 0o700)
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("Traceback", r.stderr)
+
     def test_a_missing_state_directory_is_created(self):
         self.state = os.path.join(self.tmp.name, "new", "dir", "review-rungs.json")
         self.assertEqual(self.rung("out", "cursor", "--reason", "x").returncode, 0)
