@@ -76,11 +76,24 @@ class ReviewRung(unittest.TestCase):
             self.assertEqual(r.returncode, 2, bad)
             self.assertNotIn("Traceback", r.stderr)
             self.assertIn("review-rung:", r.stderr)
-        with open(self.state, "w") as f:
-            json.dump({"rungs": {"codex-local": {"status": "out", "until": "soon"}}}, f)
-        r = self.rung("next")
-        self.assertEqual(r.stdout.strip(), "cursor")
-        self.assertIn("unreadable until", r.stderr)
+        for entries in ({"codex-local": "out"}, {"cursor": None}):
+            with open(self.state, "w") as f:
+                json.dump({"rungs": entries}, f)
+            for cmd in ("next", "show"):
+                r = self.rung(cmd)
+                self.assertEqual(r.returncode, 2, (entries, cmd, r.stderr))
+                self.assertNotIn("Traceback", r.stderr)
+        for bad, warning in (({"status": "out", "until": "soon"}, "unreadable until"),
+                             ({"status": "out", "until": 123}, "unreadable until"),
+                             ({"status": "exhausted"}, "unknown status")):
+            with open(self.state, "w") as f:
+                json.dump({"rungs": {"codex-local": bad}}, f)
+            r = self.rung("next")
+            self.assertEqual(r.stdout.strip(), "cursor", bad)
+            self.assertIn(warning, r.stderr)
+        r = self.rung("out", "cursor", "--reason", "x", "--until", "0001-01-01T00:00:00+01:00")
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("Traceback", r.stderr)
 
     def test_an_unwritable_state_dir_fails_without_a_traceback(self):
         d = os.path.join(self.tmp.name, "ro")

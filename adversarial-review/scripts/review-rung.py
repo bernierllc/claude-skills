@@ -29,7 +29,7 @@ import tempfile
 
 CHAIN = ["codex-local", "cursor", "claude-sonnet"]
 RUNGS = ["codex-github"] + CHAIN
-PATH = os.environ.get("REVIEW_RUNGS_FILE", os.path.expanduser("~/.claude/references/review-rungs.json"))
+PATH = os.path.abspath(os.environ.get("REVIEW_RUNGS_FILE", os.path.expanduser("~/.claude/references/review-rungs.json")))
 
 
 def now():
@@ -69,6 +69,9 @@ def load():
         die(f"{PATH} is not a {{'rungs': {{...}}}} object; fix or delete it (every rung then reads available)")
     for r in RUNGS:
         data["rungs"].setdefault(r, {"status": "available"})
+    bad = sorted(r for r, e in data["rungs"].items() if not isinstance(e, dict))
+    if bad:
+        die(f"{PATH}: rung entries {bad} are not objects; run `ok <rung>` after fixing or deleting them")
     return data
 
 
@@ -86,12 +89,16 @@ def save(data):
 
 
 def available(entry, at):
-    if entry.get("status") != "out":
+    status = entry.get("status")
+    if status == "available":
         return True
+    if status != "out":  # a hand-edited or misspelled status fails closed, like an undatable until
+        print(f"review-rung: unknown status={status!r}; treating the rung as out until `ok`", file=sys.stderr)
+        return False
     until = entry.get("until")
     try:
         return bool(until) and parse_when(until) <= at
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, AttributeError, OverflowError):
         print(f"review-rung: unreadable until={until!r}; treating the rung as out until `ok`", file=sys.stderr)
         return False  # fail closed: a rung we can't date is skipped, never sent work it may refuse
 
@@ -129,7 +136,7 @@ def main(argv=None):
     if a.cmd == "out" and a.until is not None:
         try:
             until = parse_when(a.until).strftime("%Y-%m-%dT%H:%M:%SZ")  # stored normalised, so every reader can compare it
-        except ValueError:
+        except (ValueError, OverflowError):
             p.error(f"--until {a.until!r} is not an ISO-8601 time")
     try:
         with locked():
