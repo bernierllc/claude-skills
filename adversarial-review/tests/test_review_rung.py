@@ -91,6 +91,9 @@ class ReviewRung(unittest.TestCase):
             r = self.rung("next")
             self.assertEqual(r.stdout.strip(), "cursor", bad)
             self.assertIn(warning, r.stderr)
+        with open(self.state, "w") as f:
+            json.dump({"rungs": {"agy": "x"}}, f)  # not a rung: never read, never blocks
+        self.assertEqual(self.rung("next").stdout.strip(), "codex-local")
         r = self.rung("out", "cursor", "--reason", "x", "--until", "0001-01-01T00:00:00+01:00")
         self.assertEqual(r.returncode, 2)
         self.assertNotIn("Traceback", r.stderr)
@@ -106,6 +109,14 @@ class ReviewRung(unittest.TestCase):
             os.chmod(d, 0o700)
         self.assertEqual(r.returncode, 2)
         self.assertNotIn("Traceback", r.stderr)
+
+    def test_an_empty_state_path_means_the_default_never_the_working_directory(self):
+        home = os.path.join(self.tmp.name, "home")
+        env = {**os.environ, "REVIEW_RUNGS_FILE": "", "HOME": home}
+        r = subprocess.run([sys.executable, str(TOOL), "out", "cursor", "--reason", "x"],
+                           capture_output=True, text=True, env=env, cwd=self.tmp.name)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.exists(os.path.join(home, ".claude", "references", "review-rungs.json")))
 
     def test_a_missing_state_directory_is_created(self):
         self.state = os.path.join(self.tmp.name, "new", "dir", "review-rungs.json")

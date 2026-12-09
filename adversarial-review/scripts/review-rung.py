@@ -29,7 +29,8 @@ import tempfile
 
 CHAIN = ["codex-local", "cursor", "claude-sonnet"]
 RUNGS = ["codex-github"] + CHAIN
-PATH = os.path.abspath(os.environ.get("REVIEW_RUNGS_FILE", os.path.expanduser("~/.claude/references/review-rungs.json")))
+# an empty REVIEW_RUNGS_FILE counts as unset (abspath("") would be the working directory)
+PATH = os.path.abspath(os.path.expanduser(os.environ.get("REVIEW_RUNGS_FILE") or "~/.claude/references/review-rungs.json"))
 
 
 def now():
@@ -69,9 +70,9 @@ def load():
         die(f"{PATH} is not a {{'rungs': {{...}}}} object; fix or delete it (every rung then reads available)")
     for r in RUNGS:
         data["rungs"].setdefault(r, {"status": "available"})
-    bad = sorted(r for r, e in data["rungs"].items() if not isinstance(e, dict))
+    bad = [r for r in RUNGS if not isinstance(data["rungs"][r], dict)]  # keys that are not rungs are never read
     if bad:
-        die(f"{PATH}: rung entries {bad} are not objects; run `ok <rung>` after fixing or deleting them")
+        die(f"{PATH}: rung entries {bad} are not objects; fix or delete them (a deleted entry reads available)")
     return data
 
 
