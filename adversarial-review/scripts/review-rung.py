@@ -2,21 +2,24 @@
 """Reviewer fallback chain state (SRA-P39): which rung is available, in one file.
 
 The chain is fixed: codex-local -> cursor -> claude-sonnet (agy is never a rung; Matt, 2026-12-02).
-codex-github is tracked too, but it only ever reviews a PR's first head, so it is not a rung for
-heads 2 and later.
+The GitHub Codex bot only ever reviews a PR's first head, so it is not a rung.
 
   review-rung.py next                      first available rung for a head after the first
   review-rung.py show                      every rung with its status
   review-rung.py out <rung> --reason R [--until ISO]   mark a rung unavailable (quota, reset date)
   review-rung.py ok <rung>                 mark a rung available again
 
-A rung marked out with --until becomes available again by itself once that time passes.
+A rung marked out with --until becomes available again by itself once that time passes; without --until it stays
+out until `ok` (`next` warns about it). Record every unavailability: a quota refusal or a ~15 min no-start, never
+a reviewer that is only absent from one repo (this state is machine-wide). `next` prints codex-local: attest it as codex.
+Exit codes: 1 = every rung is out (wait, spend nothing), 2 = unreadable or unwritable state.
 Record a refusal the moment it happens (Codex "out of credits"/"usage limits", Cursor "usage limit ... resets
 <date>"), then run `next` again and start that rung. Never fall to Sonnet unless `next` prints it. Never ask Matt to
 top up a quota or approve a fallback: an exhausted rung is recorded and skipped (standing consent, Matt 2026-11-04).
 Installed copy: python3 ~/.claude/skills/adversarial-review/scripts/review-rung.py
 A --until is stored in UTC: an offset is converted, no zone (a date-only reset such as 2026-12-06) is read as UTC.
-State: ~/.claude/references/review-rungs.json (synced to the other machine with the references).
+State: ~/.claude/references/review-rungs.json (synced to the other machine with the references; the write lock is
+per machine, so writes on both machines at once are last-writer-wins).
 """
 import argparse
 import contextlib
@@ -28,7 +31,7 @@ import sys
 import tempfile
 
 CHAIN = ["codex-local", "cursor", "claude-sonnet"]
-RUNGS = ["codex-github"] + CHAIN
+RUNGS = CHAIN
 # an empty REVIEW_RUNGS_FILE counts as unset (abspath("") would be the working directory)
 PATH = os.path.abspath(os.path.expanduser(os.environ.get("REVIEW_RUNGS_FILE") or "~/.claude/references/review-rungs.json"))
 
@@ -121,9 +124,12 @@ def main(argv=None):
     stamp = at.strftime("%Y-%m-%dT%H:%M:%SZ")
     if a.cmd == "next":
         for r in CHAIN:
-            if available(data["rungs"][r], at):
+            e = data["rungs"][r]
+            if available(e, at):
                 print(r)
                 return 0
+            if e.get("status") == "out" and not e.get("until"):
+                print(f"review-rung: {r} is out with no --until (since {e.get('checked_at')}); run `ok {r}` once it works again", file=sys.stderr)
         print("none: every rung is out; wait for a reset, spend nothing (adversarial-review skill)", file=sys.stderr)
         return 1
     if a.cmd == "show":
@@ -139,6 +145,8 @@ def main(argv=None):
             until = parse_when(a.until).strftime("%Y-%m-%dT%H:%M:%SZ")  # stored normalised, so every reader can compare it
         except (ValueError, OverflowError):
             p.error(f"--until {a.until!r} is not an ISO-8601 time")
+        if until <= stamp:
+            print(f"review-rung: --until {until} is not in the future; {a.rung} reads available now", file=sys.stderr)
     try:
         with locked():
             data = load()  # re-read under the lock: another session may have recorded a rung since

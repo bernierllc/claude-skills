@@ -23,6 +23,10 @@ class ReviewRung(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def read_state(self):
+        with open(self.state) as f:
+            return json.load(f)
+
     def rung(self, *args):
         env = {**os.environ, "REVIEW_RUNGS_FILE": self.state}
         return subprocess.run([sys.executable, str(TOOL), *args], capture_output=True, text=True, env=env)
@@ -38,12 +42,14 @@ class ReviewRung(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (1, ""))
 
     def test_rung_returns_after_until_or_ok(self):
-        self.rung("out", "codex-local", "--reason", "x", "--until", "2000-01-01T00:00:00Z")
+        r = self.rung("out", "codex-local", "--reason", "x", "--until", "2000-01-01T00:00:00Z")
+        self.assertIn("not in the future", r.stderr)
         self.assertEqual(self.rung("next").stdout.strip(), "codex-local")
         self.rung("out", "codex-local", "--reason", "x")
+        self.assertIn("run `ok codex-local` once it works again", self.rung("next").stderr)
         self.rung("ok", "codex-local")
         self.assertEqual(self.rung("next").stdout.strip(), "codex-local")
-        self.assertEqual(json.load(open(self.state))["rungs"]["codex-local"]["status"], "available")
+        self.assertEqual(self.read_state()["rungs"]["codex-local"]["status"], "available")
 
     def test_agy_is_never_a_rung_and_bad_input_is_refused(self):
         self.assertNotEqual(self.rung("out", "agy", "--reason", "x").returncode, 0)
@@ -55,7 +61,7 @@ class ReviewRung(unittest.TestCase):
         for until in ("2999-12-06", "2999-12-06T00:00:00"):
             self.rung("out", "codex-local", "--reason", "x")
             self.assertEqual(self.rung("out", "cursor", "--reason", "resets", "--until", until).returncode, 0)
-            self.assertEqual(json.load(open(self.state))["rungs"]["cursor"]["until"], "2999-12-06T00:00:00Z")
+            self.assertEqual(self.read_state()["rungs"]["cursor"]["until"], "2999-12-06T00:00:00Z")
             self.assertEqual(self.rung("next").stdout.strip(), "claude-sonnet")
             show = self.rung("show")
             self.assertEqual(show.returncode, 0, show.stderr)
@@ -65,7 +71,7 @@ class ReviewRung(unittest.TestCase):
 
     def test_an_offset_reset_is_converted_to_utc(self):
         self.assertEqual(self.rung("out", "cursor", "--reason", "x", "--until", "2026-12-06T17:00:00-08:00").returncode, 0)
-        self.assertEqual(json.load(open(self.state))["rungs"]["cursor"]["until"], "2026-12-07T01:00:00Z")
+        self.assertEqual(self.read_state()["rungs"]["cursor"]["until"], "2026-12-07T01:00:00Z")
         self.assertNotEqual(self.rung("out", "cursor", "--reason", "x", "--until", "").returncode, 0)
 
     def test_a_bad_state_file_fails_loudly_and_a_bad_until_fails_closed(self):
@@ -121,22 +127,25 @@ class ReviewRung(unittest.TestCase):
     def test_a_missing_state_directory_is_created(self):
         self.state = os.path.join(self.tmp.name, "new", "dir", "review-rungs.json")
         self.assertEqual(self.rung("out", "cursor", "--reason", "x").returncode, 0)
-        self.assertEqual(json.load(open(self.state))["rungs"]["cursor"]["status"], "out")
+        self.assertEqual(self.read_state()["rungs"]["cursor"]["status"], "out")
 
     def test_concurrent_refusals_are_all_kept(self):
         env = {**os.environ, "REVIEW_RUNGS_FILE": self.state}
         procs = [subprocess.Popen([sys.executable, str(TOOL), "out", r, "--reason", "x"], env=env)
-                 for r in ("codex-github", "codex-local", "cursor", "claude-sonnet") * 3]
+                 for r in ("codex-local", "cursor", "claude-sonnet") * 4]
         for proc in procs:
             self.assertEqual(proc.wait(), 0)
-        rungs = json.load(open(self.state))["rungs"]
+        rungs = self.read_state()["rungs"]
         self.assertTrue(all(rungs[r]["status"] == "out" for r in rungs), rungs)
         self.assertEqual([f for f in os.listdir(self.tmp.name) if f.startswith(".review-rungs.") and f != ".review-rungs.lock"], [])
 
     def test_skill_tells_agents_to_use_it(self):
         doc = " ".join((SKILL / "SKILL.md").read_text(encoding="utf-8").split())
         self.assertIn("Pick primary with `python3 <skill dir>/scripts/review-rung.py next`; log refusals with `out <rung>`", doc)
-        self.assertIn("Never ask Matt to top up a quota or approve a fallback", " ".join(self.rung("--help").stdout.split()))
+        help_text = " ".join(self.rung("--help").stdout.split())
+        for line in ("Never ask Matt to top up a quota or approve a fallback", "without --until it stays out until `ok`",
+                     "`next` prints codex-local: attest it as codex", "1 = every rung is out (wait, spend nothing)"):
+            self.assertIn(line, help_text)
 
 
 if __name__ == "__main__":
