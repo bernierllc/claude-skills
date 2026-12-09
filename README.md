@@ -101,7 +101,7 @@ Skills by Terry Nyberg ([Terryc21](https://github.com/Terryc21)), vendored here 
 - [**inspect-before-install**](inspect-before-install/SKILL.md) - Read-only security audit of a third-party repo before you run its install command ([upstream](https://github.com/Terryc21/inspect-before-install))
 - [**carry-on**](carry-on/skills/carry-on/SKILL.md) - Hands a coding session off safely, measuring everything still open before it closes ([upstream](https://github.com/Terryc21/carry-on))
 - [**crew-chief**](crew-chief/skills/crew-chief/SKILL.md) - Coordinates a batch of tasks across fresh sessions; uses carry-on ([upstream](https://github.com/Terryc21/crew-chief))
-- [**generate-tests**](sitrep/skills/generate-tests/SKILL.md), [**plain-talk**](sitrep/skills/plain-talk/SKILL.md), [**release-prep**](sitrep/skills/release-prep/SKILL.md), [**safe-refactor**](sitrep/skills/safe-refactor/SKILL.md), [**tech-talk**](sitrep/skills/tech-talk/SKILL.md) - The sitrep suite. Upstream has retired these five and no longer maintains them ([upstream](https://github.com/Terryc21/sitrep))
+- [**generate-tests**](sitrep/skills/generate-tests/SKILL.md), [**plain-talk**](sitrep/skills/plain-talk/SKILL.md), [**release-prep**](sitrep/skills/release-prep/SKILL.md), [**safe-refactor**](sitrep/skills/safe-refactor/SKILL.md), [**tech-talk**](sitrep/skills/tech-talk/SKILL.md) - The retired sitrep suite, kept for reference only and not installable: upstream no longer maintains these five, so they are left out of the manifest ([upstream](https://github.com/Terryc21/sitrep))
 
 Not vendored: `radar-suite` (retired upstream), and `capstone-radar` and `data-model-radar`, which ship no SKILL.md.
 

@@ -12,4 +12,8 @@ Vendored from a third-party repository. Credit for this skill belongs to its aut
 | Date vendored | 2026-12-08 |
 | Modified | no |
 
-Files are copied byte-for-byte from the commit above, minus the upstream `.github/`, `.claude-plugin/` and `.DS_Store` files, which this repo does not use. Each change to this skill needs a new `Skill review:` line in the PR body (see CONTRIBUTING.md).
+## Notes
+
+Vendored test suites are kept as published but CI in this repo does not run them.
+
+Files are copied byte-for-byte from the commit above, minus the upstream `.github/`, `.claude-plugin/` and `.DS_Store` files, which this repo does not use (unforget keeps `.claude-plugin/`, see Notes). Each change to this skill needs a new `Skill review:` line in the PR body (see CONTRIBUTING.md).

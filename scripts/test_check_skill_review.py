@@ -126,12 +126,64 @@ class CheckSkillReview(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("## Review", r.stderr)
 
-    def test_upstream_md_only_change_is_exempt(self):
+    def test_upstream_license_and_notice_only_change_is_exempt(self):
         self.write("vendored/skills/beta/UPSTREAM.md", "moved\n")
-        self.write("vendored/skills/beta/README.md", "docs\n")
-        self.commit("docs only")
+        self.write("vendored/skills/beta/LICENSE", "text\n")
+        self.write("vendored/skills/beta/NOTICE", "notice\n")
+        self.commit("provenance only")
         r = self.run_check("no review section needed")
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_readme_and_changelog_in_a_skill_dir_need_review(self):
+        for name in ("README.md", "CHANGELOG.md"):
+            with self.subTest(name=name):
+                self.write(f"alpha/{name}", "SKILL.md may tell the model to read this\n")
+                self.commit(f"edit {name}")
+                r = self.run_check(self.body("none"))
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(f"alpha/{name}", r.stderr)
+
+    def test_files_outside_the_skill_directory_are_not_covered(self):
+        self.write("vendored/tests/test_beta.py", "assert True\n")
+        self.write("vendored/fixtures/data.json", "{}\n")
+        self.commit("mirror root only")
+        r = self.run_check("no review section needed")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_provenance_edit_after_attestation_keeps_it_valid(self):
+        reviewed = self.commit_skill_change()
+        self.write("alpha/UPSTREAM.md", "now with a security note\n")
+        self.write("alpha/LICENSE", "text\n")
+        self.commit("provenance")
+        r = self.run_check(self.body(f"Skill review: alpha on {reviewed} — verdict: clean"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_readme_edit_after_attestation_makes_it_stale(self):
+        reviewed = self.commit_skill_change()
+        self.write("alpha/README.md", "new\n")
+        self.commit("readme")
+        r = self.run_check(self.body(f"Skill review: alpha on {reviewed} — verdict: clean"))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("different version", r.stderr)
+
+    def test_a_nested_upstream_md_is_not_exempt(self):
+        self.write("alpha/references/UPSTREAM.md", "x\n")
+        self.commit("nested")
+        self.assertEqual(self.run_check(self.body("none")).returncode, 1)
+
+    def test_trailing_whitespace_on_the_line_is_tolerated(self):
+        head = self.commit_skill_change()
+        r = self.run_check(self.body(f"Skill review: alpha on {head} — verdict: clean  \t"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_unknown_base_or_head_is_a_usage_error_not_a_traceback(self):
+        self.commit_skill_change()
+        for base, head in (("no-such-base", None), ("base", "f" * 40)):
+            with self.subTest(base=base, head=head):
+                r = self.run_check(self.body("none"), head=head, base=base)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn("cannot diff", r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
 
     def test_upstream_md_next_to_a_script_change_is_not_exempt(self):
         self.write("alpha/UPSTREAM.md", "up\n")

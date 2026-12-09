@@ -9,10 +9,12 @@ make the check unusable in CI.
 
 import importlib.util
 import json
-import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from frontmatter import is_retired, parse_frontmatter  # noqa: E402  (one reader for every script)
 
 # The digest is defined once, in the review-gate script that consumer gates compare it with. Loaded by path:
 # the file name has dashes and nothing here is a package.
@@ -21,28 +23,6 @@ _spec = importlib.util.spec_from_file_location(
 )
 check_vendored_skill = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(check_vendored_skill)
-
-
-def parse_frontmatter(filepath: Path) -> dict | None:
-    """Extract YAML frontmatter from a SKILL.md file."""
-    text = filepath.read_text(encoding="utf-8")
-    match = re.match(r"^---\s*\n(.*?)\n---", text, re.DOTALL)
-    if not match:
-        return None
-
-    frontmatter = {}
-    for line in match.group(1).splitlines():
-        # Simple key: value parser (handles quoted and unquoted values)
-        kv = re.match(r'^(\w[\w-]*):\s*(.*)', line)
-        if kv:
-            key = kv.group(1)
-            value = kv.group(2).strip()
-            # Strip surrounding quotes
-            if (value.startswith('"') and value.endswith('"')) or \
-               (value.startswith("'") and value.endswith("'")):
-                value = value[1:-1]
-            frontmatter[key] = value
-    return frontmatter
 
 
 class DuplicateSkillName(Exception):
@@ -55,6 +35,8 @@ def build_skills(repo_root: Path) -> dict:
     paths: dict[str, Path] = {}
 
     for skill_md in sorted(repo_root.rglob("SKILL.md")):
+        if is_retired(skill_md, repo_root):
+            continue  # kept for reference, not installable (a RETIRED marker file; see frontmatter.is_retired)
         fm = parse_frontmatter(skill_md)
         if fm and "name" in fm:
             # The manifest (and aec) key on name: a duplicate silently shadows one skill.

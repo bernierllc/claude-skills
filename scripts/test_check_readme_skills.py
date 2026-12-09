@@ -32,6 +32,12 @@ class CheckReadmeSkills(unittest.TestCase):
                         {"a": "a/SKILL.md", "b": "docs/b/SKILL.md"})
             self.assertEqual(check.problems(root), [])
 
+    def test_retired_skill_needs_no_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = repo(tmp, "- [**a**](a/SKILL.md) - x\n", {"a": "a/SKILL.md", "old": "suite/skills/old/SKILL.md"})
+            (root / "suite/RETIRED").write_text("kept for reference\n")
+            self.assertEqual(check.problems(root), [])
+
     def test_missing_skill_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = repo(tmp, "- [**a**](a/SKILL.md) - x\n", {"a": "a/SKILL.md", "b": "b/SKILL.md"})

@@ -13,7 +13,7 @@ from collections import Counter
 import sys
 from pathlib import Path
 
-from frontmatter import frontmatter_field
+from frontmatter import frontmatter_field, is_retired
 
 LINK = re.compile(r"\[\*\*([\w-]+)\*\*\]\(([^)\s]*SKILL\.md)\)")
 SKIP = {"node_modules", ".worktrees", ".git"}
@@ -25,6 +25,8 @@ def skills_on_disk(root: Path) -> dict[str, str]:
     for f in sorted(root.rglob("SKILL.md")):
         if SKIP & set(f.relative_to(root).parts):
             continue
+        if is_retired(f, root):
+            continue  # a RETIRED marker: kept for reference, not listed as installable
         name = frontmatter_field(f.read_text(encoding="utf-8"), "name")
         if name:
             out[name] = f.relative_to(root).as_posix()

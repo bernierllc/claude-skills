@@ -17,7 +17,10 @@
 #      its SKILL.md version, or `aec upgrade` never delivers it. Eight PRs once
 #      sat unmergeable for weeks because none of them bumped.
 #   5. Skill review (PRs only) — every added or changed skill needs a
-#      `Skill review:` line in the PR body (scripts/check-skill-review.py).
+#      `Skill review:` line in the PR body (scripts/check-skill-review.py). It runs the PR's own
+#      copy of that script, so a PR can edit its own check; the merge review is the backstop. There
+#      is no `edited` trigger on purpose (it would re-run the paid macOS job): after editing the PR
+#      body, re-run this job by hand.
 #
 # All of them are seconds-fast and need no secrets beyond the job's own token.
 
@@ -71,6 +74,9 @@ jobs:
   consistency:
     name: Version + manifest consistency
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read # gh pr view reads the PR body in the skill review step
     # review-gate tests alone take ~5 min (2026-12-04); 5 cancelled main and PR runs mid-suite.
     timeout-minutes: 15
     steps:

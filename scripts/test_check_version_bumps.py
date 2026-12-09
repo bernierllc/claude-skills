@@ -61,6 +61,14 @@ class CheckVersionBumps(unittest.TestCase):
         self.commit("change")
         self.assertEqual(self.run_check().returncode, 1)
 
+    def test_commented_version_is_read_without_the_comment(self):
+        self.write("alpha/SKILL.md", skill_md("alpha", "1.0.0  # standalone repo; renamed from x (was 0.9.0)"))
+        self.commit("vendored header comment")
+        self.write("alpha/SKILL.md", skill_md("alpha", "1.1.0  # standalone repo") + "new rule\n")
+        self.commit("bump")
+        r = self.run_check()
+        self.assertEqual(r.returncode, 0, r.stdout)
+
     def test_bumped_change_passes(self):
         self.write("alpha/SKILL.md", skill_md("alpha", "1.1.0") + "new rule\n")
         self.commit("change")

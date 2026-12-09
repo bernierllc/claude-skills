@@ -1,0 +1,89 @@
+"""Tests for frontmatter.py: the one SKILL.md reader behind the manifest and the gate scripts.
+
+Run: python3 -m unittest discover -s scripts -p 'test_*.py'
+"""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from frontmatter import frontmatter_field, frontmatter_version, is_retired, parse_frontmatter_text  # noqa: E402
+
+
+def doc(body: str) -> str:
+    return f"---\n{body}\n---\n\n# body\n"
+
+
+class Scalars(unittest.TestCase):
+    def test_trailing_yaml_comment_is_not_part_of_the_version(self):
+        text = doc("name: time-bomb\nversion: 3.0.0  # standalone repo; renamed from time-bomb-radar (was 2.2.0)")
+        self.assertEqual(frontmatter_version(text), "3.0.0")
+
+    def test_comment_after_a_quoted_value(self):
+        self.assertEqual(frontmatter_field(doc("version: '4.0.0'  # note"), "version"), "4.0.0")
+        self.assertEqual(frontmatter_field(doc('name: "x"   # note'), "name"), "x")
+
+    def test_hash_without_leading_space_and_inside_quotes_is_kept(self):
+        self.assertEqual(frontmatter_field(doc("description: see issue#12"), "description"), "see issue#12")
+        self.assertEqual(frontmatter_field(doc("description: 'use # for comments'"), "description"), "use # for comments")
+
+    def test_plain_and_quoted_values_as_before(self):
+        fm = parse_frontmatter_text(doc("name: a\ndescription: \"Says \\\"hi\\\"\"\nauthor: 'B & C'\nversion: 1.2.3"))
+        self.assertEqual((fm["name"], fm["author"], fm["version"]), ("a", "B & C", "1.2.3"))
+
+    def test_nested_keys_are_not_top_level_fields(self):
+        text = doc("name: a\nmetadata:\n  version: \"9.9.9\"\nversion: 1.0.0")
+        self.assertEqual(frontmatter_version(text), "1.0.0")
+        self.assertNotIn("metadata", parse_frontmatter_text(text))
+
+    def test_no_frontmatter(self):
+        self.assertIsNone(parse_frontmatter_text("# no frontmatter\n"))
+        self.assertIsNone(frontmatter_field("# no frontmatter\n", "name"))
+
+
+class BlockScalars(unittest.TestCase):
+    def test_folded_scalar_joins_lines_with_spaces(self):
+        text = doc("name: a\ndescription: >-\n  Read-only security audit of a repo\n  BEFORE running its install.\nauthor: x")
+        fm = parse_frontmatter_text(text)
+        self.assertEqual(fm["description"], "Read-only security audit of a repo BEFORE running its install.")
+        self.assertEqual(fm["author"], "x")
+
+    def test_literal_scalar_keeps_line_breaks_and_drops_the_trailing_newline(self):
+        text = doc("name: a\ndescription: |\n  First line.\n    indented\n  Last line.\nversion: 2.16.0")
+        fm = parse_frontmatter_text(text)
+        self.assertEqual(fm["description"], "First line.\n  indented\nLast line.")
+        self.assertEqual(fm["version"], "2.16.0")
+
+    def test_folded_blank_line_is_a_paragraph_break(self):
+        fm = parse_frontmatter_text(doc("description: >\n  one\n  two\n\n  three"))
+        self.assertEqual(fm["description"], "one two\nthree")
+
+    def test_block_scalar_stops_at_the_next_top_level_key(self):
+        fm = parse_frontmatter_text(doc("description: >-\n  text\nname: after"))
+        self.assertEqual((fm["description"], fm["name"]), ("text", "after"))
+
+
+class Retired(unittest.TestCase):
+    def test_marker_in_any_directory_below_the_repo_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skill = root / "suite/skills/old/SKILL.md"
+            skill.parent.mkdir(parents=True)
+            skill.write_text(doc("name: old"))
+            self.assertFalse(is_retired(skill, root))
+            (root / "suite/RETIRED").write_text("kept for reference\n")
+            self.assertTrue(is_retired(skill, root))
+
+    def test_a_marker_at_the_repo_root_does_not_retire_everything(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skill = root / "a/SKILL.md"
+            skill.parent.mkdir()
+            skill.write_text(doc("name: a"))
+            (root / "RETIRED").write_text("x\n")
+            self.assertFalse(is_retired(skill, root))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -19,4 +19,12 @@ Vendored from a third-party repository. Credit for this skill belongs to its aut
 - Removed the bundled copy of carry-on (`skills/carry-on/`), `carry-on.lock.json`, `tools/sync_carry_on.py` and `tests/test_carry_on_sync.py`. carry-on is vendored once, as its own skill in this repo, and a second SKILL.md named `carry-on` would break this repo's manifest and README checks. The bundled copy was byte-identical to upstream carry-on at the lock's recorded commit 6077fb67 (synced 2026-12-06); the carry-on vendored here is newer (71262f3).
 - crew-chief depends on the `carry-on` skill in this repo; install both.
 
-Files are copied byte-for-byte from the commit above, minus the upstream `.github/`, `.claude-plugin/` and `.DS_Store` files, which this repo does not use. Each change to this skill needs a new `Skill review:` line in the PR body (see CONTRIBUTING.md).
+## Notes
+
+Security: `skills/crew-chief/scripts/build_slot.py` (about lines 324 and 359) runs the configured `gate_command` and the `BUILD_SLOT_PRESSURE_CMD` environment variable with `shell=True`. A cloned repository's `.claude/crew-chief.json` can therefore make `/crew-chief` execute arbitrary shell commands. Read that file before running `/crew-chief` in a repository you did not write.
+
+Apache-2.0 section 4(b): the modified `SKILL.md` keeps its upstream bytes plus the frontmatter lines named above, and does not carry an in-file notice. This file, next to it in the same directory and shipped with it, is the prominent modification notice.
+
+Vendored test suites are kept as published but CI in this repo does not run them.
+
+Files are copied byte-for-byte from the commit above, minus the upstream `.github/`, `.claude-plugin/` and `.DS_Store` files, which this repo does not use (unforget keeps `.claude-plugin/`, see Notes). Each change to this skill needs a new `Skill review:` line in the PR body (see CONTRIBUTING.md).

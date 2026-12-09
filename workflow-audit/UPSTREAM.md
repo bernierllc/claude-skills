@@ -16,4 +16,8 @@ Vendored from a third-party repository. Credit for this skill belongs to its aut
 
 Two skills: `workflow-audit` and `plan`.
 
-Files are copied byte-for-byte from the commit above, minus the upstream `.github/`, `.claude-plugin/` and `.DS_Store` files, which this repo does not use. Each change to this skill needs a new `Skill review:` line in the PR body (see CONTRIBUTING.md).
+Risk: the `plan` skill's frontmatter `name` is `plan`, which collides with other skills named plan and with the built-in `/plan` command. It cannot be namespaced without editing upstream bytes (the name comes from the `name:` line in `skills/plan/SKILL.md`), so it is vendored as published. If the collision bites, change that one line and record it under Modifications.
+
+Vendored test suites are kept as published but CI in this repo does not run them.
+
+Files are copied byte-for-byte from the commit above, minus the upstream `.github/`, `.claude-plugin/` and `.DS_Store` files, which this repo does not use (unforget keeps `.claude-plugin/`, see Notes). Each change to this skill needs a new `Skill review:` line in the PR body (see CONTRIBUTING.md).

@@ -46,6 +46,31 @@ class BuildSkills(unittest.TestCase):
             self.assertEqual(set(generate_manifest.build_skills(root)), {"a", "b"})
 
 
+class ManifestFields(unittest.TestCase):
+    def test_comment_and_block_scalar_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git(root, "init", "-q")
+            for rel, body in (("c", "name: c\nversion: 3.0.0  # standalone repo\ndescription: 'x'"),
+                              ("f", "name: f\nversion: 1.0.0\ndescription: >-\n  one\n  two"),
+                              ("l", "name: l\nversion: 1.0.0\ndescription: |\n  one\n  two")):
+                (root / rel).mkdir()
+                (root / rel / "SKILL.md").write_text(f"---\n{body}\n---\n")
+            git(root, "add", "-A")
+            skills = generate_manifest.build_skills(root)
+            self.assertEqual(skills["c"]["version"], "3.0.0")
+            self.assertEqual(skills["f"]["description"], "one two")
+            self.assertEqual(skills["l"]["description"], "one\ntwo")
+
+    def test_retired_skills_are_not_listed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_skill(root, "suite/skills/old", "old")
+            write_skill(root, "live", "live")
+            (root / "suite/RETIRED").write_text("kept for reference\n")
+            self.assertEqual(set(generate_manifest.build_skills(root)), {"live"})
+
+
 class ContentDigest(unittest.TestCase):
     """The digest consumer gates compare their vendored copy with (CS-VENDORED-BEHIND-BLOCKS step 1)."""
 

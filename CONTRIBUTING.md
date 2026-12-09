@@ -132,11 +132,15 @@ Every PR that adds or changes a skill (including the first import of a vendored 
 Skill review: <skill> on <40-hex commit> — verdict: <clean|findings fixed|findings tracked>
 ```
 
-The `## Review` section takes plain prose lines only (no backticks, brackets or list markers), so write the lines bare, exactly as above. A line stays valid while that skill's directory is unchanged since the commit it names, so an unrelated push does not need a new one; any later edit to the skill does. Edits that touch only `UPSTREAM.md`, `README.md`, `CHANGELOG.md`, `LICENSE` or `NOTICE` directly inside a skill directory need no review. Check locally with `python3 scripts/check-skill-review.py origin/main <head sha> <body file>`. CI reads the PR body when the job starts, so after editing the body, re-run the job.
+The `## Review` section takes plain prose lines only (no backticks, brackets or list markers), so write the lines bare, exactly as above. A line stays valid while that skill's directory is unchanged since the commit it names, ignoring `UPSTREAM.md`, `LICENSE` and `NOTICE` directly inside it; so an unrelated push or a provenance edit does not need a new line, and any other edit to the skill does. `README.md` and `CHANGELOG.md` inside a skill directory are not exempt, because `SKILL.md` can tell the model to read them.
+
+Scope: the review covers the skill directory, meaning the deepest directory holding a `SKILL.md`, because that is what `aec install skill` copies and a user runs. Files outside it, such as the `tests/`, `fixtures/` and plugin manifests at the root of a vendored mirror, are not covered, and a PR touching only those needs no line. If a `SKILL.md` sends the model to a file outside its own directory, move that file in.
+
+Check locally with `python3 scripts/check-skill-review.py origin/main <head sha> <body file>`. CI reads the PR body when the job starts and has no `edited` trigger (it would re-run the paid macOS job), so after editing the body, re-run the job. CI runs the copy of the script the PR itself carries; the merge review is the backstop against a PR editing its own check.
 
 ### Vendored skills
 
-A skill copied from another author's repository keeps that author's files unchanged, plus an `UPSTREAM.md` (source URL, commit, license, copyright holder, date, and whether it was modified), the upstream `LICENSE`/`NOTICE`, an entry in `THIRD_PARTY_NOTICES.md` and credit in the README. Any edit to an upstream file is listed in `UPSTREAM.md` and in the PR. If upstream's SKILL.md lacks the `version` or `author` this repo's lint needs, add only those frontmatter lines.
+A skill copied from another author's repository keeps that author's files unchanged, plus an `UPSTREAM.md` (source URL, commit, license, copyright holder, date, and whether it was modified), the upstream `LICENSE`/`NOTICE`, an entry in `THIRD_PARTY_NOTICES.md` and credit in the README. Any edit to an upstream file is listed in `UPSTREAM.md` and in the PR. Vendored test suites are kept but CI does not run them. A mirror its author no longer maintains gets a `RETIRED` marker file at the mirror root: its skills stay in the tree for reference but are left out of `skills-manifest.json` and the README skill list, so `aec` does not offer them. If upstream's SKILL.md lacks the `version` or `author` this repo's lint needs, add only those frontmatter lines.
 
 ### 5. Test Your Skill
 
