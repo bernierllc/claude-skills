@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from frontmatter import is_retired, parse_frontmatter  # noqa: E402  (one reader for every script)
+from frontmatter import FrontmatterError, is_retired, parse_frontmatter  # noqa: E402  (one reader for every script)
 
 # The digest is defined once, in the review-gate script that consumer gates compare it with. Loaded by path:
 # the file name has dashes and nothing here is a package.
@@ -97,6 +97,9 @@ def main() -> int:
     except DuplicateSkillName as e:
         print(f"error: {e}. Rename or remove one; `name:` must be unique.")
         return 1
+    except FrontmatterError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
 
 
 def run() -> int:

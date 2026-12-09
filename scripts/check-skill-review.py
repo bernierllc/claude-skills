@@ -37,7 +37,7 @@ import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
-from frontmatter import frontmatter_field
+from frontmatter import FrontmatterError, frontmatter_field
 
 HERE = Path(__file__).resolve().parent
 USAGE = "usage: check-skill-review.py BASE_REF HEAD_SHA BODY_FILE"
@@ -129,7 +129,12 @@ def main(argv: list[str]) -> int:
 
     found, problems = attestations(body)
     for skill_dir, files in sorted(needing.items()):
-        name = frontmatter_field(bumps.git("show", f"{head}:{skill_dir}/SKILL.md"), "name")
+        source = f"{head}:{skill_dir}/SKILL.md"
+        try:
+            name = frontmatter_field(bumps.git("show", source), "name", source)
+        except FrontmatterError as e:  # an unreadable SKILL.md is a usage error, never a review verdict
+            print(f"skill review: {e}", file=sys.stderr)
+            return 2
         if name is None:
             problems.append(f"{skill_dir}: SKILL.md has no frontmatter name")
             continue

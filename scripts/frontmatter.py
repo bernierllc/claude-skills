@@ -3,7 +3,7 @@
 One reader for every script, so the manifest, the version-bump check and the README check agree on what a
 value is. It handles the YAML a skill's top-level scalars actually use: plain, single- and double-quoted
 values (`''` in single quotes; in double quotes each escape is decoded on its own: `\\0 \\a \\b \\e \\f \\n \\r \\t \\v
-\\/ \\" \\\\ \\<space>`, `\\xNN`, `\\uNNNN`, `\\UNNNNNNNN`, and backslash-newline; any other escape raises ValueError
+\\/ \\" \\\\ \\<space> \\N \\_ \\L \\P`, `\\xNN`, `\\uNNNN`, `\\UNNNNNNNN`, and backslash-newline; any other escape raises ValueError
 naming the key), a trailing ` # comment` or a bare `key: # comment` (empty value), a scalar continued on indented
 lines (a line break folds to a space, n blank lines to n newlines, as in YAML), and
 block scalars (`|` literal, `>` folded, with a `-`, `+` or indentation indicator). Nested keys (`metadata:`,
@@ -23,19 +23,27 @@ _SINGLE = re.compile(r"^'((?:[^']|'')*)'[ \t]*(?:#.*)?$")
 _COMMENT = re.compile(r"[ \t]+#.*$")
 _ESCAPE = re.compile(r"\\(x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|.)", re.S)
 _SIMPLE_ESCAPES = {"0": "\0", "a": "\a", "b": "\b", "e": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t",
-                   "v": "\v", "/": "/", '"': '"', "\\": "\\", " ": " ", "\t": "\t"}
+                   "v": "\v", "/": "/", '"': '"', "\\": "\\", " ": " ", "\t": "\t",
+                   "N": "\x85", "_": "\xa0", "L": " ", "P": " "}
+
+
+class FrontmatterError(ValueError):
+    """A frontmatter value the reader refuses (for example an unknown escape); the message names the file."""
 
 
 def _unescape(m: re.Match[str]) -> str:
     code = m.group(1)
     if len(code) > 1:  # \xNN, \uNNNN, \UNNNNNNNN
         try:
-            return chr(int(code[1:], 16))
+            char = chr(int(code[1:], 16))
         except (ValueError, OverflowError) as exc:
             raise ValueError(f"invalid escape \\{code} in a double-quoted value") from exc
+        if 0xD800 <= ord(char) <= 0xDFFF:  # a lone surrogate cannot be written as UTF-8 (YAML rejects it too)
+            raise ValueError(f"invalid escape \\{code} in a double-quoted value: a surrogate is not a character")
+        return char
     if code in _SIMPLE_ESCAPES:
         return _SIMPLE_ESCAPES[code]
-    raise ValueError(f"unknown escape \\{code!r} in a double-quoted value")
+    raise ValueError(f"unknown escape \\{code} in a double-quoted value")
 
 
 def _frontmatter_lines(text: str) -> list[str] | None:
@@ -77,8 +85,10 @@ def _block(style: str, body: list[str]) -> str:
     return "\n".join(" ".join(p) for p in paragraphs if p)
 
 
-def parse_frontmatter_text(text: str) -> dict[str, str] | None:
-    """Top-level scalar fields of the leading frontmatter, or None when there is none."""
+def parse_frontmatter_text(text: str, source: str | None = None) -> dict[str, str] | None:
+    """Top-level scalar fields of the leading frontmatter, or None when there is none.
+
+    Raises FrontmatterError (naming `source`, the file or git path the text came from) for a value it refuses."""
     lines = _frontmatter_lines(text)
     if lines is None:
         return None
@@ -106,8 +116,9 @@ def parse_frontmatter_text(text: str) -> dict[str, str] | None:
                 if not line.strip():
                     blanks += 1
                 elif line[0] in " \t" and not line.strip().startswith("#"):
-                    if blanks == 0 and value.startswith('"') and (len(value) - len(value.rstrip("\\"))) % 2:
-                        value = value[:-1] + line.strip()  # backslash-newline: an escaped line break joins with nothing
+                    if value.startswith('"') and (len(value) - len(value.rstrip("\\"))) % 2:
+                        # backslash-newline: the escaped line break joins with nothing; blank lines after it still count
+                        value = value[:-1] + "\n" * blanks + line.strip()
                     else:
                         value += ("\n" * blanks or " ") + line.strip()
                     blanks = 0
@@ -117,22 +128,22 @@ def parse_frontmatter_text(text: str) -> dict[str, str] | None:
             try:
                 fields[key] = _scalar(value)
             except ValueError as exc:
-                raise ValueError(f"frontmatter key {key!r}: {exc}") from exc
+                raise FrontmatterError(f"{source + ': ' if source else ''}frontmatter key {key!r}: {exc}") from exc
     return fields
 
 
 def parse_frontmatter(filepath: Path) -> dict[str, str] | None:
-    return parse_frontmatter_text(filepath.read_text(encoding="utf-8"))
+    return parse_frontmatter_text(filepath.read_text(encoding="utf-8"), str(filepath))
 
 
-def frontmatter_field(text: str, field: str) -> str | None:
+def frontmatter_field(text: str, field: str, source: str | None = None) -> str | None:
     """Return a scalar field from a SKILL.md's leading frontmatter, if present."""
-    fields = parse_frontmatter_text(text)
+    fields = parse_frontmatter_text(text, source)
     return fields.get(field) if fields else None
 
 
-def frontmatter_version(text: str) -> str | None:
-    return frontmatter_field(text, "version")
+def frontmatter_version(text: str, source: str | None = None) -> str | None:
+    return frontmatter_field(text, "version", source)
 
 
 def is_retired(skill_md: Path, repo_root: Path) -> bool:

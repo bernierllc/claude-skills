@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from frontmatter import frontmatter_field, frontmatter_version, is_retired, parse_frontmatter_text  # noqa: E402
+from frontmatter import FrontmatterError, frontmatter_field, frontmatter_version, is_retired, parse_frontmatter_text  # noqa: E402
 
 
 def doc(body: str) -> str:
@@ -82,7 +82,28 @@ class Folding(unittest.TestCase):
         self.assertEqual(parse_frontmatter_text(doc('description: "one\\\n  two"'))["description"], "onetwo")
 
 
+    def test_backslash_newline_then_a_blank_line_keeps_the_newline_and_no_backslash(self):
+        self.assertEqual(parse_frontmatter_text(doc('description: "one\\\n\n  two"'))["description"], "one\ntwo")
+
+
 class DoubleQuotedEscapes(unittest.TestCase):
+    def test_unicode_separator_escapes(self):
+        self.assertEqual(self.field(r'"a\Nb\_c\Ld\Pe"'), "a\x85b\xa0c d e")
+
+    def test_surrogates_are_rejected_in_every_hex_form(self):
+        for esc in (r"\uD800", r"\uDFFF", r"\U0000D800"):
+            with self.subTest(esc=esc), self.assertRaisesRegex(ValueError, "surrogate"):
+                self.field(f'"{esc}"')
+
+    def test_the_unknown_escape_message_shows_the_character_not_its_repr(self):
+        with self.assertRaises(ValueError) as ctx:
+            self.field(r'"bad \q"')
+        self.assertIn("unknown escape \\q in", str(ctx.exception))
+
+    def test_the_error_names_the_source_file(self):
+        with self.assertRaisesRegex(FrontmatterError, r"^skills/x/SKILL\.md: frontmatter key 'description'"):
+            parse_frontmatter_text(doc(r'description: "\q"'), "skills/x/SKILL.md")
+
     def field(self, quoted: str) -> str:
         return parse_frontmatter_text(doc(f"description: {quoted}"))["description"]
 

@@ -10,13 +10,13 @@ import json
 import sys
 from pathlib import Path
 
-from frontmatter import frontmatter_version
+from frontmatter import FrontmatterError, frontmatter_version
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def skill_version(skill_md: Path) -> str | None:
-    return frontmatter_version(skill_md.read_text(encoding="utf-8"))
+    return frontmatter_version(skill_md.read_text(encoding="utf-8"), skill_md.relative_to(REPO_ROOT).as_posix())
 
 
 def hooks_version(hooks_json: Path) -> str | None:
@@ -41,7 +41,11 @@ def main() -> int:
         except json.JSONDecodeError as exc:
             missing.append(f"{hooks_path.relative_to(REPO_ROOT)}: invalid JSON ({exc})")
             continue
-        sv = skill_version(skill_path)
+        try:
+            sv = skill_version(skill_path)
+        except FrontmatterError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
 
         if hv is None:
             missing.append(f"{hooks_path.relative_to(REPO_ROOT)}: no 'version' field")

@@ -25,7 +25,7 @@ import subprocess
 import sys
 from pathlib import PurePosixPath
 
-from frontmatter import frontmatter_field, frontmatter_version
+from frontmatter import FrontmatterError, frontmatter_field, frontmatter_version
 
 
 def git(*args: str) -> str:
@@ -46,6 +46,14 @@ def parse(version: str) -> tuple[int, ...]:
 
 
 def main() -> int:
+    try:
+        return run()
+    except FrontmatterError as e:  # an unreadable SKILL.md is an error, not a version-bump verdict
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+
+def run() -> int:
     base = sys.argv[1] if len(sys.argv) > 1 else "origin/main"
     changed = map(PurePosixPath, nul_split(git("diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD")))
 
@@ -73,13 +81,16 @@ def main() -> int:
     failures = []
     for skill_dir, files in sorted(touched.items()):
         head_text = git("show", f"HEAD:{skill_dir}/SKILL.md")
-        name = frontmatter_field(head_text, "name")
+        head_src = f"HEAD:{skill_dir}/SKILL.md"
+        name = frontmatter_field(head_text, "name", head_src)
         if skill_dir in base_skills:
             base_text = base_skills[skill_dir]
+            base_dir = skill_dir
         else:
             moved_from = [
                 d for d, text in base_skills.items()
-                if d not in head_dirs and name is not None and frontmatter_field(text, "name") == name
+                if d not in head_dirs and name is not None
+                and frontmatter_field(text, "name", f"{base}:{d}/SKILL.md") == name
             ]
             if len(moved_from) > 1:
                 shown = ", ".join(map(str, sorted(moved_from)))
@@ -88,7 +99,9 @@ def main() -> int:
             if not moved_from:
                 continue  # new skill
             base_text = base_skills[moved_from[0]]
-        old, new = frontmatter_version(base_text), frontmatter_version(head_text)
+            base_dir = moved_from[0]
+        old = frontmatter_version(base_text, f"{base}:{base_dir}/SKILL.md")
+        new = frontmatter_version(head_text, head_src)
         if old is None or new is None:
             failures.append(f"  {skill_dir}: no frontmatter version (base={old}, head={new})")
             continue
