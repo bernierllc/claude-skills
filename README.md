@@ -82,6 +82,29 @@ Google Workspace document skills. For Word, PDF, PowerPoint, and Excel files, us
 - ![Bernier LLC](assets/bernier-emoji-16.png) [**gdocs**](gdocs/SKILL.md) - Writes and updates Google Docs with intelligent content synthesis. Transforms raw content into professional, document-appropriate text with proper formatting and attribution. Supports multi-tab documents and structure-aware insertion
 - ![Bernier LLC](assets/bernier-emoji-16.png) [**gslides**](document-skills/gslides/SKILL.md) - Complete Google Slides solution with 6 phases: Foundation, Creation, Visual Design (WCAG compliance, brand guidelines), Data Visualization (11 chart types), AI-Powered Content Generation (FREE - no API key!), and Quality Assurance. Transform raw notes into beautiful, brand-compliant presentations in seconds
 
+# Skills by Terryc21
+
+Skills by Terry Nyberg ([Terryc21](https://github.com/Terryc21)), vendored here under their open-source licenses (Apache-2.0; MIT for inspect-before-install). Each skill directory keeps the upstream repository layout, its `LICENSE`, and an `UPSTREAM.md` with the source repository, commit and any modification. Report bugs in these skills upstream. Credit and thanks to Terry for publishing them.
+
+- [**skill-reviewer**](skill-reviewer/skills/skill-reviewer/SKILL.md) - Reviews a Claude Code skill for quality before it is published ([upstream](https://github.com/Terryc21/skill-reviewer)). This repo runs it on every skill that is added or changed; see CONTRIBUTING.md
+- [**prompter**](prompter/skills/prompter/SKILL.md) - Evaluates whether rewriting your prompt for clarity or typos would meaningfully improve it, and rewrites only when it would ([upstream](https://github.com/Terryc21/prompter))
+- [**unforget**](unforget/skills/unforget/SKILL.md) - A single source of truth for deferred work: paused plans, mid-task spillover and follow-ups ([upstream](https://github.com/Terryc21/unforget))
+- [**workflow-audit**](workflow-audit/skills/workflow-audit/SKILL.md) - Systematic UI workflow auditing for SwiftUI apps ([upstream](https://github.com/Terryc21/workflow-audit))
+- [**plan**](workflow-audit/skills/plan/SKILL.md) - Epic decomposition into trackable, right-sized tasks, from the workflow-audit repo ([upstream](https://github.com/Terryc21/workflow-audit))
+- [**one-star-risk**](one-star-risk/skills/one-star-risk/SKILL.md) - Re-scores audit findings for App Store one-star-review risk ([upstream](https://github.com/Terryc21/one-star-risk))
+- [**bug-echo**](bug-echo/skills/bug-echo/SKILL.md) - After a bug fix, finds and rates other instances of the same defect ([upstream](https://github.com/Terryc21/bug-echo))
+- [**bug-prospector**](bug-prospector/skills/bug-prospector/SKILL.md) - Mines for hidden bugs pattern-based auditors miss, using seven analysis lenses ([upstream](https://github.com/Terryc21/bug-prospector))
+- [**time-bomb**](time-bomb/skills/time-bomb/SKILL.md) - Finds deferred operations that crash on aged data ([upstream](https://github.com/Terryc21/time-bomb))
+- [**ui-enhancer**](ui-enhancer/skills/ui-enhancer/SKILL.md) - Systematic iOS/SwiftUI UI audit with a design-intent interview ([upstream](https://github.com/Terryc21/ui-enhancer))
+- [**tutorial-creator**](tutorial-creator/skills/tutorial-creator/SKILL.md) - Generates annotated code-reading tutorials from your own codebase ([upstream](https://github.com/Terryc21/tutorial-creator))
+- [**lexicon**](lexicon/skills/lexicon/SKILL.md) - Builds and maintains subject-specific vocabulary lists (glossaries) ([upstream](https://github.com/Terryc21/lexicon))
+- [**inspect-before-install**](inspect-before-install/SKILL.md) - Read-only security audit of a third-party repo before you run its install command ([upstream](https://github.com/Terryc21/inspect-before-install))
+- [**carry-on**](carry-on/skills/carry-on/SKILL.md) - Hands a coding session off safely, measuring everything still open before it closes ([upstream](https://github.com/Terryc21/carry-on))
+- [**crew-chief**](crew-chief/skills/crew-chief/SKILL.md) - Coordinates a batch of tasks across fresh sessions; uses carry-on ([upstream](https://github.com/Terryc21/crew-chief))
+- [**generate-tests**](sitrep/skills/generate-tests/SKILL.md), [**plain-talk**](sitrep/skills/plain-talk/SKILL.md), [**release-prep**](sitrep/skills/release-prep/SKILL.md), [**safe-refactor**](sitrep/skills/safe-refactor/SKILL.md), [**tech-talk**](sitrep/skills/tech-talk/SKILL.md) - The retired sitrep suite, kept for reference only and not installable: upstream no longer maintains these five, so they are left out of the manifest ([upstream](https://github.com/Terryc21/sitrep))
+
+Not vendored: `radar-suite` (retired upstream), and `capstone-radar` and `data-model-radar`, which ship no SKILL.md.
+
 # Try in Claude Code, Claude.ai, and the API
 
 ## Claude Code

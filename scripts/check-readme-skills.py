@@ -13,7 +13,7 @@ from collections import Counter
 import sys
 from pathlib import Path
 
-from frontmatter import frontmatter_field
+from frontmatter import FrontmatterError, frontmatter_field, is_retired
 
 LINK = re.compile(r"\[\*\*([\w-]+)\*\*\]\(([^)\s]*SKILL\.md)\)")
 SKIP = {"node_modules", ".worktrees", ".git"}
@@ -25,7 +25,9 @@ def skills_on_disk(root: Path) -> dict[str, str]:
     for f in sorted(root.rglob("SKILL.md")):
         if SKIP & set(f.relative_to(root).parts):
             continue
-        name = frontmatter_field(f.read_text(encoding="utf-8"), "name")
+        if is_retired(f, root):
+            continue  # a RETIRED marker: the README need not list it as installable (it may link it, labelled "not installable")
+        name = frontmatter_field(f.read_text(encoding="utf-8"), "name", f.relative_to(root).as_posix())
         if name:
             out[name] = f.relative_to(root).as_posix()
     return out
@@ -49,7 +51,11 @@ def problems(root: Path) -> list[str]:
 
 
 def main() -> int:
-    errors = problems(Path(__file__).resolve().parent.parent)
+    try:
+        errors = problems(Path(__file__).resolve().parent.parent)
+    except FrontmatterError as e:  # an unreadable SKILL.md is an error, not a README verdict
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     if errors:
         print("README.md skill list is out of date:\n  " + "\n  ".join(errors), file=sys.stderr)
         return 1

@@ -118,6 +118,29 @@ CI enforces the rest on every PR (`.github/workflows/ci.yml`):
 - **Version bump** — `scripts/check-version-bumps.py` fails if any file inside a skill directory changed (not just `SKILL.md`: `aec` installs the whole directory and upgrades on the version) while its `SKILL.md` version did not go up. Run it locally with `python3 scripts/check-version-bumps.py origin/main`.
 - **Manifest** — after bumping, run `python3 scripts/generate-manifest.py` and commit `skills-manifest.json`; CI runs it with `--check`.
 - **Script tests** — `python3 -m unittest discover -s scripts -p 'test_*.py'` and the `playwright-test-generator/scripts` vitest suite.
+- **Skill review** — `scripts/check-skill-review.py` fails a PR that adds or changes a skill without a `Skill review:` line for it in the PR body (see below).
+
+### Skill review
+
+Every PR that adds or changes a skill (including the first import of a vendored one) is reviewed with [skill-reviewer](skill-reviewer/skills/skill-reviewer/SKILL.md) before it merges. The reviewer is LLM-driven, so CI cannot run it; CI checks that you did.
+
+1. Install `skill-reviewer`, then run `/skill-reviewer review <path to the skill directory>` for each skill the PR touches. The default (full) lens is fine. `--second-opinion` adds an independent reconciliation pass; it costs more and is optional.
+2. Read the report. It is a report, not an edit: skill-reviewer never changes your files. Fix what you agree with, or record what you defer (an issue or a plan file).
+3. Put one line per skill in the PR body's `## Review` section, shaped like review-gate's `Fallback review:` line. `<skill>` is the SKILL.md `name`, the commit is the full 40-hex SHA you reviewed, and the verdict is `clean`, `findings fixed` or `findings tracked`:
+
+```
+Skill review: <skill> on <40-hex commit> — verdict: <clean|findings fixed|findings tracked>
+```
+
+The `## Review` section takes plain prose lines only (no backticks, brackets or list markers), so write the lines bare, exactly as above. A line stays valid while that skill's directory is unchanged since the commit it names, ignoring `UPSTREAM.md`, `LICENSE` and `NOTICE` directly inside it; so an unrelated push or a provenance edit does not need a new line, and any other edit to the skill does. `README.md` and `CHANGELOG.md` inside a skill directory are not exempt, because `SKILL.md` can tell the model to read them.
+
+Scope: the review covers the skill directory, meaning the deepest directory holding a `SKILL.md`, because that is what `aec install skill` copies and a user runs. Files outside it, such as the `tests/`, `fixtures/` and plugin manifests at the root of a vendored mirror, are not covered, and a PR touching only those needs no line. If a `SKILL.md` sends the model to a file outside its own directory, move that file in.
+
+Check locally with `python3 scripts/check-skill-review.py origin/main <head sha> <body file>`. CI reads the PR body when the job starts and has no `edited` trigger (it would re-run the paid macOS job), so after editing the body, re-run the job. CI runs the copy of the script the PR itself carries; the merge review is the backstop against a PR editing its own check.
+
+### Vendored skills
+
+A skill copied from another author's repository keeps that author's files unchanged, plus an `UPSTREAM.md` (source URL, commit, license, copyright holder, date, and whether it was modified), the upstream `LICENSE`/`NOTICE`, an entry in `THIRD_PARTY_NOTICES.md` and credit in the README. Any edit to an upstream file is listed in `UPSTREAM.md` and in the PR. Vendored test suites are kept but CI does not run them. A mirror its author no longer maintains gets a `RETIRED` marker file at the mirror root: its skills stay in the tree for reference but are left out of `skills-manifest.json` and the README skill list, so `aec` does not offer them. If upstream's SKILL.md lacks the `version` or `author` this repo's lint needs, add only those frontmatter lines.
 
 ### 5. Test Your Skill
 

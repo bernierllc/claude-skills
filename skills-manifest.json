@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-07T16:34:46.744345+00:00",
+  "generatedAt": "2026-12-09T05:03:21.410710+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.0.0",
@@ -42,17 +42,45 @@
       "author": "Bernier LLC",
       "contentDigest": "sha256:5130ab672a96df1bbca25412e74a07e5c5a74209e252621cc8b58500098fcb40"
     },
+    "bug-echo": {
+      "version": "1.8.1",
+      "description": "After a bug fix, find and rate other instances of the same defect. Infer and validate a pattern from the fix or use a supplied description, then classify each match against current code. Use for \"run bug-echo\", \"echo this fix\", \"scan for similar bugs\", \"find other instances\", or an \"after-fix scan\"; not a general bug hunt without a fix or described pattern.",
+      "author": "Terry Nyberg, Coffee & Code LLC",
+      "path": "bug-echo/skills/bug-echo",
+      "contentDigest": "sha256:3e99a552dbd6a26253ba9d7465fc660c7a1e69dc8a7666c9281f6b9498c92e52"
+    },
+    "bug-prospector": {
+      "version": "1.5.0",
+      "description": "Mine for hidden bugs that pattern-based auditors miss. 7 analysis lenses: assumptions, state machines, boundary conditions, data lifecycle, error paths, time-dependent behavior, and platform divergence. Triggers: \"prospect for bugs\", \"find hidden bugs\", \"assumption audit\", \"what could go wrong\", \"bug prospector\".",
+      "author": "Terry Nyberg, Coffee & Code LLC",
+      "path": "bug-prospector/skills/bug-prospector",
+      "contentDigest": "sha256:9347100de0277fa2a6db66f21552f1970f1e9bd2e739c7d7d033af6ead8c32cc"
+    },
     "canvas-design": {
       "version": "1.2.0",
       "description": "Create beautiful visual art in .png and .pdf documents using design philosophy. You should use this skill when the user asks to create a poster, piece of art, design, or other static piece. Create original visual designs, never copying existing artists' work to avoid copyright violations.",
       "author": "Anthropic",
       "contentDigest": "sha256:741d56cab68529b1b408df1536c6af48d4f5b9a69e3ad9a9847a283055cd6c49"
     },
+    "carry-on": {
+      "version": "0.2.1",
+      "description": "Hand a coding session off safely. Measures everything still open in the project (uncommitted files in every git worktree, branches the server lacks, stashes, running builds, review turns, the release gate, ledger rows changed today), makes sure each item is carried by the plan, a ledger row, or a checked copy outside its worktree, prepends a short dated block to the project's continuation file, runs its lint, and names the next session. Never commits, pushes, archives, deletes or discards anything; those stay questions for the user. Also finds a path or passage that an earlier handed-off session had. Use when the user says \"hand off\", \"carry on in a new session\", \"should I hand off\", \"wrap up this session\", \"close this session\", \"write the continuation\", or \"carry-on\", or asks to find something from an earlier session (\"what was the path from 12c\", \"what did the last session say about\").",
+      "author": "Terry Nyberg",
+      "path": "carry-on/skills/carry-on",
+      "contentDigest": "sha256:3ac5565f111ad4428350ae5add880a991a6ffc70646e542502a8882508d10cb5"
+    },
     "commit": {
       "version": "1.1.0",
       "description": "Use when the user wants to commit and optionally push their changes. Standardizes the commit workflow with commitlint validation, gitignore checks, and safe push procedures.",
       "author": "Bernier LLC",
       "contentDigest": "sha256:bbcacc1a4bcdf8712600fad24d0ff2f8bcd5c933aa53b4b5b26d70d75c2f6425"
+    },
+    "crew-chief": {
+      "version": "1.0.2",
+      "description": "Coordinate a batch of tasks (ledger rows, or ones the user names) across fresh side sessions while this session only checks and records their results; present mode asks as it goes, away mode (overnight) leaves one morning file. Started by the user with /crew-chief; never builds, and never commits, pushes, archives or sends to a reviewer without the user's own word naming it, except under a standing landing or send approval the user gave in their own words (references/standing-approvals.md).",
+      "author": "Terry Nyberg",
+      "path": "crew-chief/skills/crew-chief",
+      "contentDigest": "sha256:516dd77b06102a355ebb5a9b8826b841e7dc6b205d1a5152d1fd74307502c7be"
     },
     "destructive-guard": {
       "version": "0.4.0",
@@ -64,6 +92,7 @@
       "version": "1.1.0",
       "description": "Google Slides skill for creating, editing, and enhancing Google Slides presentations programmatically.",
       "author": "Bernier LLC",
+      "path": "document-skills/gslides",
       "contentDigest": "sha256:03c1e4ab0735a6a4bcd641f50636b784b3410d5cb59e472d0c3d1e635f4b1e0d"
     },
     "feature-map-review": {
@@ -96,11 +125,24 @@
       "author": "Bernier LLC",
       "contentDigest": "sha256:3cdc9e03803ad56814af3367c6e22b3c78f6e328de66b911a61d5a5ca9111a0a"
     },
+    "inspect-before-install": {
+      "version": "1.0.0",
+      "description": "Read-only security audit of a third-party repo BEFORE running its install command. Use this whenever the user is about to install or run a Claude Code skill, an MCP server, a plugin, a CLI tool, or dotfiles from a GitHub (or other git) repo they don't fully trust — especially when they paste a \"git clone … && bash install.sh\", \"npx <installer> add <repo>\", \"uvx <tool>\", \"pip install <thing>\", \"brew install\", or \"curl … | bash\" one-liner, or ask \"is this skill/MCP/repo safe to install?\", \"should I run this install script?\", \"vet this before I install it\", or \"can you check this repo before I run it\". Clone it in isolation, read every executable and agent-instruction file, scan for malice AND operational blast-radius, and report a blocking checklist + verdict before anything touches the machine. Do NOT trigger for cloning a repo the user just wants to read, browse, or work in, for installing first-party Anthropic packages, or for general git operations.",
+      "author": "Terry Nyberg",
+      "contentDigest": "sha256:f6dac590966e80f817244b2f07f11a8d6520063dcb571d82387883cf4d3f6532"
+    },
     "internal-comms": {
       "version": "1.2.0",
       "description": "A set of resources to help me write all kinds of internal communications, using the formats that my company likes to use. Claude should use this skill whenever asked to write some sort of internal communications (status reports, leadership updates, 3P updates, company newsletters, FAQs, incident reports, project updates, etc.).",
       "author": "Anthropic",
       "contentDigest": "sha256:b67639705d07fc4c5872ff228da8fe45cb997b485a55eee3321c6a3fdc281f27"
+    },
+    "lexicon": {
+      "version": "1.0.0",
+      "description": "Build and maintain subject-specific vocabulary lists (glossaries) by scanning a source (a current or past Claude Code session, a file, a web page, or a whole site) and pulling out the words and phrases worth learning, each saved with a definition, a simple example, and a use case. Keeps several named lists (e.g. Swift, AI terms), asks for each list's scope the first time, and resolves duplicates within and across lists. Use this whenever the user wants to capture, collect, harvest, or extract terms, jargon, acronyms, or vocabulary from something they read, wrote, or worked through; build, grow, clean up, or dedupe a glossary, term list, word list, or lexicon; asks which terms from a session, article, or doc they should learn; or wants to move terms to or from tutorial-creator's vocabulary. Prefer this over tutorial-creator for capturing and organizing terms by subject; tutorial-creator remains the tool for spaced-repetition review, flashcards, and tutorials.",
+      "author": "Terry Nyberg",
+      "path": "lexicon/skills/lexicon",
+      "contentDigest": "sha256:c6dfcdaa72b8e011141ef1a22bfbf13b386a29a28873eaf24b935df215c1d334"
     },
     "mcp-builder": {
       "version": "1.2.0",
@@ -113,6 +155,13 @@
       "description": "Security review of a code change or repository that proves each finding from source to sink, tries to refute it, and reports P0/P1/P2 findings with stable ids, evidence, refuted leads and an explicit not-covered list. Covers authentication vs authorization, role provenance, admin/editor/anonymous guards, Supabase RLS and service-role bypass, tenant identity, API and MCP key scopes, webhooks and jobs, fail-open error handling, prompt injection into agents, MCP and RAG, CI workflows, secrets and dependencies. Use when a PR touches auth, RLS or migrations, routes, MCP tools, CI workflows, shared guards, manifests, skills or dependencies, when asked to security-review or audit code, or before shipping. Read-only by default.",
       "author": "Bernier LLC",
       "contentDigest": "sha256:38dbbbff4f55eb5fec64c09250ce00d101411f4753aea3187304a82ee64f95c9"
+    },
+    "one-star-risk": {
+      "version": "0.1.1",
+      "description": "Re-score audit findings (a diff, a file, a TODO list, or another auditor's output) for App Store one-star-review risk. Assigns each finding a 🔴/🟡/🟢/⚪ band with a NAMED, overridable trigger, grounded in real competitor reviews when available. Use when asked to \"scope for one-star risk\", \"which findings threaten my rating\", \"rank deferred work by review risk\", \"what would get me review-bombed\", or before an App Store launch. A judgment LENS, not a detector — it does not find bugs, it scores findings you already have.",
+      "author": "Terry Nyberg",
+      "path": "one-star-risk/skills/one-star-risk",
+      "contentDigest": "sha256:5dbb9b47d545fb7457a7ce95f96693c9f3eaf5539003046a91a15eb2748a7b1d"
     },
     "orchata": {
       "version": "2.1.0",
@@ -148,6 +197,13 @@
       "author": "Bernier LLC",
       "contentDigest": "sha256:216bd88f82826a0837c16de7a6ac3f2f89b0747e0a7de1703332e134f5632b27"
     },
+    "prompter": {
+      "version": "1.6.0",
+      "description": "Evaluate whether rewriting the user's prompt for clarity, typo correction, or actionability would meaningfully improve it; rewrite only when it would. Use when the user says \"rewrite my prompt,\" \"fix the typos in this prompt,\" \"make this prompt clearer,\" \"make this more actionable,\" or when a prompt is short and the intent is ambiguous. Display the rewrite and wait for approval.",
+      "author": "Terry Nyberg, Coffee & Code LLC",
+      "path": "prompter/skills/prompter",
+      "contentDigest": "sha256:01651ea63c3ef22962249caa10094a4262c236461321f3177a382f5a2cb923d2"
+    },
     "resume": {
       "version": "1.5.0",
       "description": "Use at the start of a session in a repo with prior work in flight, or when the user says \"resume\", \"/resume\", \"where were we\", \"pick up where we left off\". Reads checkpointed run state, the activity log, and the external tracker, reconciles them against git reality, and continues from the recorded next action instead of re-planning.",
@@ -178,6 +234,13 @@
       "author": "Anthropic",
       "contentDigest": "sha256:b11ddefe5310b0568cbcb45ee9dd031b20fa1001ee6bcda4808c39c68571b25b"
     },
+    "skill-reviewer": {
+      "version": "0.3.0",
+      "description": "Use when reviewing a Claude Code skill, auditing skill quality before publish, or asking \"is this skill any good?\". Produces structured reports with file:line citations, severity-rated findings cards, and an optional second-opinion pass. Lens variants: full (default), safety, discoverability, architecture, parseability, tests, quick.",
+      "author": "Terry Nyberg",
+      "path": "skill-reviewer/skills/skill-reviewer",
+      "contentDigest": "sha256:85da6158483b3a46f9aa48262cfa363974ecfd9d9cdb43bde0307abc8e59db77"
+    },
     "slack-gif-creator": {
       "version": "1.2.0",
       "description": "Toolkit for creating animated GIFs optimized for Slack, with validators for size constraints and composable animation primitives. This skill applies when users request animated GIFs or emoji animations for Slack from descriptions like \"make me a GIF for Slack of X doing Y\".",
@@ -196,6 +259,20 @@
       "author": "Anthropic",
       "contentDigest": "sha256:f917e59698bce7b9a52117ab53e3bc885983d4f450c2d4755f38fa073ea6e5e3"
     },
+    "time-bomb": {
+      "version": "3.0.0",
+      "description": "Finds deferred operations that crash on aged data -- code that passes every test but breaks weeks or months after release. Covers cascade deletes, cache expiry, trial paths, background accumulation, date-threshold transitions, and scheduled side effects. Triggers: \"time bomb\", \"time-bomb\", \"/time-bomb\", \"aged data\", \"deferred deletion\".",
+      "author": "Terry Nyberg",
+      "path": "time-bomb/skills/time-bomb",
+      "contentDigest": "sha256:c08af175f66b459cc9a50931d2318598f16d58ae9a87b6647638d76000562166"
+    },
+    "tutorial-creator": {
+      "version": "2.1.2",
+      "description": "Generate annotated code reading tutorials from your own codebase, with line-by-line explanations and a quiz. Also keeps a vocabulary of terms you've learned (add, quiz, find gaps, export as flashcards), shows your learning progress, and helps you write about what you've learned for other readers as a Reddit post, blog post, book chapter, or documentation.",
+      "author": "Terry Nyberg, Coffee & Code LLC",
+      "path": "tutorial-creator/skills/tutorial-creator",
+      "contentDigest": "sha256:0abc3be3cd75a43730a092c800684e11f48c04650370683b92b787b91e873a32"
+    },
     "typecheck-on-edit": {
       "version": "1.1.0",
       "description": "Use in any TypeScript repo where Claude Code edits files. Installs a PostToolUse hook that type-checks the project after every Edit or Write of a .ts/.tsx file (tsgo if installed, else the repo's tsc) and surfaces the first errors to the model as a blocking error, plus a SessionStart check that warns when the lockfile is newer than node_modules. Replaces hand-written `npx tsc --noEmit | head -20` hooks that ran on every edit of every file and whose output the model never saw.",
@@ -207,6 +284,20 @@
       "description": "Automated UI audit system for discovering routes, creating exploration tasks, and generating Playwright tests. Supports multiple user types, auth detection, and ticket-driven workflow with Vibe-Kanban integration.",
       "author": "Bernier LLC",
       "contentDigest": "sha256:69fab8264ffbac7b16b3b2770991972ec6f52f7de860882ec02f1a01006f78fc"
+    },
+    "ui-enhancer": {
+      "version": "4.0.0",
+      "description": "Systematic iOS/SwiftUI UI audit with design intent interview, 14-domain analysis (including Color Audit with adaptive Color Profile, iPad Sheet Sizing caller-side audit, Button Hit Region three-factor interaction audit, and Silent Picker menu-presentation audit), element compaction, cross-view consistency checks, layout reorganization, design-aware push-back, App Store guardrails, and incremental apply with revert safety. Run /ui-enhancer help for all commands. Triggers: \"enhance this UI\", \"ui enhancer\", \"improve this view\", \"screen review\", \"ux audit\", \"ipad sheet truncation\", \"button not tappable on iPad\", \"picker does nothing\".",
+      "author": "Terry Nyberg",
+      "path": "ui-enhancer/skills/ui-enhancer",
+      "contentDigest": "sha256:e2f4a091759eacf9885e5faa889a09e56dc8945ba066f97d54900158bfab0a12"
+    },
+    "unforget": {
+      "version": "2.16.0",
+      "description": "A single source of truth for deferred work: paused plans, mid-task spillover,\naudit findings, and observed bugs. Kept in one UNFORGET.md per project so\nnothing slips between releases. Activate when the user asks \"what's deferred?\",\n\"what's the backlog?\", \"prioritize my plans,\" \"show me what's blocking release,\"\n\"what are my quick wins?\", \"show me the ten most urgent things,\" \"only trivial fixes,\"\nwants a scoped HTML ledger report, or wants to log something for later without losing it.",
+      "author": "Terry Nyberg",
+      "path": "unforget/skills/unforget",
+      "contentDigest": "sha256:83328e95e841b65bc72c766d850b89f9e4b405693d12b5cae1fb91f16e8ba8c1"
     },
     "ux-audit": {
       "version": "1.1.0",
@@ -225,6 +316,20 @@
       "description": "Toolkit for interacting with and testing local web applications using Playwright. Supports verifying frontend functionality, debugging UI behavior, capturing browser screenshots, and viewing browser logs.",
       "author": "Anthropic",
       "contentDigest": "sha256:5558d857fec711e86a2352938cf3cf44b0fc5a259bd83ff593e6247a0c89dcf5"
+    },
+    "plan": {
+      "version": "1.3.0",
+      "description": "Epic decomposition into trackable, right-sized tasks. Three modes — audit-aware (codebase-audit reports), workflow-audit-aware (handoff.yaml with pre-rated findings), standalone (from scratch). Light convention scanning for projects without CLAUDE.md.",
+      "author": "Terry Nyberg",
+      "path": "workflow-audit/skills/plan",
+      "contentDigest": "sha256:259c46c13aa564228cc8d2cb87a478944cf78e7adc67014bece3faf3236ac412"
+    },
+    "workflow-audit": {
+      "version": "3.1.1",
+      "description": "Systematic UI workflow auditing for SwiftUI applications. Discovers entry points, traces user flows, detects dead ends and broken promises, audits data wiring, evaluates from user perspective. Triggers: \"workflow audit\", \"audit flows\", \"find dead ends\", \"check navigation\".",
+      "author": "Terry Nyberg",
+      "path": "workflow-audit/skills/workflow-audit",
+      "contentDigest": "sha256:a08f36b5925b1e762e56ca118677b84a3b54bc84eb6d15c9048af93c451893b6"
     }
   }
 }

@@ -16,8 +16,13 @@
 #   4. Version bumps (PRs only) — any change inside a skill directory must raise
 #      its SKILL.md version, or `aec upgrade` never delivers it. Eight PRs once
 #      sat unmergeable for weeks because none of them bumped.
+#   5. Skill review (PRs only) — every added or changed skill needs a
+#      `Skill review:` line in the PR body (scripts/check-skill-review.py). It runs the PR's own
+#      copy of that script, so a PR can edit its own check; the merge review is the backstop. There
+#      is no `edited` trigger on purpose (it would re-run the paid macOS job): after editing the PR
+#      body, re-run this job by hand.
 #
-# All three are seconds-fast and need no secrets.
+# All of them are seconds-fast and need no secrets beyond the job's own token.
 
 name: CI
 
@@ -69,6 +74,9 @@ jobs:
   consistency:
     name: Version + manifest consistency
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read # gh pr view reads the PR body in the skill review step
     # review-gate tests alone take ~5 min (2026-12-04); 5 cancelled main and PR runs mid-suite.
     timeout-minutes: 15
     steps:
@@ -127,3 +135,18 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }} # via env, never interpolated into the shell
         run: python3 scripts/check-version-bumps.py "origin/$BASE_REF"
+
+      - name: Changed skills carry a Skill review line
+        # skill-reviewer is LLM-driven, so CI cannot run it; this checks that the PR body says it was run
+        # (CONTRIBUTING.md, "Skill review"). The body is read live, so re-running this job after editing
+        # the body sees the edit.
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr view "$PR_NUMBER" --json body --jq .body > "$RUNNER_TEMP/pr-body.md"
+          python3 scripts/check-skill-review.py "origin/$BASE_REF" "$HEAD_SHA" "$RUNNER_TEMP/pr-body.md"
