@@ -1,6 +1,6 @@
 # Vendored hook scripts: four defects the nevar rollout runs into
 
-Defects 1 and 2 hit every repo that wires verification-writer; defect 3 only Cursor hooks; defect 4 only nevar-mail.
+Defect 1 hits repos that wire verification-writer without `docs/verification`; defect 2 repos that wire route-scanner with neither `src/app` nor `app`; defect 3 only Cursor hooks; defect 4 only nevar-mail.
 
 Status: planned. Owner: the claude-skills cop (fix and release); aec (pin bump); each nevar repo's cop (re-vendor on its next `aec org apply`). Source: Cursor review of the 30 `chore(aec): vendor org skills and wire their hooks` PRs (AEC-REPO-HOOKS, 2026-12-09).
 
@@ -13,7 +13,7 @@ agents-environment-config#250 makes `aec org apply` vendor hook-bearing skills i
 The catalog's `verification-writer/hooks.json` already limits `vw-scan-on-edit` to repos with `docs/verification` and `vw-route-scan-on-edit` to repos with an app or routes directory, each with a `match` glob. Two aec gaps stop that from reaching the vendored wiring:
 
 - aec checked `when` only at install time, after creating `docs/verification` empty, which git does not keep. agents-environment-config#250 (open, not yet released) re-checks `when` paths each time a shell-guarded hook runs (Claude, Gemini, git); until a release carrying it is re-applied, the vendored hooks still run unconditionally.
-- aec does not render `match` (decision P1-D10), and Cursor commands are unguarded. Both are tracked in agents-environment-config `plans/2026-12-09-repo-hook-ownership-in-tracked-files.md`, item 5.
+- aec does not render `match` (decision P1-D10), and Cursor commands are unguarded. Both are tracked in agents-environment-config `plans/2026-12-09-repo-hook-ownership-in-tracked-files.md` (on the unmerged agents-environment-config#250 branch `fix/org-apply-repo-hooks`), item 5.
 
 The scripts must still fail quietly on their own: the Cursor hook and anything that runs them directly get no aec guard.
 
@@ -29,7 +29,7 @@ Fix: with `--quiet` (which only the hook passes; the hook also passes `--root .`
 
 `verification-writer/scripts/route-scanner.py` (around line 211) only tries `src/app` and `./app`, while the hook's `when.repo_has_any` also accepts `pages`, `src/routes`, `src/pages`, `src/screens`, `src/views` and `templates`. nevar-fund has `src/routes` and no `app/`, so every edit prints `Error: ./app is not a directory` and exits 1.
 
-Fix: narrow the hook's `when.repo_has_any` to `src/app` and `app`, the only layout the scanner reads (it recognises Next.js App Router `page.*`/`route.*` files only, so walking `src/routes`, `templates` or `src/screens` would turn a loud error into a silently empty result). Other frameworks need their own scanners, a separate plan. With `--quiet` and no root present, exit 0 silently, with no summary on stderr (lines 231-240 print one today). Test a `src/routes`-only repo.
+Fix: narrow the hook's `when.repo_has_any` to `src/app` and `app`, and its `match` (`hooks.json:23`) to `app/**` and `src/app/**` so the two agree once aec renders `match`, the only layout the scanner reads (it recognises Next.js App Router `page.*`/`route.*` files only, so walking `src/routes`, `templates` or `src/screens` would turn a loud error into a silently empty result). Other frameworks need their own scanners, a separate plan. With `--quiet` and no root present, exit 0 silently, with no summary on stderr (lines 237-242 print one today). Test a `src/routes`-only repo.
 
 ### 3. `sync-tests.js` never reads a Cursor payload (playwright-test-generator)
 
@@ -53,4 +53,4 @@ nevar-mail#1277 also keeps mail's base `verification-writer` scripts: 3.9.0's `s
 
 ## Not in scope
 
-The tracked-files ownership questions are covered by agents-environment-config `plans/2026-12-09-repo-hook-ownership-in-tracked-files.md` (stale template entries, tracked `.githooks` edits, gemini hooks while disabled, fresh-clone fail-open, `match` rendering and Cursor guards).
+The tracked-files ownership questions are covered by agents-environment-config `plans/2026-12-09-repo-hook-ownership-in-tracked-files.md` (on the unmerged agents-environment-config#250 branch `fix/org-apply-repo-hooks`) (stale template entries, tracked `.githooks` edits, gemini hooks while disabled, fresh-clone fail-open, `match` rendering and Cursor guards).
