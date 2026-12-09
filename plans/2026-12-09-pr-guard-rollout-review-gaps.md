@@ -22,10 +22,11 @@ agents-environment-config#250 makes `aec org apply` vendor pr-merge-flow into ea
 
 Fix:
 
-- Vendor the file byte-identical from aec v2.59.0 into `pr-merge-flow/scripts/`, and change the comment at lines 1150-1152 to name that tag and blob.
+- Vendor the file byte-identical from aec v2.59.0, or the tag the AEC cop's item-3 pin statement names (ruling item 1), into `pr-merge-flow/scripts/`, and change the comment at lines 1150-1152 to name that tag and blob.
 - Parity test, no network: `git hash-object pr-merge-flow/scripts/check-guard-freshness.py` equals `7756e4226e73f837a337bb9791cf5f6308c0dbab`. A later aec release changes the pin, the comment and the test in one commit.
 - A test runs `stale_guard` against the vendored script with a recorded fresh and a recorded stale guard attempt.
 - Update the stand-in comment at `tests/test_pr_guard.py:120` ("not vendored yet"), and re-check the not-vendored test at `:1296-1302`: it must still pass by removing the file in its fixture, not by the file being absent from the skill.
+- A test fails when `pr-guard.py` names a companion script (a `Path(__file__).with_name(...)` target) that is absent from `pr-merge-flow/scripts/`, as Traffic Cop · claude-skills committed on nevar-platform-ops#296.
 - Release 1.8.1.
 
 ### 2. A merge through `gh api` passes with no local feedback (moved)
