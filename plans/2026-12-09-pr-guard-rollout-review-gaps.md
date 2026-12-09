@@ -34,15 +34,19 @@ Fix:
 
 **Enforcement is not this plan's.** `docs/superpowers/plans/2026-11-17-api-merge-guard.md` owns it: a repository ruleset requiring `Review Gate` on `main` and `staging`, which needs Matt's authorization per repo. That plan keeps the client hooks as fast local feedback only, and a text matcher can never be the boundary. This item gives pr-guard that local feedback for the API shapes, so an agent whose `gh pr merge` was just refused gets the same refusal on its next try instead of a silent merge. It does not close the gap, and the nevar rollout report says so.
 
-Fix, fail closed, so that an unparseable shape is refused rather than allowed:
+Fix, fail closed. Two rounds of review found merge shapes that a list of endpoint spellings missed (`/graphql` and the full `https://api.github.com/graphql` URL, which gh sends as a working GraphQL request; `repos/o/r/merges`, which merges a branch with no pull request; the `mergeBranch` mutation; a `#` fragment that Go's URL parser drops). So the rule matches tokens, not endpoints:
 
-- **Method.** Resolve the effective method the way `plans/pr-guard-shell-parsing-design.md` (line 82) specifies: the last `-X`/`--method` wins in every spelling (`-X PUT`, `-XPUT`, `--method=PUT`, `-X GET -XPUT` is a PUT). With no method flag, `-f`/`-F`/`--field`/`--raw-field`/`--input` make it a POST, as `gh` does.
-- **REST.** Refuse any non-GET `gh api` call whose path is not a literal word (`p=…; gh api -X PUT "$p"`), or whose path, after dropping a query string and a trailing slash, ends in `pulls/<n>/merge` (`'repos/o/r/pulls/17/merge?x=1'` included).
-- **GraphQL.** Refuse any `gh api graphql` whose query the guard cannot read as a literal in the command (`-F query=@-`, `-F query=@file`, `--input <file>`, a query built from a variable such as `"mutation{${q}Request…}"`). A literal query is refused when it names any of `mergePullRequest`, `enablePullRequestAutoMerge` or `enqueuePullRequest` (the merge queue).
+- **Method.** Resolve the effective method the way `plans/pr-guard-shell-parsing-design.md` (line 82) specifies: the last `-X`/`--method` wins in every spelling (`-X PUT`, `-XPUT`, `--method=PUT`, `-X GET -XPUT` is a PUT). With no method flag, `-f`/`-F`/`--field`/`--raw-field`/`--input` make it a POST, as `gh` does. A GET is always allowed.
+- **Merge token.** Refuse a non-GET `gh api` call when any of its words (the path and every field name and value) contains `merge` or `enqueue`, case-insensitively. That covers `pulls/<n>/merge` in any spelling, `repos/<o>/<r>/merges`, `merge-upstream`, and the `mergePullRequest`, `mergeBranch`, `enablePullRequestAutoMerge` and `enqueuePullRequest` mutations, whatever the endpoint is called.
+- **Unreadable request.** Refuse a non-GET `gh api` call the guard cannot read in full:
+  - a path containing `#`, `%`, `//`, `/./` or `/../`;
+  - a path that is not a literal word, unless its last segment is a literal word and the path has no `..` (so `gh api -X POST "repos/$REPO/issues/$N/comments" -f body=ok` stays allowed, as `pr-merge-flow/SKILL.md:82` handles it today);
+  - a field value read from a file or stdin (`-F x=@file`, `-F query=@-`), `--input`, or a value built from a variable or command substitution (`-f query="$(cat q.graphql)"`, `"mutation{${q}Request…}"`).
+- **Stated cost.** The last rule refuses GraphQL reads that load their query from a file or a variable (`gh api graphql -F query=@q.graphql`). The workaround is a literal query in the command. Before release, measure how often the corpus `tokenizer-first-merge-guard.md` uses hits this rule and state the number in the release notes, as that plan does for its own false refusals (line 99).
 - **No override.** There is no merge override comment today (the only marker is `codex-review-ok`, lines 174 and 1472), and this item adds none: an API merge gets no escape hatch that `gh pr merge` lacks.
 - **Tests:**
-  - every refused shape above;
-  - allowed: `gh api repos/o/r/pulls/17` (a read), `gh api -X GET repos/o/r/pulls/17/merge`, and a literal `gh api graphql -f query='query{…}'` with no merge mutation.
+  - refused: `gh api -X PUT repos/o/r/pulls/17/merge`, the same with `?x=1`, a trailing `/`, a `#` and `%6Derge`; `gh api repos/o/r/merges -f base=main -f head=staging`; `gh api -X POST /graphql -f query='mutation{mergePullRequest(…)}'` and the full-URL spelling; a literal `mergeBranch`; `gh api graphql -F query=@-`; `p=…; gh api -X PUT "$p"`;
+  - allowed: `gh api repos/o/r/pulls/17` (a read), `gh api -X GET repos/o/r/pulls/17/merge`, a literal `gh api graphql -f query='query{…}'` with no merge token, and `gh api -X POST "repos/$REPO/issues/$N/comments" -f body=ok`.
 
 `curl` and other HTTP clients stay outside every client hook (api-merge-guard's surface 3).
 
@@ -54,16 +58,16 @@ Fix, in both guards: read a top-level `command` as well. Tests:
 
 - a recorded `beforeShellExecution` payload, refused;
 - a recorded `preToolUse` payload, refused;
-- the output on pr-guard's notes path. Cursor's hooks docs (https://cursor.com/docs/agent/hooks) say exit 2 blocks, but so does an exit-0 reply that does not match the hook's schema. pr-guard's notes path prints Claude Code's `hookSpecificOutput` JSON, so the test pins what Cursor receives there.
+- an allowed merge on pr-guard's notes path, sent as a Cursor payload, is allowed. Cursor's hooks docs (https://cursor.com/docs/agent/hooks) say exit 2 blocks, and so does an exit-0 reply that does not match the hook's schema. pr-guard's notes path prints Claude Code's `hookSpecificOutput` today, which has no `permission` field. So for a Cursor-shaped payload (a top-level `command`), the notes path prints `{"permission": "allow", "agentMessage": <the notes>}` instead, and the test asserts that reply and rc 0.
 
-The same docs contradict `plans/2026-11-21-tokenizer-first-merge-guard.md:149` ("Cursor has no exit-code deny"). This item's PR corrects that line.
+The same docs contradict `plans/2026-11-21-tokenizer-first-merge-guard.md:149` ("Cursor has no exit-code deny"), and its line 148 (both guards read only `tool_input`/`input` `command`/`cmd`) is stale once this item lands. This item's PR corrects both lines.
 
 The wiring half is aec's, in agents-environment-config `plans/2026-12-09-repo-hook-ownership-in-tracked-files.md` (on the unmerged agents-environment-config#250 branch), under "give Cursor the same script". aec maps no guard to Cursor `beforeShellExecution`, so nevar repos' `.cursor/hooks.json` runs only `afterFileEdit`.
 
 ### 4. False refusals (nits)
 
 - An uppercase 40-hex `--match-head-commit` is refused, though GitHub accepts either case. Fix: compare case-insensitively. Test it.
-- `gh pr merge --help` is refused. Fix: allow a `gh pr merge` whose only flag is `--help`/`-h`. Test it.
+- `gh pr merge --help` is refused by both guards (merge-guard says "could not resolve PR from merge selector"). Fix, in both: allow a `gh pr merge` whose only flag is `--help`/`-h`. Test it in each.
 
 ## Owned by other plans (not fixed here)
 
@@ -74,7 +78,7 @@ The review reproduced these on 1.8.0. Each owner already decides the fix, so thi
 | `<<` inside `$(( … ))` hides the following lines from both guards, and bash runs them | `plans/2026-11-22-pr-guard-fail-closed-tokenizer.md`; `plans/2026-11-21-tokenizer-first-merge-guard.md:99` denies a shift in `$((1<<2))` as a stated cost |
 | Wrappers missing from `WRAPPERS` (line 59): `stdbuf`, `setsid`, `watch`, `find -exec`, `caffeinate`, `arch`, `script`, git aliases, `python3 -c` | `plans/2026-11-21-tokenizer-first-merge-guard.md:101` (Rule A list) and R2. Its line 118 rules that pr-guard does not apply R3, so pr-guard gets no commit-message or mention denials. String-built merges (`os.system("gh pr "+"mer"+"ge …")`) pass merge-guard too; only the server-side ruleset closes them |
 | Input that is not JSON exits 0 (`main()` at line 1588, `except ValueError` at 1596) | `plans/2026-11-21-tokenizer-first-merge-guard.md:147` ("Unreadable hook input denies") |
-| `SELECTOR_MENTION` (line 1294) refuses text that only names a selector: `git commit -m 'fix GH_REPO handling in gh pr merge docs'`, `git commit -m 'gh: merge HOME page'` | Row 7245150282 in `plans/2026-11-29-routed-guard-findings-batch.md:23` (exempt only proven non-merge calls from `selector_risk`) |
+| `SELECTOR_MENTION` (line 1294) refuses text that only names a selector: `git commit -m 'fix GH_REPO handling in gh pr merge docs'`, `git commit -m 'gh: merge HOME page'` | Row 7245150282 in `plans/2026-11-29-routed-guard-findings-batch.md:23` (exempt only proven non-merge calls from `selector_risk`). Its only test is a `gh pr create --title` case, so this plan's PR adds a line there asking that row to test both `git commit -m` shapes too |
 
 ## Done when
 
