@@ -31,7 +31,7 @@ Two places in this skill can look like more than one reviewer; neither is:
 - **Codex on GitHub and the T3 local Codex high reviewer** are one reviewer family at two points. The local Codex high reviewer is the primary of a round. The GitHub bot's first-head review fires on open, outside the author's control, so it cannot be held: its threads join the first round's batch (merged into the author's one list, answered by the one push). It is never counted as the primary of a later round and never re-requested.
 - **Plan / spec PRs** are an explicit exception: a local pass first, then the bot's first-head review, as two sequential rounds (see "Plan / spec PRs").
 
-Pick primary with `scripts/review-rung.py next`; log refusals with `out <rung>` (see its `--help`).
+Pick primary with `python3 <skill dir>/scripts/review-rung.py next`; log refusals with `out <rung>` (`--help`).
 
 1. **Codex first** (attest as `codex` when the GitHub Codex bot did not review this head)
    - **GitHub:** Codex reviews the PR's first head on open. **Never post a comment that mentions the Codex bot** (the at-sign followed by `codex`, e.g. asking it to review): each one starts a review on Matt's Codex quota (Program Cop, 2026-11-19). Every later head gets a fallback review (below) and the `Fallback review:` attestation line in `## Review` (see PR body). Only Matt's explicit ask overrides; then the command carries a `# codex-review-ok: <reason>` shell comment (colon optional), which `pr-merge-flow`'s guard requires.

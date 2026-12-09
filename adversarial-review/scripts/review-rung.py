@@ -15,10 +15,13 @@ Record a refusal the moment it happens (Codex "out of credits"/"usage limits", C
 <date>"), then run `next` again and start that rung. Never fall to Sonnet unless `next` prints it. Never ask Matt to
 top up a quota or approve a fallback: an exhausted rung is recorded and skipped (standing consent, Matt 2026-11-04).
 Installed copy: python3 ~/.claude/skills/adversarial-review/scripts/review-rung.py
+A --until without a zone (a date-only reset such as 2026-12-06) is read as UTC.
 State: ~/.claude/references/review-rungs.json (synced to the other machine with the references).
 """
 import argparse
+import contextlib
 import datetime as dt
+import fcntl
 import json
 import os
 import sys
@@ -31,6 +34,22 @@ PATH = os.environ.get("REVIEW_RUNGS_FILE", os.path.expanduser("~/.claude/referen
 
 def now():
     return dt.datetime.now(dt.timezone.utc)
+
+
+def parse_when(text):
+    """ISO-8601 time; a value without a zone (e.g. a date-only "2026-12-06" reset) is read as UTC."""
+    t = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+
+
+@contextlib.contextmanager
+def locked():
+    """Serialise load-modify-save across sessions so two recorded refusals cannot overwrite each other."""
+    d = os.path.dirname(PATH)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, ".review-rungs.lock"), "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
 
 
 def load():
@@ -48,17 +67,21 @@ def load():
 def save(data):
     d = os.path.dirname(PATH)
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".review-rungs.")
-    with os.fdopen(fd, "w") as f:
-        json.dump(data, f, indent=2, sort_keys=True)
-        f.write("\n")
-    os.replace(tmp, PATH)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f, indent=2, sort_keys=True)
+            f.write("\n")
+        os.replace(tmp, PATH)
+    except BaseException:
+        os.unlink(tmp)
+        raise
 
 
 def available(entry, at):
     if entry.get("status") != "out":
         return True
     until = entry.get("until")
-    return bool(until) and dt.datetime.fromisoformat(until.replace("Z", "+00:00")) <= at
+    return bool(until) and parse_when(until) <= at
 
 
 def main(argv=None):
@@ -68,7 +91,7 @@ def main(argv=None):
     sub.add_parser("show")
     o = sub.add_parser("out")
     o.add_argument("rung", choices=RUNGS)
-    o.add_argument("--reason", required=True)
+    o.add_argument("--reason", required=True, type=lambda r: r if r.strip() else p.error("--reason must not be empty"))
     o.add_argument("--until", help="ISO-8601 UTC time the rung returns, e.g. a quota reset")
     k = sub.add_parser("ok")
     k.add_argument("rung", choices=RUNGS)
@@ -81,7 +104,7 @@ def main(argv=None):
             if available(data["rungs"][r], at):
                 print(r)
                 return 0
-        print("none: every rung is out; wait, no spend (pr-review-loop.md)", file=sys.stderr)
+        print("none: every rung is out; wait for a reset, spend nothing (adversarial-review skill)", file=sys.stderr)
         return 1
     if a.cmd == "show":
         for r in RUNGS:
@@ -90,13 +113,19 @@ def main(argv=None):
             extra = " ".join(f"{k}={e[k]}" for k in ("reason", "until", "checked_at") if e.get(k))
             print(f"{r:14} {state:9} {extra}")
         return 0
-    if a.cmd == "out":
-        if a.until:
-            dt.datetime.fromisoformat(a.until.replace("Z", "+00:00"))  # reject a malformed date now
-        data["rungs"][a.rung] = {"status": "out", "reason": a.reason, "until": a.until, "checked_at": stamp}
-    else:
-        data["rungs"][a.rung] = {"status": "available", "checked_at": stamp}
-    save(data)
+    until = None
+    if a.cmd == "out" and a.until:
+        try:
+            until = parse_when(a.until).strftime("%Y-%m-%dT%H:%M:%SZ")  # stored normalised, so every reader can compare it
+        except ValueError:
+            p.error(f"--until {a.until!r} is not an ISO-8601 time")
+    with locked():
+        data = load()  # re-read under the lock: another session may have recorded a rung since
+        if a.cmd == "out":
+            data["rungs"][a.rung] = {"status": "out", "reason": a.reason, "until": until, "checked_at": stamp}
+        else:
+            data["rungs"][a.rung] = {"status": "available", "checked_at": stamp}
+        save(data)
     return 0
 
 

@@ -45,15 +45,43 @@ class ReviewRung(unittest.TestCase):
         self.assertEqual(self.rung("next").stdout.strip(), "codex-local")
         self.assertEqual(json.load(open(self.state))["rungs"]["codex-local"]["status"], "available")
 
-    def test_agy_is_never_a_rung_and_bad_dates_are_refused(self):
+    def test_agy_is_never_a_rung_and_bad_input_is_refused(self):
         self.assertNotEqual(self.rung("out", "agy", "--reason", "x").returncode, 0)
         self.assertNotEqual(self.rung("out", "cursor", "--reason", "x", "--until", "next week").returncode, 0)
+        self.assertNotEqual(self.rung("out", "cursor", "--reason", " ").returncode, 0)
         self.assertFalse(os.path.exists(self.state))
+
+    def test_a_reset_without_a_zone_is_utc_and_never_breaks_next_or_show(self):
+        for until in ("2999-12-06", "2999-12-06T00:00:00"):
+            self.rung("out", "codex-local", "--reason", "x")
+            self.assertEqual(self.rung("out", "cursor", "--reason", "resets", "--until", until).returncode, 0)
+            self.assertEqual(json.load(open(self.state))["rungs"]["cursor"]["until"], "2999-12-06T00:00:00Z")
+            self.assertEqual(self.rung("next").stdout.strip(), "claude-sonnet")
+            show = self.rung("show")
+            self.assertEqual(show.returncode, 0, show.stderr)
+            self.assertIn("cursor         out", show.stdout)
+        self.rung("out", "cursor", "--reason", "x", "--until", "2000-01-01")
+        self.assertEqual(self.rung("next").stdout.strip(), "cursor")
+
+    def test_a_missing_state_directory_is_created(self):
+        self.state = os.path.join(self.tmp.name, "new", "dir", "review-rungs.json")
+        self.assertEqual(self.rung("out", "cursor", "--reason", "x").returncode, 0)
+        self.assertEqual(json.load(open(self.state))["rungs"]["cursor"]["status"], "out")
+
+    def test_concurrent_refusals_are_all_kept(self):
+        env = {**os.environ, "REVIEW_RUNGS_FILE": self.state}
+        procs = [subprocess.Popen([sys.executable, str(TOOL), "out", r, "--reason", "x"], env=env)
+                 for r in ("codex-github", "codex-local", "cursor", "claude-sonnet") * 3]
+        for proc in procs:
+            self.assertEqual(proc.wait(), 0)
+        rungs = json.load(open(self.state))["rungs"]
+        self.assertTrue(all(rungs[r]["status"] == "out" for r in rungs), rungs)
+        self.assertEqual([f for f in os.listdir(self.tmp.name) if f.startswith(".review-rungs.") and f != ".review-rungs.lock"], [])
 
     def test_skill_tells_agents_to_use_it(self):
         doc = " ".join((SKILL / "SKILL.md").read_text(encoding="utf-8").split())
-        self.assertIn("Pick primary with `scripts/review-rung.py next`; log refusals with `out <rung>` (see its `--help`)", doc)
-        self.assertIn("Never ask Matt to\ntop up a quota or approve a fallback", self.rung("--help").stdout)
+        self.assertIn("Pick primary with `python3 <skill dir>/scripts/review-rung.py next`; log refusals with `out <rung>`", doc)
+        self.assertIn("Never ask Matt to top up a quota or approve a fallback", " ".join(self.rung("--help").stdout.split()))
 
 
 if __name__ == "__main__":
