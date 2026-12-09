@@ -284,6 +284,40 @@ The GNU General Public License does not permit incorporating your program into p
 
 ---
 
+## **Apache License 2.0**
+
+The following components are licensed under the Apache License, Version 2.0 ([https://www.apache.org/licenses/LICENSE-2.0](https://www.apache.org/licenses/LICENSE-2.0)). The full license text and each repository's `NOTICE` file (where upstream ships one) are kept unmodified inside each skill directory, next to a `UPSTREAM.md` recording source, commit and any modification. Author: Terry Nyberg ([Terryc21](https://github.com/Terryc21)); the upstream `NOTICE` files read "Copyright 2026 Terry Nyberg / Coffee & Code LLC".
+
+**bug-echo**, commit f4da97fb775e5f1b733d83c5bcccfc22feaf87b1, [https://github.com/Terryc21/bug-echo](https://github.com/Terryc21/bug-echo). See `bug-echo/LICENSE`, `bug-echo/NOTICE`.
+
+**bug-prospector**, commit 07c67dad4a306930cfe59a93429872305a67e8e9, [https://github.com/Terryc21/bug-prospector](https://github.com/Terryc21/bug-prospector). See `bug-prospector/LICENSE`, `bug-prospector/NOTICE`.
+
+**carry-on**, commit 71262f37317451578f4abd41044072a0d3b23f96, [https://github.com/Terryc21/carry-on](https://github.com/Terryc21/carry-on). See `carry-on/LICENSE`.
+
+**crew-chief**, commit 64bcc4fd2f740af96d1035a5c3c4dc8026e8fc70, [https://github.com/Terryc21/crew-chief](https://github.com/Terryc21/crew-chief). See `crew-chief/LICENSE`.
+
+**lexicon**, commit 71021cfc4bcbc1e9a52516f0fd2f4ac2cf5383b9, [https://github.com/Terryc21/lexicon](https://github.com/Terryc21/lexicon). See `lexicon/LICENSE`, `lexicon/NOTICE`.
+
+**one-star-risk**, commit 803e80ec10f5124494b2b1752d07100ab6a684f6, [https://github.com/Terryc21/one-star-risk](https://github.com/Terryc21/one-star-risk). See `one-star-risk/LICENSE`.
+
+**prompter**, commit aad294528b8a67e84cdff8611c8f5211ba000adb, [https://github.com/Terryc21/prompter](https://github.com/Terryc21/prompter). See `prompter/LICENSE`, `prompter/NOTICE`.
+
+**sitrep**, commit f3162bcc7cb966902c0cf352ba4c46876db449fd, [https://github.com/Terryc21/sitrep](https://github.com/Terryc21/sitrep). See `sitrep/LICENSE`, `sitrep/NOTICE`.
+
+**skill-reviewer**, commit 7594288a6ec6477c455a148c31a0cd8512de8c12, [https://github.com/Terryc21/skill-reviewer](https://github.com/Terryc21/skill-reviewer). See `skill-reviewer/LICENSE`.
+
+**time-bomb**, commit aee2a56104383fa9b387b88becd63041078ecb1e, [https://github.com/Terryc21/time-bomb](https://github.com/Terryc21/time-bomb). See `time-bomb/LICENSE`, `time-bomb/NOTICE`.
+
+**tutorial-creator**, commit 09dcdb4f1d1efab9e177d3050202639676f2b63b, [https://github.com/Terryc21/tutorial-creator](https://github.com/Terryc21/tutorial-creator). See `tutorial-creator/LICENSE`, `tutorial-creator/NOTICE`.
+
+**ui-enhancer**, commit 5dbeb0a6a68c347c2f359a6f8fa91ebd743f184a, [https://github.com/Terryc21/ui-enhancer](https://github.com/Terryc21/ui-enhancer). See `ui-enhancer/LICENSE`, `ui-enhancer/NOTICE`.
+
+**unforget**, commit 42b5003e6044271da8654685db00887a9ffd7bf2, [https://github.com/Terryc21/unforget](https://github.com/Terryc21/unforget). See `unforget/LICENSE`.
+
+**workflow-audit**, commit 8f3022b3d5e392ee388dbc7140468870f4ddc790, [https://github.com/Terryc21/workflow-audit](https://github.com/Terryc21/workflow-audit). See `workflow-audit/LICENSE`, `workflow-audit/NOTICE`.
+
+---
+
 ## **MIT License**
 
 The following components are licensed under MIT License reproduced below:
@@ -293,6 +327,30 @@ The following components are licensed under MIT License reproduced below:
 **License Text:**
 
 Copyright (c) 2025 Daniel (San) Ávila
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+**inspect-before-install (Terryc21/inspect-before-install, commit a71bac9795a59a361363fd660e6eb33d27f2a2c1)**, Copyright (c) 2026 Terry Nyberg. Vendored unmodified (SKILL.md frontmatter gains `version` and `author`) in `inspect-before-install/`; see `inspect-before-install/UPSTREAM.md`. Source: [https://github.com/Terryc21/inspect-before-install](https://github.com/Terryc21/inspect-before-install).
+
+**License Text:**
+
+Copyright (c) 2026 Terry Nyberg
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

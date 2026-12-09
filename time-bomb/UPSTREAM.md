@@ -1,0 +1,15 @@
+# Upstream
+
+Vendored from a third-party repository. Credit for this skill belongs to its author.
+
+| | |
+|---|---|
+| Author | Terry Nyberg ([Terryc21](https://github.com/Terryc21)) |
+| Repository | [https://github.com/Terryc21/time-bomb](https://github.com/Terryc21/time-bomb) |
+| Commit | `aee2a56104383fa9b387b88becd63041078ecb1e` |
+| License | Apache-2.0 (see `LICENSE`, `NOTICE`) |
+| Copyright holder | Terry Nyberg / Coffee & Code LLC |
+| Date vendored | 2026-12-08 |
+| Modified | no |
+
+Files are copied byte-for-byte from the commit above, minus the upstream `.github/`, `.claude-plugin/` and `.DS_Store` files, which this repo does not use. Each change to this skill needs a new `Skill review:` line in the PR body (see CONTRIBUTING.md).

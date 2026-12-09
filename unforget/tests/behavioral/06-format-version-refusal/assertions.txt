@@ -1,0 +1,4 @@
+# Skill supports formats v1 and v2. A v3 file must refuse writes.
+# Point --result at the (untouched) input to prove nothing was written.
+unchanged_from input.md
+absent This add must be refused

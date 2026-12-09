@@ -1,0 +1,58 @@
+{
+  "project": "MyApp",
+  "git_root": "~/code/myapp",
+  "subdir": null,
+  "main_branch": "main",
+  "remote": "origin",
+
+  "agent_name": "Claude",
+  "human_name": "Sam",
+  "reviewer_names": [],
+  "session_title_pattern": "MyApp {number}{letter}",
+  "successor_after_takeover_tokens": 250000,
+  "successor_hard_ceiling_tokens": 650000,
+  "coordinator_successor_after_takeover_tokens": 500000,
+  "coordinator_successor_hard_ceiling_tokens": 850000,
+
+  "plan_glob": "~/notes/myapp/plans/*-plan-*.md",
+  "continuation_file": "~/notes/myapp/CONTINUATION.md",
+  "continuation_lint": null,
+  "safe_copy_dir": "~/notes/myapp/saved-work",
+
+  "ledgers": {
+    "dir": "~/code/myapp/docs/ledgers",
+    "gate": ["UNFORGET.md"],
+    "diff": ["UNFORGET.md"],
+    "verifier": "~/code/unforget/skills/unforget/scripts/verify_ledger.py",
+    "verifier_version_file": "~/code/unforget/.claude-plugin/plugin.json"
+  },
+
+  "extra_gate_checks": [],
+
+  "reviews": {
+    "status_command": null,
+    "status_cwd": null,
+    "status_format": "raw",
+    "status_file": null,
+    "live_section": "## Live items",
+    "closed_heading_prefixes": ["✅", "(superseded)"]
+  },
+
+  "coverage_sources": {
+    "UNFORGET": "~/code/myapp/docs/ledgers/UNFORGET.md"
+  },
+
+  "processes": {
+    "execs": ["xcodebuild", "xctest", "simctl", "devicectl", "xcresulttool", "pytest", "unittest", "jest", "vitest", "gradle", "cargo"],
+    "scripts": [],
+    "ignore": []
+  },
+
+  "area_depth2": ["Sources", "Tests", "src", "lib", "tests", "app", "packages"],
+  "untracked_noise_regex": "(^|/)(build|DerivedData|\\.build|node_modules|\\.claude|dist|\\.venv)/$|\\.log$|(^|/)\\.DS_Store$",
+
+  "project_rules": [
+    "Back up a ledger before editing it: <ledger>.md.bak-YYYY-MM-DD-<slug>.",
+    "Release-blocking row status changes are the human's call."
+  ]
+}

@@ -1,0 +1,113 @@
+{
+  "_about": "Values here are examples; where they match a default, references/config.md is where that default is defined. Per-project config for the Crew Chief skill. Save as .claude/crew-chief.json (or .crew-chief.json) at the project root. references/config.md gives every field, the step that uses it, whether it is required, what null means, and the placeholders ({date} {session} {number} {letter} {project} {n} {ledger} {slug} {handoff}). Keys starting with _ are comments.",
+
+  "project": "MyApp",
+  "git_root": "~/code/myapp",
+  "main_branch": "main",
+  "remote": "origin",
+  "user_name": "Sam",
+  "reviewer_names": [],
+
+  "session_title_pattern": "MyApp {number}{letter}",
+  "coordinator_title_pattern": "{project} Crew-Chief R{n}",
+  "notes_dir": "app",
+  "morning_file": "~/notes/myapp/{session}-morning-decisions-{date}.md",
+
+  "standing_permissions_source": "~/notes/myapp/standing-permissions.md",
+  "carry_on_config": "~/code/myapp/.claude/carry-on.json",
+
+  "cards_while_side_sessions_run": "start_or_send",
+  "fast_forward_main_checkout": false,
+  "hooks_expected": null,
+
+  "models": {
+    "build": "sonnet",
+    "design": "opus"
+  },
+
+  "successor_after_takeover_tokens": 250000,
+  "successor_hard_ceiling_tokens": 650000,
+  "coordinator_successor_after_takeover_tokens": 500000,
+  "coordinator_successor_hard_ceiling_tokens": 850000,
+  "checkpoint_from_tokens": 200000,
+  "carry_summary_max_lines": 40,
+  "standby_successor": true,
+
+  "test_scope": "Focused tests and a build on each platform per fix, with a break-the-fix check; full suites once per round, at the handoff.",
+  "brief_rules": [
+    {
+      "name": "full suites per chunk",
+      "forbid": "full suites? (per|for each|after each|in each) chunk",
+      "rule": "Full suites run once per round, at the handoff."
+    }
+  ],
+
+  "builds": {
+    "max_parallel_builders": 3,
+    "max_concurrent_builds": 1,
+    "lock_dir": "~/.claude/orchestrator-locks",
+    "lock_wait_minutes": 60,
+    "gate_command": null,
+    "watch_disks": [],
+    "abort_at_pressure_level": 0,
+    "abort_after_seconds": 60,
+    "abort_grace_seconds": 30,
+    "overrun_factor": 3
+  },
+
+  "limits": {
+    "check_interval_minutes": 30,
+    "stall_minutes": 60,
+    "max_attempts_per_row": 2,
+    "max_corrected_notes": 2,
+    "max_sessions_per_run": 16,
+    "max_successors_without_landing": 3,
+    "max_running_sessions": 3,
+    "max_rows_per_batch": 3,
+    "max_run_hours": 10,
+    "pace_margin_pct": 10,
+    "stop_starting_at_plan_pct": 90,
+    "stop_at_pressure_level": 4,
+    "max_booted_simulators": 2
+  },
+
+  "ledgers": {
+    "dir": "~/code/myapp/docs/ledgers",
+    "files": ["UNFORGET.md"],
+    "backup_pattern": "{ledger}.bak-{date}-{slug}",
+    "verifier": ["python3", "~/code/unforget/skills/unforget/scripts/verify_ledger.py", "--file", "{ledger}"],
+    "status_cell_budget": { "soft": 400, "hard": 1600 },
+    "release_blocking_marker": null
+  },
+
+  "review": {
+    "skill": null,
+    "status_command": null,
+    "fingerprint_command": null,
+    "edit_command": null,
+    "reply_command": null,
+    "status_file": null
+  },
+
+  "board": {
+    "url": null,
+    "build_command": null,
+    "upload": null
+  },
+
+  "build_gate": [
+    "No other heavy build or test is running.",
+    "Memory pressure is normal by the OS's own measure."
+  ],
+
+  "processes": ["xcodebuild", "xctest", "pytest", "vitest", "jest", "gradle", "cargo"],
+
+  "single_writer_files": [],
+
+  "worktree_setup": [],
+
+  "project_rules": [
+    "Back up a ledger before editing it.",
+    "Release-blocking row status changes are the user's call."
+  ]
+}

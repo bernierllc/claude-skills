@@ -1,0 +1,14 @@
+# macOS
+.DS_Store
+
+# Third-party skills (not created by us)
+skills/app-store-code-review/
+skills/flashcard-generator/
+skills/humanizer/
+
+# Private/project-specific skills
+skills/codebase-audit/
+
+# Editor
+*.swp
+*~
