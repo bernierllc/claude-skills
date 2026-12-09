@@ -65,7 +65,7 @@ The review reproduced these on 1.8.0. Each owner already decides the fix, so thi
 ## Done when
 
 - pr-merge-flow 1.8.1 ships item 1 with its tests, and aec pins that claude-skills commit. Every nevar repo re-vendors 1.8.1 through its cop, and a dry-run promotion payload passes the freshness step against a recorded fresh guard attempt.
-- A later release carries items 3 and 4, each with the tests named above. Item 2 ships separately from `plans/2026-12-09-pr-guard-gh-api-merge-feedback.md`.
+- A later release carries items 3 and 4, each with the tests named above. Item 2 ships as its own release under `plans/2026-12-09-pr-guard-gh-api-merge-feedback.md`.
 
 ## Not in scope
 
