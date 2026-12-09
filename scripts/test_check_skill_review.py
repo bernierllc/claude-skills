@@ -185,6 +185,12 @@ class CheckSkillReview(unittest.TestCase):
                 self.assertIn("cannot diff", r.stderr)
                 self.assertNotIn("Traceback", r.stderr)
 
+    def test_suggested_line_names_the_resolved_40_hex_head_even_for_a_ref_argument(self):
+        head = self.commit_skill_change()
+        r = self.run_check(self.body("none"), head="HEAD")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(f"Skill review: alpha on {head} ", r.stderr)
+
     def test_upstream_md_next_to_a_script_change_is_not_exempt(self):
         self.write("alpha/UPSTREAM.md", "up\n")
         self.write("alpha/scripts/run.py", "print(1)\n")

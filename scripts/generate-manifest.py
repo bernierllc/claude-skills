@@ -52,6 +52,11 @@ def build_skills(repo_root: Path) -> dict:
             }
             if "author" in fm:
                 entry["author"] = fm["author"]
+            # aec scans only two levels for a skill, so a deeper one (a vendored mirror keeps it at
+            # <mirror>/skills/<name>) is found by this path; without it aec installs the mirror root.
+            rel = skill_md.parent.relative_to(repo_root).as_posix()
+            if rel != fm["name"]:
+                entry["path"] = rel
             # What `aec install skill` copies (the tracked directory, dotfiles excluded); consumer gates compare
             # their vendored copy with it, so a version string alone never proves a copy is current.
             entry["contentDigest"] = check_vendored_skill.tracked_digest(skill_md.parent)

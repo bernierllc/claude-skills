@@ -26,7 +26,7 @@ def skills_on_disk(root: Path) -> dict[str, str]:
         if SKIP & set(f.relative_to(root).parts):
             continue
         if is_retired(f, root):
-            continue  # a RETIRED marker: kept for reference, not listed as installable
+            continue  # a RETIRED marker: the README need not list it as installable (it may link it, labelled "not installable")
         name = frontmatter_field(f.read_text(encoding="utf-8"), "name")
         if name:
             out[name] = f.relative_to(root).as_posix()

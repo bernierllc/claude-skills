@@ -2,18 +2,23 @@
 
 One reader for every script, so the manifest, the version-bump check and the README check agree on what a
 value is. It handles the YAML a skill's top-level scalars actually use: plain, single- and double-quoted
-values, a trailing ` # comment` on an unquoted or quoted value, and block scalars (`|` literal, `>` folded,
-with a `-`, `+` or indentation indicator). Nested keys (`metadata:`, `dependencies:`) are not read; a block
-scalar's value is returned trimmed, so a manifest description never ends in a newline.
+values (with their escapes: `\\"`, `\\\\`, `\\n` in double quotes, `''` in single quotes), a trailing ` # comment`
+or a bare `key: # comment` (empty value), a scalar continued on indented lines (folded with spaces), and
+block scalars (`|` literal, `>` folded, with a `-`, `+` or indentation indicator). Nested keys (`metadata:`,
+`dependencies:`) are not read; a block scalar's value is returned trimmed, so a manifest description never
+ends in a newline. Not supported: flow collections (`[a, b]`, `{a: b}`), anchors and tags; they come back as
+their literal text.
 """
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
 _KEY = re.compile(r"^([A-Za-z0-9_][\w-]*):(?:[ \t]+(.*))?$")
 _BLOCK = re.compile(r"^([|>])[+\-0-9]*[ \t]*(?:#.*)?$")
-_QUOTED = re.compile(r"""^(["'])(.*?)\1[ \t]*(?:#.*)?$""")
+_DOUBLE = re.compile(r'^"((?:[^"\\]|\\.)*)"[ \t]*(?:#.*)?$')
+_SINGLE = re.compile(r"^'((?:[^']|'')*)'[ \t]*(?:#.*)?$")
 _COMMENT = re.compile(r"[ \t]+#.*$")
 
 
@@ -28,9 +33,17 @@ def _frontmatter_lines(text: str) -> list[str] | None:
 
 def _scalar(raw: str) -> str:
     raw = raw.strip()
-    quoted = _QUOTED.match(raw)
-    if quoted:
-        return quoted.group(2)
+    if raw.startswith("#"):  # `key: # note` has no value
+        return ""
+    single = _SINGLE.match(raw)
+    if single:
+        return single.group(1).replace("''", "'")
+    double = _DOUBLE.match(raw)
+    if double:
+        try:
+            return json.loads(f'"{double.group(1)}"')  # YAML double-quoted escapes (\" \\ \n \t \uXXXX) are JSON's
+        except ValueError:  # a YAML-only escape such as \e: keep the text, decode the common two
+            return double.group(1).replace('\\"', '"').replace("\\\\", "\\")
     if raw[:1] in "\"'":  # an unterminated or oddly quoted value: keep the old behaviour (strip a matching pair)
         return raw[1:-1] if raw[-1:] == raw[:1] and len(raw) > 1 else raw
     return _COMMENT.sub("", raw).strip()
@@ -72,6 +85,10 @@ def parse_frontmatter_text(text: str) -> dict[str, str] | None:
                 i += 1
             fields[key] = _block(block.group(1), body)
         elif value:
+            # a plain or quoted scalar may continue on indented lines; YAML folds them into one line with spaces
+            while i < len(lines) and lines[i][:1] in " \t" and lines[i].strip() and not lines[i].strip().startswith("#"):
+                value += " " + lines[i].strip()
+                i += 1
             fields[key] = _scalar(value)
     return fields
 

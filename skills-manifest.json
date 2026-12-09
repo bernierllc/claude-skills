@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-09T04:48:14.067240+00:00",
+  "generatedAt": "2026-12-09T04:56:43.376344+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.0.0",
@@ -46,13 +46,15 @@
       "version": "1.8.1",
       "description": "After a bug fix, find and rate other instances of the same defect. Infer and validate a pattern from the fix or use a supplied description, then classify each match against current code. Use for \"run bug-echo\", \"echo this fix\", \"scan for similar bugs\", \"find other instances\", or an \"after-fix scan\"; not a general bug hunt without a fix or described pattern.",
       "author": "Terry Nyberg, Coffee & Code LLC",
-      "contentDigest": "sha256:f9a360e5d202df6b50e63513384ddf5b1233ba8089292731ce26df12f8928b54"
+      "path": "bug-echo/skills/bug-echo",
+      "contentDigest": "sha256:d90ae8a4c7e65f9817f059c4644457fc2688aae6bbdbedc38c1e2001eed37ff0"
     },
     "bug-prospector": {
       "version": "1.5.0",
       "description": "Mine for hidden bugs that pattern-based auditors miss. 7 analysis lenses: assumptions, state machines, boundary conditions, data lifecycle, error paths, time-dependent behavior, and platform divergence. Triggers: \"prospect for bugs\", \"find hidden bugs\", \"assumption audit\", \"what could go wrong\", \"bug prospector\".",
       "author": "Terry Nyberg, Coffee & Code LLC",
-      "contentDigest": "sha256:288aa0966eec733a503cd89be299d7d8d92c14c55b22bd4055f2420ef4f98e9f"
+      "path": "bug-prospector/skills/bug-prospector",
+      "contentDigest": "sha256:9347100de0277fa2a6db66f21552f1970f1e9bd2e739c7d7d033af6ead8c32cc"
     },
     "canvas-design": {
       "version": "1.2.0",
@@ -64,7 +66,8 @@
       "version": "0.2.1",
       "description": "Hand a coding session off safely. Measures everything still open in the project (uncommitted files in every git worktree, branches the server lacks, stashes, running builds, review turns, the release gate, ledger rows changed today), makes sure each item is carried by the plan, a ledger row, or a checked copy outside its worktree, prepends a short dated block to the project's continuation file, runs its lint, and names the next session. Never commits, pushes, archives, deletes or discards anything; those stay questions for the user. Also finds a path or passage that an earlier handed-off session had. Use when the user says \"hand off\", \"carry on in a new session\", \"should I hand off\", \"wrap up this session\", \"close this session\", \"write the continuation\", or \"carry-on\", or asks to find something from an earlier session (\"what was the path from 12c\", \"what did the last session say about\").",
       "author": "Terry Nyberg",
-      "contentDigest": "sha256:fe4c5426e0f33285c76906fed508e69c1f2d79efc6f0fca7db3316f98c63aa5a"
+      "path": "carry-on/skills/carry-on",
+      "contentDigest": "sha256:5c3c9d49e58466c395b136c9e0ca00df7656e2a128e2c7825f1c18a94dd85aec"
     },
     "commit": {
       "version": "1.1.0",
@@ -76,7 +79,8 @@
       "version": "1.0.2",
       "description": "Coordinate a batch of tasks (ledger rows, or ones the user names) across fresh side sessions while this session only checks and records their results; present mode asks as it goes, away mode (overnight) leaves one morning file. Started by the user with /crew-chief; never builds, and never commits, pushes, archives or sends to a reviewer without the user's own word naming it, except under a standing landing or send approval the user gave in their own words (references/standing-approvals.md).",
       "author": "Terry Nyberg",
-      "contentDigest": "sha256:f6fc801723526fc4e0710c2938e80e42da026df1da98c2c9e6ab24a9864763d3"
+      "path": "crew-chief/skills/crew-chief",
+      "contentDigest": "sha256:2d74c65e2f53bbd91fff50a0e1ec2b264fd7553ab4c03f014597222820ed13f1"
     },
     "destructive-guard": {
       "version": "0.4.0",
@@ -88,6 +92,7 @@
       "version": "1.1.0",
       "description": "Google Slides skill for creating, editing, and enhancing Google Slides presentations programmatically.",
       "author": "Bernier LLC",
+      "path": "document-skills/gslides",
       "contentDigest": "sha256:03c1e4ab0735a6a4bcd641f50636b784b3410d5cb59e472d0c3d1e635f4b1e0d"
     },
     "feature-map-review": {
@@ -136,7 +141,8 @@
       "version": "1.0.0",
       "description": "Build and maintain subject-specific vocabulary lists (glossaries) by scanning a source (a current or past Claude Code session, a file, a web page, or a whole site) and pulling out the words and phrases worth learning, each saved with a definition, a simple example, and a use case. Keeps several named lists (e.g. Swift, AI terms), asks for each list's scope the first time, and resolves duplicates within and across lists. Use this whenever the user wants to capture, collect, harvest, or extract terms, jargon, acronyms, or vocabulary from something they read, wrote, or worked through; build, grow, clean up, or dedupe a glossary, term list, word list, or lexicon; asks which terms from a session, article, or doc they should learn; or wants to move terms to or from tutorial-creator's vocabulary. Prefer this over tutorial-creator for capturing and organizing terms by subject; tutorial-creator remains the tool for spaced-repetition review, flashcards, and tutorials.",
       "author": "Terry Nyberg",
-      "contentDigest": "sha256:7cc13a8b23f3ef73c69131de710cded3aa735c6a347e95171798ad2e7c470f9f"
+      "path": "lexicon/skills/lexicon",
+      "contentDigest": "sha256:4294ac0ce2a7ff11433c1f744ca94dbbf38241885ee755a479b4c1b90c05b3fd"
     },
     "mcp-builder": {
       "version": "1.2.0",
@@ -154,7 +160,8 @@
       "version": "0.1.1",
       "description": "Re-score audit findings (a diff, a file, a TODO list, or another auditor's output) for App Store one-star-review risk. Assigns each finding a 🔴/🟡/🟢/⚪ band with a NAMED, overridable trigger, grounded in real competitor reviews when available. Use when asked to \"scope for one-star risk\", \"which findings threaten my rating\", \"rank deferred work by review risk\", \"what would get me review-bombed\", or before an App Store launch. A judgment LENS, not a detector — it does not find bugs, it scores findings you already have.",
       "author": "Terry Nyberg",
-      "contentDigest": "sha256:f0870d8c0d702db2c40da6a535cee991a2ee1858e8a59153bb46a9580a90aeff"
+      "path": "one-star-risk/skills/one-star-risk",
+      "contentDigest": "sha256:f33bb44b2e39bfad4bb6bd8e077b5d355de8405d8d5e70922eb5a85af1b84851"
     },
     "orchata": {
       "version": "2.1.0",
@@ -194,7 +201,8 @@
       "version": "1.6.0",
       "description": "Evaluate whether rewriting the user's prompt for clarity, typo correction, or actionability would meaningfully improve it; rewrite only when it would. Use when the user says \"rewrite my prompt,\" \"fix the typos in this prompt,\" \"make this prompt clearer,\" \"make this more actionable,\" or when a prompt is short and the intent is ambiguous. Display the rewrite and wait for approval.",
       "author": "Terry Nyberg, Coffee & Code LLC",
-      "contentDigest": "sha256:6f3fddbac49bf24ee33b952318dea82653bb439238f59fbadced7ccaeacd1936"
+      "path": "prompter/skills/prompter",
+      "contentDigest": "sha256:01651ea63c3ef22962249caa10094a4262c236461321f3177a382f5a2cb923d2"
     },
     "resume": {
       "version": "1.5.0",
@@ -230,7 +238,8 @@
       "version": "0.3.0",
       "description": "Use when reviewing a Claude Code skill, auditing skill quality before publish, or asking \"is this skill any good?\". Produces structured reports with file:line citations, severity-rated findings cards, and an optional second-opinion pass. Lens variants: full (default), safety, discoverability, architecture, parseability, tests, quick.",
       "author": "Terry Nyberg",
-      "contentDigest": "sha256:23fbcb600f2053ac0f21bbb755822bee6718d5e99a66e8883a3245a929bd6856"
+      "path": "skill-reviewer/skills/skill-reviewer",
+      "contentDigest": "sha256:7f9eedbb7cb3dcd97c62ead763a84f310528efd3347125d7187174aef1775aa2"
     },
     "slack-gif-creator": {
       "version": "1.2.0",
@@ -254,13 +263,15 @@
       "version": "3.0.0",
       "description": "Finds deferred operations that crash on aged data -- code that passes every test but breaks weeks or months after release. Covers cascade deletes, cache expiry, trial paths, background accumulation, date-threshold transitions, and scheduled side effects. Triggers: \"time bomb\", \"time-bomb\", \"/time-bomb\", \"aged data\", \"deferred deletion\".",
       "author": "Terry Nyberg",
-      "contentDigest": "sha256:4290fd616edaac5325e8539dddd38935338d1e126b019ed95b006f21b04a9bee"
+      "path": "time-bomb/skills/time-bomb",
+      "contentDigest": "sha256:080c51b73a775fcfdbaa6956197d64af5ae73011214357a095f7cbfae71ba265"
     },
     "tutorial-creator": {
       "version": "2.1.2",
       "description": "Generate annotated code reading tutorials from your own codebase, with line-by-line explanations and a quiz. Also keeps a vocabulary of terms you've learned (add, quiz, find gaps, export as flashcards), shows your learning progress, and helps you write about what you've learned for other readers as a Reddit post, blog post, book chapter, or documentation.",
       "author": "Terry Nyberg, Coffee & Code LLC",
-      "contentDigest": "sha256:1af4ecf01f8230ded59a928b30dca7ffe0857a2c266dca8d29ebd449ff605f15"
+      "path": "tutorial-creator/skills/tutorial-creator",
+      "contentDigest": "sha256:0abc3be3cd75a43730a092c800684e11f48c04650370683b92b787b91e873a32"
     },
     "typecheck-on-edit": {
       "version": "1.1.0",
@@ -278,13 +289,15 @@
       "version": "4.0.0",
       "description": "Systematic iOS/SwiftUI UI audit with design intent interview, 14-domain analysis (including Color Audit with adaptive Color Profile, iPad Sheet Sizing caller-side audit, Button Hit Region three-factor interaction audit, and Silent Picker menu-presentation audit), element compaction, cross-view consistency checks, layout reorganization, design-aware push-back, App Store guardrails, and incremental apply with revert safety. Run /ui-enhancer help for all commands. Triggers: \"enhance this UI\", \"ui enhancer\", \"improve this view\", \"screen review\", \"ux audit\", \"ipad sheet truncation\", \"button not tappable on iPad\", \"picker does nothing\".",
       "author": "Terry Nyberg",
-      "contentDigest": "sha256:268ca72a8c0454d876d1af021063d9488dab7f3bf87a247ef6866cd07ce8c0d5"
+      "path": "ui-enhancer/skills/ui-enhancer",
+      "contentDigest": "sha256:c1dda4dbae0eb51219ab5c7ab100a68838c27c17659c14c7f02014b085ba6f7c"
     },
     "unforget": {
       "version": "2.16.0",
       "description": "A single source of truth for deferred work: paused plans, mid-task spillover,\naudit findings, and observed bugs. Kept in one UNFORGET.md per project so\nnothing slips between releases. Activate when the user asks \"what's deferred?\",\n\"what's the backlog?\", \"prioritize my plans,\" \"show me what's blocking release,\"\n\"what are my quick wins?\", \"show me the ten most urgent things,\" \"only trivial fixes,\"\nwants a scoped HTML ledger report, or wants to log something for later without losing it.",
       "author": "Terry Nyberg",
-      "contentDigest": "sha256:d86afca1e4801255840a630d934b3a5bd73d7f877e79a77a79ef985efaa0e1df"
+      "path": "unforget/skills/unforget",
+      "contentDigest": "sha256:a356501c45e18be579fb1e8cb75cf943464b81339a44940b3ce735eb077d3067"
     },
     "ux-audit": {
       "version": "1.1.0",
@@ -308,13 +321,15 @@
       "version": "1.3.0",
       "description": "Epic decomposition into trackable, right-sized tasks. Three modes — audit-aware (codebase-audit reports), workflow-audit-aware (handoff.yaml with pre-rated findings), standalone (from scratch). Light convention scanning for projects without CLAUDE.md.",
       "author": "Terry Nyberg",
-      "contentDigest": "sha256:b1d48135827923f069df383f29c09cb029f2e768b023d97ce34df88cf2c3f413"
+      "path": "workflow-audit/skills/plan",
+      "contentDigest": "sha256:259c46c13aa564228cc8d2cb87a478944cf78e7adc67014bece3faf3236ac412"
     },
     "workflow-audit": {
       "version": "3.1.1",
       "description": "Systematic UI workflow auditing for SwiftUI applications. Discovers entry points, traces user flows, detects dead ends and broken promises, audits data wiring, evaluates from user perspective. Triggers: \"workflow audit\", \"audit flows\", \"find dead ends\", \"check navigation\".",
       "author": "Terry Nyberg",
-      "contentDigest": "sha256:3fb8b414a7cfa751dd36b44789706beca426f1c59b91d8d8c595fe68eb990b27"
+      "path": "workflow-audit/skills/workflow-audit",
+      "contentDigest": "sha256:a08f36b5925b1e762e56ca118677b84a3b54bc84eb6d15c9048af93c451893b6"
     }
   }
 }

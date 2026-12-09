@@ -42,6 +42,26 @@ class Scalars(unittest.TestCase):
         self.assertIsNone(frontmatter_field("# no frontmatter\n", "name"))
 
 
+class Escapes(unittest.TestCase):
+    def test_bare_comment_after_the_key_is_an_empty_value(self):
+        self.assertEqual(parse_frontmatter_text(doc("author: # none\nname: a"))["author"], "")
+
+    def test_double_quoted_escapes_are_decoded(self):
+        self.assertEqual(frontmatter_field(doc('description: "Says \\"hi\\" \\\\ ok"'), "description"), 'Says "hi" \\ ok')
+
+    def test_single_quoted_doubled_quote_is_one_quote(self):
+        self.assertEqual(frontmatter_field(doc("description: 'it''s fine'"), "description"), "it's fine")
+
+    def test_a_plain_scalar_continued_on_indented_lines_is_folded_not_truncated(self):
+        fm = parse_frontmatter_text(doc("description: first part\n  second part\n  third\nname: a"))
+        self.assertEqual(fm["description"], "first part second part third")
+        self.assertEqual(fm["name"], "a")
+
+    def test_a_quoted_scalar_continued_on_the_next_line(self):
+        fm = parse_frontmatter_text(doc("description: 'one\n  two'\nname: a"))
+        self.assertEqual(fm["description"], "one two")
+
+
 class BlockScalars(unittest.TestCase):
     def test_folded_scalar_joins_lines_with_spaces(self):
         text = doc("name: a\ndescription: >-\n  Read-only security audit of a repo\n  BEFORE running its install.\nauthor: x")

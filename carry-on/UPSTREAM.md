@@ -15,10 +15,11 @@ Vendored from a third-party repository. Credit for this skill belongs to its aut
 ## Modifications
 
 - SKILL.md frontmatter: added top-level `version: 0.2.1` (top entry of upstream CHANGELOG.md) and `author`. No other file differs from upstream.
+- Added byte-identical copies of the mirror-root `LICENSE` and `UPSTREAM.md` inside `skills/carry-on/`. `aec install skill` installs only the skill directory, so the license text (Apache-2.0 4(a)), the NOTICE (4(d)) and this modification notice (4(b)) must be inside it to ship with the skill.
 
 ## Notes
 
-Apache-2.0 section 4(b): the modified `SKILL.md` keeps its upstream bytes plus the frontmatter lines named above, and does not carry an in-file notice. This file, next to it in the same directory and shipped with it, is the prominent modification notice.
+Apache-2.0 section 4(b): the modified `SKILL.md` keeps its upstream bytes apart from the changes named above and carries no in-file notice. A copy of this file ships inside the skill directory, next to the `SKILL.md` (see below), and is the prominent modification notice.
 
 Vendored test suites are kept as published but CI in this repo does not run them.
 

@@ -119,6 +119,7 @@ def main(argv: list[str]) -> int:
 
     try:
         needing = skills_needing_review(base, head)
+        head_sha = bumps.git("rev-parse", "--verify", f"{head}^{{commit}}").strip()  # the line to add names a full sha
     except subprocess.CalledProcessError as e:  # an unknown ref is a usage error, never a traceback or a verdict
         print(f"skill review: cannot diff {base}...{head}: {(e.stderr or '').strip() or e}", file=sys.stderr)
         return 2
@@ -142,7 +143,7 @@ def main(argv: list[str]) -> int:
         else:
             why = "no attestation line"
         problems.append(f"{skill_dir} ({name}), changed {shown}: {why}. Add to ## Review: "
-                        f"Skill review: {name} on {head} — verdict: <clean|findings fixed|findings tracked>")
+                        f"Skill review: {name} on {head_sha} — verdict: <clean|findings fixed|findings tracked>")
 
     for p in problems:
         print(f"skill review: {p}", file=sys.stderr)

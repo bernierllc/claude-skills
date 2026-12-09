@@ -10,7 +10,11 @@ Vendored from a third-party repository. Credit for this skill belongs to its aut
 | License | Apache-2.0 (see `LICENSE`, `NOTICE`) |
 | Copyright holder | Terry Nyberg / Coffee & Code LLC |
 | Date vendored | 2026-12-08 |
-| Modified | no |
+| Modified | yes (listed below) |
+
+## Modifications
+
+- Added byte-identical copies of the mirror-root `LICENSE`, `NOTICE` and `UPSTREAM.md` inside `skills/workflow-audit/`, `skills/plan/`. `aec install skill` installs only the skill directory, so the license text (Apache-2.0 4(a)), the NOTICE (4(d)) and this modification notice (4(b)) must be inside it to ship with the skill.
 
 ## Notes
 

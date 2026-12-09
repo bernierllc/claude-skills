@@ -10,9 +10,16 @@ Vendored from a third-party repository. Credit for this skill belongs to its aut
 | License | Apache-2.0 (see `LICENSE`, `NOTICE`) |
 | Copyright holder | Terry Nyberg / Coffee & Code LLC |
 | Date vendored | 2026-12-08 |
-| Modified | no |
+| Modified | yes (listed below) |
+
+## Modifications
+
+- SKILL.md frontmatter: removed the trailing YAML comment from the `version:` line, which aec's version parser cannot read. Upstream's line was `version: 3.0.0  # standalone repo; renamed from time-bomb-radar (was radar-suite 2.2.0)`; the version is unchanged.
+- Added byte-identical copies of the mirror-root `LICENSE`, `NOTICE` and `UPSTREAM.md` inside `skills/time-bomb/`. `aec install skill` installs only the skill directory, so the license text (Apache-2.0 4(a)), the NOTICE (4(d)) and this modification notice (4(b)) must be inside it to ship with the skill.
 
 ## Notes
+
+Apache-2.0 section 4(b): the modified `SKILL.md` keeps its upstream bytes apart from the changes named above and carries no in-file notice. A copy of this file ships inside the skill directory, next to the `SKILL.md` (see below), and is the prominent modification notice.
 
 Vendored test suites are kept as published but CI in this repo does not run them.
 

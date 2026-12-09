@@ -1,7 +1,7 @@
 ---
 name: time-bomb
 description: 'Finds deferred operations that crash on aged data -- code that passes every test but breaks weeks or months after release. Covers cascade deletes, cache expiry, trial paths, background accumulation, date-threshold transitions, and scheduled side effects. Triggers: "time bomb", "time-bomb", "/time-bomb", "aged data", "deferred deletion".'
-version: 3.0.0  # standalone repo; renamed from time-bomb-radar (was radar-suite 2.2.0)
+version: 3.0.0
 author: Terry Nyberg
 license: Apache-2.0
 allowed-tools: [Read, Grep, Glob, Bash, Edit, Write, AskUserQuestion]
