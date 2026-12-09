@@ -1,14 +1,14 @@
 ---
 status: planned
-owner: the claude-skills cop (fix and release)
+owner: a new claude-skills author thread after item 1 merges; Traffic Cop · claude-skills reviews and merges
 priority: P1
 ---
 
 # pr-guard: local feedback for merges through `gh api`
 
-Status: planned. Owner: the claude-skills cop. Priority: P1 (local feedback only; enforcement is the ruleset below). Split out of `plans/2026-12-09-pr-guard-rollout-review-gaps.md` item 2 by the Program Cop · nevar.io ruling addendum (https://github.com/bernierllc/nevar-platform-ops/issues/296): it ships as its own release after pr-merge-flow 1.8.1, not bundled with it, and it justifies no rollback or new hold.
+Status: planned. Owner: a new claude-skills author thread, started after pr-merge-flow 1.8.1 (item 1) merges; Traffic Cop · claude-skills merges but does not author (its ACK on #296). ETA: PR by 2026-12-11 16:00Z, merged by 2026-12-12 12:00Z. Priority: P1 (local feedback only; enforcement is the ruleset below). Split out of `plans/2026-12-09-pr-guard-rollout-review-gaps.md` item 2 by the Program Cop · nevar.io ruling addendum (https://github.com/bernierllc/nevar-platform-ops/issues/296): it ships as its own release after pr-merge-flow 1.8.1, not bundled with it, and it justifies no rollback or new hold.
 
-Source: Cursor review of nevar-index#17 at c691601 (vendored pr-merge-flow 1.8.0), 2026-12-09, then six Cursor rounds on claude-skills#222, the last three after a design reset (https://github.com/bernierllc/claude-skills/pull/222#issuecomment-7566500720 and #issuecomment-7566869546).
+Source: Cursor review of nevar-index#17 at c691601 (vendored pr-merge-flow 1.8.0), 2026-12-09, then six Cursor rounds on claude-skills#222, the last three after a design reset (https://github.com/bernierllc/claude-skills/pull/222#issuecomment-7566500720 and https://github.com/bernierllc/claude-skills/pull/222#issuecomment-7566869546).
 
 ## The gap
 
@@ -57,8 +57,9 @@ These were raised on the text above and are not yet fixed. The PR that implement
 
 ## Done when
 
-- A pr-merge-flow release after 1.8.1 ships this item with the tests named above, every finding in the previous section is fixed, and the nevar repos pick it up on their next `aec org apply`.
+- A pr-merge-flow release after 1.8.1 ships this item with the tests named above, every finding in the previous section is fixed, aec pins that claude-skills commit, and the nevar repos pick it up on their next `aec org apply`.
+- The port lives inline in `pr-guard.py`, with no new sibling module: `destructive-guard/scripts/destructive-guard.py:74-81` loads a vendored copy of `pr-guard.py` by file path and would fall back to `_crude_segments` on an `ImportError`, and `destructive-guard/tests/test_install_root.py:98` pins its release directory to three files. If a sibling module is unavoidable, the same release updates destructive-guard's vendored copy, install file list and that test.
 
 ## Not in scope
 
-The server-side ruleset (`docs/superpowers/plans/2026-11-17-api-merge-guard.md`, Matt-gated); `curl` and other HTTP clients; the shared tokenizer (`plans/2026-11-21-tokenizer-first-merge-guard.md`).
+The server-side ruleset (`docs/superpowers/plans/2026-11-17-api-merge-guard.md`, Matt-gated); the review-gate `merge-guard.py` half of ruling item 2, blocked until the AEC cop names the aec tag to vendor the checker from (Program Cop item 6 rule; Traffic Cop · claude-skills ACK on #296); `curl` and other HTTP clients; the shared tokenizer (`plans/2026-11-21-tokenizer-first-merge-guard.md`).
