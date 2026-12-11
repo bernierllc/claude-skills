@@ -588,17 +588,18 @@ def _cut(rollup, hit, policy=NOT_FOUND, **kw):
     finally:
         g.subprocess.run = _run
 m = _cut(_gates, "/contents/", policy=_SEC)  # the policy lookup times out
-assert m is not None and g.OUT_OF_TIME in m, m
+assert m is not None and g.OUT_OF_TIME in m and g.CUT_SHORT, m
 m = _cut(_gates, "/runs/405/jobs")  # a jobs lookup times out: run_jobs drops the reason, so only the record shows it
-assert m is not None and g.OUT_OF_TIME in m, m
-# the same for an undated CANCELLED rerun whose jobs lookup is cut short: an older SUCCESS must not count
-_undated = [at_job("SUCCESS", 410, 2100, "2026-11-15T10:00:00Z"), dict(at_job("CANCELLED", 411, 2101, "2026-11-15T10:05:00Z"), startedAt=None)]
-m = _cut(_undated, "/runs/411/jobs")
-assert m is not None, "a cut-short jobs lookup let an older SUCCESS stand in for an undated rerun"
+assert m is not None and g.OUT_OF_TIME in m and g.CUT_SHORT, m
+# the same for a superseded older run whose jobs lookup is cut short: its SUCCESS jobs must not be taken as proof
+m = _cut(_gates, "/runs/402/jobs")
+assert m is not None and g.OUT_OF_TIME in m and g.CUT_SHORT, m
 # Codex P2 (PR 225, round 2): a fast API error followed by a slow successful lookup is not a time-out; the all-green
 # rule still applies for errors that are not time limits
 _clock = [0.0]
-_gh_slow = _gh(rollup=[wf_job("Review Gate", "SUCCESS", 700, 5000, "2026-11-15T09:00:00Z")], rules=_R(1, "", "403"))
+_calls_slow = []
+_gh_slow = _gh(rollup=[wf_job("Review Gate", "SUCCESS", 700, 5000, "2026-11-15T09:00:00Z")], rules=_R(1, "", "403"),
+               policy={"schema": 1, "required": []}, calls=_calls_slow)
 def _slow_ok(args, *a, **k):
     p_ = next((x for x in args if x.startswith("repos/")), "")
     _clock[0] += 13 if "/protection/" in p_ else 0.5
@@ -609,6 +610,21 @@ try:
 finally:
     g.subprocess.run, g.time.monotonic = _run, _mono
 assert m is None, m
+assert any("/rules/branches/" in next(x for x in c if x.startswith("repos/")) for c in _calls_slow), "fixture never reached the rules lookup"
+assert any("/protection/" in next(x for x in c if x.startswith("repos/")) for c in _calls_slow), "fixture never reached protection"
+# Codex P2 (PR 225, round 3): the budget extension is load-bearing. Every call takes 1.5 s; the lookups for six runs
+# end past the plain 15 s budget but inside the extended one, and the merge goes through.
+_clock = [0.0]
+_gh_ext = _gh(rollup=_gates, policy={"schema": 1, "required": []})
+def _ext(args, *a, **k):
+    _clock[0] += 1.5
+    return _gh_ext(args, *a, **k)
+g.subprocess.run, _mono, g.time.monotonic = _ext, g.time.monotonic, lambda: _clock[0]
+try:
+    m = g.check(_MERGE, "/r")
+finally:
+    g.subprocess.run, g.time.monotonic = _run, _mono
+assert m is None and _clock[0] > g.GH_BUDGET_S, (m, _clock[0])
 # Codex P2 (PR 225): twelve runs to look up still extend the merge check's budget by at most RUN_EXTRA_MAX_S, and
 # never past the hook's own budget (a promotion's freshness check keeps its time): once under the normal hook
 # budget (the 5 s cap binds), once under a hook budget tighter than the extension (the hook clamp binds).
