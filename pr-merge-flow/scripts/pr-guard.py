@@ -797,6 +797,12 @@ PR_URL = re.compile(r"https?://([^/]+)/([^/]+/[^/]+)/pull/\d+")
 GATE_TITLE = re.compile(r"Review Gate - PR #(\d+)")  # review-gate 3.2.6+ run-name
 
 
+# Every lookup a time limit cut short (the shared budget spent, or the call's own timeout), reset per merge check.
+# Callers drop _api's reason (_api_lines, run_jobs), so a cut-short lookup cannot be told from "nothing found" there;
+# not_green refuses on any entry (never the all-green rule), whichever lookup it was.
+CUT_SHORT = []
+
+
 def _api(pr, path, jq, cwd, deadline):
     """`gh api --paginate` against the selected PR's own host and repo, parsed from its URL, so a URL
     selector or an Enterprise -R never falls back to the cwd's repo (#90 Codex P2). One JSON value per
@@ -810,11 +816,14 @@ def _api(pr, path, jq, cwd, deadline):
     if not m:
         return None, "no PR URL"
     if timeout is None:
+        CUT_SHORT.append(path)
         return None, "gh time budget spent"
     try:
         out = subprocess.run(["gh", "api", "--hostname", m.group(1), "--paginate", f"repos/{m.group(2)}/{path}",
                               "--jq", f"{jq} | tojson"], cwd=cwd, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as e:
+        if isinstance(e, subprocess.TimeoutExpired):
+            CUT_SHORT.append(path)
         return None, f"gh failed: {e}"
     if out.returncode != 0:
         try:
@@ -1066,6 +1075,7 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None):
         cwd = None
     elif cwd and ("$" in cwd or "`" in cwd):
         return f"can't resolve the merge's working directory ({cwd}); pass -R owner/repo"
+    CUT_SHORT.clear()
     deadline = min(time.monotonic() + GH_BUDGET_S, HOOK_END)
     timeout = _left(deadline, 8)
     if timeout is None:  # the hook's budget is spent: refuse now rather than let the hook time out (which allows)
@@ -1152,7 +1162,7 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None):
         bad = [e for e in bad if not any(e is a for a, _ in advisory)]
     adv_lines = [f"advisory check {check_label(e)} is {check_state(e)} (pinned advisory: {p}); not blocking"
                  for e, p in advisory]
-    if h.failed and _left(min(h.deadline, HOOK_END), 1) is None:  # a lookup the spent budget cut short: never "all green"
+    if CUT_SHORT:  # a lookup a time limit cut short: never "all green", whatever that lookup was
         return OUT_OF_TIME
     if not bad and not req_lines:
         if notes is not None:

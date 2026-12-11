@@ -571,39 +571,64 @@ assert m is None, m
 _jobs_runs = {re.search(r"/runs/(\d+)/jobs", next(x for x in c if x.startswith("repos/"))).group(1)
               for c in _calls_big if "/jobs?" in next(x for x in c if x.startswith("repos/"))}
 assert _jobs_runs == {str(400 + i) for i in range(6)}, _jobs_runs
-# Codex P1 (PR 225): the merge check's own budget cutting the policy lookup short never falls back to the all-green
-# rule. Every run is authenticated, then the required-checks lookup is out of time, and the policy needs a check
-# this head lacks: refuse.
+# Codex P1 (PR 225, rounds 1 and 2): a lookup a time limit cut short never falls back to the all-green rule, whichever
+# lookup it is. The mocks raise TimeoutExpired as gh does; the policy is valid and pins a check this head lacks.
+_MERGE = "gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+_SEC = {"schema": 1, "required": [{"name": "security scan", "workflow": ".github/workflows/sec.yml", "event": "pull_request"}]}
+def _cut(rollup, hit, policy=NOT_FOUND, **kw):
+    """Merge check where the gh api call whose path contains `hit` times out (TimeoutExpired); returns the verdict."""
+    _inner = _gh(rollup=rollup, policy=policy, **kw)
+    def _run_cut(args, *a, **k):
+        if args[:2] == ["gh", "api"] and hit in next(x for x in args if x.startswith("repos/")):
+            raise g.subprocess.TimeoutExpired(args, k.get("timeout", 15))
+        return _inner(args, *a, **k)
+    g.subprocess.run = _run_cut
+    try:
+        return g.check(_MERGE, "/r")
+    finally:
+        g.subprocess.run = _run
+m = _cut(_gates, "/contents/", policy=_SEC)  # the policy lookup times out
+assert m is not None and g.OUT_OF_TIME in m, m
+m = _cut(_gates, "/runs/405/jobs")  # a jobs lookup times out: run_jobs drops the reason, so only the record shows it
+assert m is not None and g.OUT_OF_TIME in m, m
+# the same for an undated CANCELLED rerun whose jobs lookup is cut short: an older SUCCESS must not count
+_undated = [at_job("SUCCESS", 410, 2100, "2026-11-15T10:00:00Z"), dict(at_job("CANCELLED", 411, 2101, "2026-11-15T10:05:00Z"), startedAt=None)]
+m = _cut(_undated, "/runs/411/jobs")
+assert m is not None, "a cut-short jobs lookup let an older SUCCESS stand in for an undated rerun"
+# Codex P2 (PR 225, round 2): a fast API error followed by a slow successful lookup is not a time-out; the all-green
+# rule still applies for errors that are not time limits
 _clock = [0.0]
-_gh_pol = _gh(rollup=_gates, policy={"schema": 1, "required": [{"name": "security scan"}]})
-def _slow_pol(args, *a, **k):
-    # the last jobs lookup spends the merge check's budget (not the hook's): the policy lookup after it is cut
-    # short while the hook budget is still open
-    _clock[0] += 25 if any('/runs/405/jobs' in x for x in args) else 1
-    return _gh_pol(args, *a, **k)
-g.subprocess.run, _mono, g.time.monotonic = _slow_pol, g.time.monotonic, lambda: _clock[0]
+_gh_slow = _gh(rollup=[wf_job("Review Gate", "SUCCESS", 700, 5000, "2026-11-15T09:00:00Z")], rules=_R(1, "", "403"))
+def _slow_ok(args, *a, **k):
+    p_ = next((x for x in args if x.startswith("repos/")), "")
+    _clock[0] += 13 if "/protection/" in p_ else 0.5
+    return _gh_slow(args, *a, **k)
+g.subprocess.run, _mono, g.time.monotonic = _slow_ok, g.time.monotonic, lambda: _clock[0]
 try:
-    m = g.check("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/r")
+    m = g.check(_MERGE, "/r")
 finally:
     g.subprocess.run, g.time.monotonic = _run, _mono
-assert m is not None, "budget-cut policy lookup let a merge through"
+assert m is None, m
 # Codex P2 (PR 225): twelve runs to look up still extend the merge check's budget by at most RUN_EXTRA_MAX_S, and
-# never past the hook's own budget, so a promotion's freshness check keeps its time.
+# never past the hook's own budget (a promotion's freshness check keeps its time): once under the normal hook
+# budget (the 5 s cap binds), once under a hook budget tighter than the extension (the hook clamp binds).
 _reds = [at_job("FAILURE", 600 + i, 4000 + i, f"2026-11-15T10:{i:02d}:00Z") for i in range(12)]
-_clock, _tos = [0.0], []
-_gh_cap = _gh(rollup=_reds)
-def _slow_cap(args, *a, **k):
-    _tos.append(_clock[0] + k["timeout"])
-    _clock[0] += 3
-    return _gh_cap(args, *a, **k)
-g.subprocess.run, _mono, g.time.monotonic = _slow_cap, g.time.monotonic, lambda: _clock[0]
-_hb = g.HOOK_BUDGET_S
-g.HOOK_BUDGET_S = g.GH_BUDGET_S + 2  # a hook budget tighter than the extension: the extension may not pass it
-try:
-    m = g.check("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/r")
-finally:
-    g.subprocess.run, g.time.monotonic, g.HOOK_BUDGET_S = _run, _mono, _hb
-assert m is not None and max(_tos) <= g.GH_BUDGET_S + 2, (m, _tos)
+for _hb_set, _ceiling in ((None, g.GH_BUDGET_S + g.RUN_EXTRA_MAX_S), (g.GH_BUDGET_S + 2, g.GH_BUDGET_S + 2)):
+    _clock, _tos = [0.0], []
+    _gh_cap = _gh(rollup=_reds)
+    def _slow_cap(args, *a, **k):
+        _tos.append(_clock[0] + k["timeout"])
+        _clock[0] += 3
+        return _gh_cap(args, *a, **k)
+    g.subprocess.run, _mono, g.time.monotonic = _slow_cap, g.time.monotonic, lambda: _clock[0]
+    _hb = g.HOOK_BUDGET_S
+    if _hb_set:
+        g.HOOK_BUDGET_S = _hb_set
+    try:
+        m = g.check(_MERGE, "/r")
+    finally:
+        g.subprocess.run, g.time.monotonic, g.HOOK_BUDGET_S = _run, _mono, _hb
+    assert m is not None and max(_tos) <= _ceiling, (_hb_set, m, _tos)
 # a red job in a run that also holds SUCCESS jobs still blocks, and a run is looked up with all its jobs
 m = merge("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", rollup=_big + [at_job("FAILURE", 400, 2000, "2026-11-15T10:00:00Z")])
 assert m and "Review Gate: FAILURE" in m, m
