@@ -534,8 +534,120 @@ try:
     m = g.check("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/r")
 finally:
     g.subprocess.run, g.time.monotonic = _run, _mono
-assert m and "Foundation checks: FAILURE" in m, m
-assert len(_timeouts) == 3 and all(t0 + t <= g.GH_BUDGET_S for t0, t in _timeouts), _timeouts
+assert m and ("Foundation checks: FAILURE" in m or g.OUT_OF_TIME in m), m  # refused either way
+# (the two runs to look up each add PER_RUN_EXTRA_S to the base budget)
+assert len(_timeouts) == 3 and all(t0 + t <= g.GH_BUDGET_S + 2 * g.PER_RUN_EXTRA_S for t0, t in _timeouts), _timeouts
+# 1.8.2 (nevar-mail#1304): a rollup of 38 entries, 30 of them SUCCESS jobs across ten runs, plus six Review Gate runs
+# (five superseded red, one green). Each gh call "takes" 1.2 s. The old guard looked up all sixteen runs, spent
+# the 15 s budget, left the red Review Gate runs unresolved and refused a green PR; now only the six Review Gate
+# runs are looked up, the old red ones are superseded, and the merge goes through.
+_big = [wf_job(f"job{i}", "SUCCESS", 300 + i // 3, 1000 + i, "2026-11-15T09:00:00Z") for i in range(30)]
+_gates = [at_job("FAILURE", 400 + i, 2000 + i, f"2026-11-15T10:0{i}:00Z") for i in range(5)] + [at_job("SUCCESS", 405, 2005, "2026-11-15T10:09:00Z")]
+_clock, _calls_big = [0.0], []
+_gh_big = _gh(rollup=_big + _gates, calls=_calls_big)
+def _slow_big(args, *a, **k):
+    _clock[0] += 1.2
+    return _gh_big(args, *a, **k)
+g.subprocess.run, _mono, g.time.monotonic = _slow_big, g.time.monotonic, lambda: _clock[0]
+try:
+    m = g.check("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/r")
+finally:
+    g.subprocess.run, g.time.monotonic = _run, _mono
+assert m is None, m
+_paths = [next(x for x in c if x.startswith("repos/")) for c in _calls_big]
+_jobs_runs = {re.search(r"/runs/(\d+)/jobs", p).group(1) for p in _paths if "/jobs?" in p}
+assert _jobs_runs == {str(400 + i) for i in range(6)}, _jobs_runs  # no jobs lookup for the all-SUCCESS runs
+# Codex P2 (PR 225): same-named jobs in unrelated workflows do not pull their runs into the lookups: ten green
+# `Review Gate` jobs of other workflows plus the six real runs still look up only the six.
+_other = [dict(wf_job("Review Gate", "SUCCESS", 500 + i, 3000 + i, "2026-11-15T09:00:00Z"), workflowName=f"Other{i}") for i in range(10)]
+_clock, _calls_big = [0.0], []
+_gh_big = _gh(rollup=_other + _gates, calls=_calls_big)
+g.subprocess.run, _mono, g.time.monotonic = _slow_big, g.time.monotonic, lambda: _clock[0]
+try:
+    m = g.check("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/r")
+finally:
+    g.subprocess.run, g.time.monotonic = _run, _mono
+assert m is None, m
+_jobs_runs = {re.search(r"/runs/(\d+)/jobs", next(x for x in c if x.startswith("repos/"))).group(1)
+              for c in _calls_big if "/jobs?" in next(x for x in c if x.startswith("repos/"))}
+assert _jobs_runs == {str(400 + i) for i in range(6)}, _jobs_runs
+# Codex P1 (PR 225, rounds 1 and 2): a lookup a time limit cut short never falls back to the all-green rule, whichever
+# lookup it is. The mocks raise TimeoutExpired as gh does; the policy is valid and pins a check this head lacks.
+_MERGE = "gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+_SEC = {"schema": 1, "required": [{"name": "security scan", "workflow": ".github/workflows/sec.yml", "event": "pull_request"}]}
+def _cut(rollup, hit, policy=NOT_FOUND, **kw):
+    """Merge check where the gh api call whose path contains `hit` times out (TimeoutExpired); returns the verdict."""
+    _inner = _gh(rollup=rollup, policy=policy, **kw)
+    def _run_cut(args, *a, **k):
+        if args[:2] == ["gh", "api"] and hit in next(x for x in args if x.startswith("repos/")):
+            raise g.subprocess.TimeoutExpired(args, k.get("timeout", 15))
+        return _inner(args, *a, **k)
+    g.subprocess.run = _run_cut
+    try:
+        return g.check(_MERGE, "/r")
+    finally:
+        g.subprocess.run = _run
+m = _cut(_gates, "/contents/", policy=_SEC)  # the policy lookup times out
+assert m is not None and g.OUT_OF_TIME in m and g.CUT_SHORT, m
+m = _cut(_gates, "/runs/405/jobs")  # a jobs lookup times out: run_jobs drops the reason, so only the record shows it
+assert m is not None and g.OUT_OF_TIME in m and g.CUT_SHORT, m
+# the same for a superseded older run whose jobs lookup is cut short: its SUCCESS jobs must not be taken as proof
+m = _cut(_gates, "/runs/402/jobs")
+assert m is not None and g.OUT_OF_TIME in m and g.CUT_SHORT, m
+# Codex P2 (PR 225, round 2): a fast API error followed by a slow successful lookup is not a time-out; the all-green
+# rule still applies for errors that are not time limits
+_clock = [0.0]
+_calls_slow = []
+_gh_slow = _gh(rollup=[wf_job("Review Gate", "SUCCESS", 700, 5000, "2026-11-15T09:00:00Z")], rules=_R(1, "", "403"),
+               policy={"schema": 1, "required": []}, calls=_calls_slow)
+def _slow_ok(args, *a, **k):
+    p_ = next((x for x in args if x.startswith("repos/")), "")
+    _clock[0] += 13 if "/protection/" in p_ else 0.5
+    return _gh_slow(args, *a, **k)
+g.subprocess.run, _mono, g.time.monotonic = _slow_ok, g.time.monotonic, lambda: _clock[0]
+try:
+    m = g.check(_MERGE, "/r")
+finally:
+    g.subprocess.run, g.time.monotonic = _run, _mono
+assert m is None, m
+assert any("/rules/branches/" in next(x for x in c if x.startswith("repos/")) for c in _calls_slow), "fixture never reached the rules lookup"
+assert any("/protection/" in next(x for x in c if x.startswith("repos/")) for c in _calls_slow), "fixture never reached protection"
+# Codex P2 (PR 225, round 3): the budget extension is load-bearing. Every call takes 1.5 s; the lookups for six runs
+# end past the plain 15 s budget but inside the extended one, and the merge goes through.
+_clock = [0.0]
+_gh_ext = _gh(rollup=_gates, policy={"schema": 1, "required": []})
+def _ext(args, *a, **k):
+    _clock[0] += 1.5
+    return _gh_ext(args, *a, **k)
+g.subprocess.run, _mono, g.time.monotonic = _ext, g.time.monotonic, lambda: _clock[0]
+try:
+    m = g.check(_MERGE, "/r")
+finally:
+    g.subprocess.run, g.time.monotonic = _run, _mono
+assert m is None and _clock[0] > g.GH_BUDGET_S, (m, _clock[0])
+# Codex P2 (PR 225): twelve runs to look up still extend the merge check's budget by at most RUN_EXTRA_MAX_S, and
+# never past the hook's own budget (a promotion's freshness check keeps its time): once under the normal hook
+# budget (the 5 s cap binds), once under a hook budget tighter than the extension (the hook clamp binds).
+_reds = [at_job("FAILURE", 600 + i, 4000 + i, f"2026-11-15T10:{i:02d}:00Z") for i in range(12)]
+for _hb_set, _ceiling in ((None, g.GH_BUDGET_S + g.RUN_EXTRA_MAX_S), (g.GH_BUDGET_S + 2, g.GH_BUDGET_S + 2)):
+    _clock, _tos = [0.0], []
+    _gh_cap = _gh(rollup=_reds)
+    def _slow_cap(args, *a, **k):
+        _tos.append(_clock[0] + k["timeout"])
+        _clock[0] += 3
+        return _gh_cap(args, *a, **k)
+    g.subprocess.run, _mono, g.time.monotonic = _slow_cap, g.time.monotonic, lambda: _clock[0]
+    _hb = g.HOOK_BUDGET_S
+    if _hb_set:
+        g.HOOK_BUDGET_S = _hb_set
+    try:
+        m = g.check(_MERGE, "/r")
+    finally:
+        g.subprocess.run, g.time.monotonic, g.HOOK_BUDGET_S = _run, _mono, _hb
+    assert m is not None and max(_tos) <= _ceiling, (_hb_set, m, _tos)
+# a red job in a run that also holds SUCCESS jobs still blocks, and a run is looked up with all its jobs
+m = merge("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", rollup=_big + [at_job("FAILURE", 400, 2000, "2026-11-15T10:00:00Z")])
+assert m and "Review Gate: FAILURE" in m, m
 # an older run still in progress does not outrank a newer green run
 assert merge("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", rollup=ok + [run("Review Gate", "", "2026-11-15T10:00:00Z"), latest_ok]) is None
 # an undated completed rerun cannot be ordered, so it fails closed
