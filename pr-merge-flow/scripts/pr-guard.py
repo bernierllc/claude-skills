@@ -758,6 +758,7 @@ RUN_ID = re.compile(r"/actions/runs/(\d+)/job/(\d+)")
 # All gh calls of one merge check share this budget (and the hook-wide one below):
 # a per-run jobs lookup that would overrun it is skipped, and that run supersedes nothing (fail closed).
 GH_BUDGET_S = 15
+PER_RUN_EXTRA_S, RUN_EXTRA_MAX_S = 1, 5  # not_green adds this per run that needs a jobs lookup, so a long rollup is sized, not starved
 # Every gh call and the freshness script in one hook run end by this, under hooks.json's 45 s timeout_ms:
 # a hook that times out lets the tool call through, so the budgets of several merges in one command may
 # never add up past it. check() sets HOOK_END; a spent budget fails closed (_left returns None).
@@ -1100,9 +1101,20 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None):
     # Status contexts, third-party check runs, another PR's runs on a shared head sha, and any entry
     # without startedAt or an authenticated run of THIS PR are never collapsed and must be green on their own.
     groups, latest, run_start = {}, [], {}
+    # Only a run that holds a non-SUCCESS entry can have anything to prove: a run whose every job is SUCCESS has no
+    # red job to hide and no red job of another run to supersede (a name with only SUCCESS entries has nothing
+    # to supersede), so it takes no provenance lookup (one jobs call per run). A run that does hold one is looked
+    # up with ALL its jobs, because a run starts when its first job does. A long rollup of green runs no longer
+    # spends the budget the few red ones need, and the budget grows by PER_RUN_EXTRA_S per run still to look up
+    # (at most RUN_EXTRA_MAX_S, so a promotion's freshness check keeps its own budget under the hook's).
+    open_names = {check_label(e) for e in rollup if not required_ok(e)}
+    runs_to_look_up = {m.group(1) for e in rollup if check_label(e) in open_names and (m := RUN_ID.search(e.get("detailsUrl") or ""))
+                       and m.group(1) in h.workflows}
+    h.deadline = min(h.deadline + min(RUN_EXTRA_MAX_S, PER_RUN_EXTRA_S * len(runs_to_look_up)), HOOK_END)
     for e in rollup:
         # gh serializes a missing startedAt as the zero time "0001-01-01T00:00:00Z", not null
-        if (e.get("startedAt") or "") > "0002" and (wf := h.prov(e)):
+        m = RUN_ID.search(e.get("detailsUrl") or "")
+        if (e.get("startedAt") or "") > "0002" and m and m.group(1) in runs_to_look_up and (wf := h.prov(e)):
             run_key = RUN_ID.search(e["detailsUrl"]).group(1)
             # A run starts when its first job does, across ALL its jobs: a dependency-delayed job
             # in an older run must not make that run outrank a newer one.

@@ -535,7 +535,31 @@ try:
 finally:
     g.subprocess.run, g.time.monotonic = _run, _mono
 assert m and "Foundation checks: FAILURE" in m, m
-assert len(_timeouts) == 3 and all(t0 + t <= g.GH_BUDGET_S for t0, t in _timeouts), _timeouts
+# (the two runs to look up each add PER_RUN_EXTRA_S to the base budget)
+assert len(_timeouts) == 3 and all(t0 + t <= g.GH_BUDGET_S + 2 * g.PER_RUN_EXTRA_S for t0, t in _timeouts), _timeouts
+# 1.8.2 (nevar-mail#1304): a rollup of 38 entries, 30 of them SUCCESS jobs across ten runs, plus six Review Gate runs
+# (five superseded red, one green). Each gh call "takes" 1.2 s. The old guard looked up all sixteen runs, spent
+# the 15 s budget, left the red Review Gate runs unresolved and refused a green PR; now only the six Review Gate
+# runs are looked up, the old red ones are superseded, and the merge goes through.
+_big = [wf_job(f"job{i}", "SUCCESS", 300 + i // 3, 1000 + i, "2026-11-15T09:00:00Z") for i in range(30)]
+_gates = [at_job("FAILURE", 400 + i, 2000 + i, f"2026-11-15T10:0{i}:00Z") for i in range(5)] + [at_job("SUCCESS", 405, 2005, "2026-11-15T10:09:00Z")]
+_clock, _calls_big = [0.0], []
+_gh_big = _gh(rollup=_big + _gates, calls=_calls_big)
+def _slow_big(args, *a, **k):
+    _clock[0] += 1.2
+    return _gh_big(args, *a, **k)
+g.subprocess.run, _mono, g.time.monotonic = _slow_big, g.time.monotonic, lambda: _clock[0]
+try:
+    m = g.check("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/r")
+finally:
+    g.subprocess.run, g.time.monotonic = _run, _mono
+assert m is None, m
+_paths = [next(x for x in c if x.startswith("repos/")) for c in _calls_big]
+_jobs_runs = {re.search(r"/runs/(\d+)/jobs", p).group(1) for p in _paths if "/jobs?" in p}
+assert _jobs_runs == {str(400 + i) for i in range(6)}, _jobs_runs  # no jobs lookup for the all-SUCCESS runs
+# a red job in a run that also holds SUCCESS jobs still blocks, and a run is looked up with all its jobs
+m = merge("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", rollup=_big + [at_job("FAILURE", 400, 2000, "2026-11-15T10:00:00Z")])
+assert m and "Review Gate: FAILURE" in m, m
 # an older run still in progress does not outrank a newer green run
 assert merge("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", rollup=ok + [run("Review Gate", "", "2026-11-15T10:00:00Z"), latest_ok]) is None
 # an undated completed rerun cannot be ordered, so it fails closed
