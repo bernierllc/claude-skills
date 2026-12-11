@@ -1107,9 +1107,13 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None):
     # up with ALL its jobs, because a run starts when its first job does. A long rollup of green runs no longer
     # spends the budget the few red ones need, and the budget grows by PER_RUN_EXTRA_S per run still to look up
     # (at most RUN_EXTRA_MAX_S, so a promotion's freshness check keeps its own budget under the hook's).
-    open_names = {check_label(e) for e in rollup if not required_ok(e)}
-    runs_to_look_up = {m.group(1) for e in rollup if check_label(e) in open_names and (m := RUN_ID.search(e.get("detailsUrl") or ""))
-                       and m.group(1) in h.workflows}
+    # (workflow, event, name) comes from the run map (no jobs call), so a same-named job in an unrelated workflow
+    # does not pull its run into the lookups.
+    def wf_name(e):
+        m = RUN_ID.search(e.get("detailsUrl") or "")
+        return (h.workflows.get(m.group(1)), check_label(e)) if m and m.group(1) in h.workflows else None
+    open_names = {k for e in rollup if not required_ok(e) and (k := wf_name(e))}
+    runs_to_look_up = {RUN_ID.search(e["detailsUrl"]).group(1) for e in rollup if wf_name(e) in open_names}
     h.deadline = min(h.deadline + min(RUN_EXTRA_MAX_S, PER_RUN_EXTRA_S * len(runs_to_look_up)), HOOK_END)
     for e in rollup:
         # gh serializes a missing startedAt as the zero time "0001-01-01T00:00:00Z", not null
@@ -1148,7 +1152,7 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None):
         bad = [e for e in bad if not any(e is a for a, _ in advisory)]
     adv_lines = [f"advisory check {check_label(e)} is {check_state(e)} (pinned advisory: {p}); not blocking"
                  for e, p in advisory]
-    if h.failed and _left(HOOK_END, 1) is None:  # a lookup the spent hook budget cut short: never "all green"
+    if h.failed and _left(min(h.deadline, HOOK_END), 1) is None:  # a lookup the spent budget cut short: never "all green"
         return OUT_OF_TIME
     if not bad and not req_lines:
         if notes is not None:

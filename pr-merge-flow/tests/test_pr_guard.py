@@ -534,7 +534,7 @@ try:
     m = g.check("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/r")
 finally:
     g.subprocess.run, g.time.monotonic = _run, _mono
-assert m and "Foundation checks: FAILURE" in m, m
+assert m and ("Foundation checks: FAILURE" in m or g.OUT_OF_TIME in m), m  # refused either way
 # (the two runs to look up each add PER_RUN_EXTRA_S to the base budget)
 assert len(_timeouts) == 3 and all(t0 + t <= g.GH_BUDGET_S + 2 * g.PER_RUN_EXTRA_S for t0, t in _timeouts), _timeouts
 # 1.8.2 (nevar-mail#1304): a rollup of 38 entries, 30 of them SUCCESS jobs across ten runs, plus six Review Gate runs
@@ -557,6 +557,53 @@ assert m is None, m
 _paths = [next(x for x in c if x.startswith("repos/")) for c in _calls_big]
 _jobs_runs = {re.search(r"/runs/(\d+)/jobs", p).group(1) for p in _paths if "/jobs?" in p}
 assert _jobs_runs == {str(400 + i) for i in range(6)}, _jobs_runs  # no jobs lookup for the all-SUCCESS runs
+# Codex P2 (PR 225): same-named jobs in unrelated workflows do not pull their runs into the lookups: ten green
+# `Review Gate` jobs of other workflows plus the six real runs still look up only the six.
+_other = [dict(wf_job("Review Gate", "SUCCESS", 500 + i, 3000 + i, "2026-11-15T09:00:00Z"), workflowName=f"Other{i}") for i in range(10)]
+_clock, _calls_big = [0.0], []
+_gh_big = _gh(rollup=_other + _gates, calls=_calls_big)
+g.subprocess.run, _mono, g.time.monotonic = _slow_big, g.time.monotonic, lambda: _clock[0]
+try:
+    m = g.check("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/r")
+finally:
+    g.subprocess.run, g.time.monotonic = _run, _mono
+assert m is None, m
+_jobs_runs = {re.search(r"/runs/(\d+)/jobs", next(x for x in c if x.startswith("repos/"))).group(1)
+              for c in _calls_big if "/jobs?" in next(x for x in c if x.startswith("repos/"))}
+assert _jobs_runs == {str(400 + i) for i in range(6)}, _jobs_runs
+# Codex P1 (PR 225): the merge check's own budget cutting the policy lookup short never falls back to the all-green
+# rule. Every run is authenticated, then the required-checks lookup is out of time, and the policy needs a check
+# this head lacks: refuse.
+_clock = [0.0]
+_gh_pol = _gh(rollup=_gates, policy={"schema": 1, "required": [{"name": "security scan"}]})
+def _slow_pol(args, *a, **k):
+    # the last jobs lookup spends the merge check's budget (not the hook's): the policy lookup after it is cut
+    # short while the hook budget is still open
+    _clock[0] += 25 if any('/runs/405/jobs' in x for x in args) else 1
+    return _gh_pol(args, *a, **k)
+g.subprocess.run, _mono, g.time.monotonic = _slow_pol, g.time.monotonic, lambda: _clock[0]
+try:
+    m = g.check("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/r")
+finally:
+    g.subprocess.run, g.time.monotonic = _run, _mono
+assert m is not None, "budget-cut policy lookup let a merge through"
+# Codex P2 (PR 225): twelve runs to look up still extend the merge check's budget by at most RUN_EXTRA_MAX_S, and
+# never past the hook's own budget, so a promotion's freshness check keeps its time.
+_reds = [at_job("FAILURE", 600 + i, 4000 + i, f"2026-11-15T10:{i:02d}:00Z") for i in range(12)]
+_clock, _tos = [0.0], []
+_gh_cap = _gh(rollup=_reds)
+def _slow_cap(args, *a, **k):
+    _tos.append(_clock[0] + k["timeout"])
+    _clock[0] += 3
+    return _gh_cap(args, *a, **k)
+g.subprocess.run, _mono, g.time.monotonic = _slow_cap, g.time.monotonic, lambda: _clock[0]
+_hb = g.HOOK_BUDGET_S
+g.HOOK_BUDGET_S = g.GH_BUDGET_S + 2  # a hook budget tighter than the extension: the extension may not pass it
+try:
+    m = g.check("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/r")
+finally:
+    g.subprocess.run, g.time.monotonic, g.HOOK_BUDGET_S = _run, _mono, _hb
+assert m is not None and max(_tos) <= g.GH_BUDGET_S + 2, (m, _tos)
 # a red job in a run that also holds SUCCESS jobs still blocks, and a run is looked up with all its jobs
 m = merge("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", rollup=_big + [at_job("FAILURE", 400, 2000, "2026-11-15T10:00:00Z")])
 assert m and "Review Gate: FAILURE" in m, m
