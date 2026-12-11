@@ -103,6 +103,12 @@ jobs:
       - name: pr-merge-flow guard tests
         run: python3 pr-merge-flow/tests/test_pr_guard.py
 
+      - name: pr-merge-flow companion scripts are vendored
+        run: python3 pr-merge-flow/tests/test_companions_vendored.py
+
+      - name: pr-merge-flow vendored freshness helper runs
+        run: python3 pr-merge-flow/tests/test_vendored_freshness.py
+
       - name: pr-merge-flow guard parity with the previous release
         # Fails when a command the last released guard blocked is now allowed (plans/pr-guard-shell-parsing-design.md).
         run: python3 pr-merge-flow/tests/test_pr_guard_parity.py
