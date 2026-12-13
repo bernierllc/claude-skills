@@ -17,6 +17,7 @@ Checked against https://aistudio.google.com/docs/image-generation (Interactions 
 """
 import argparse
 import base64
+import binascii
 import hashlib
 import json
 import mimetypes
@@ -46,7 +47,9 @@ def build_request(model, images, prompt, aspect=None, size=None):
     text = f"{labels}\n\n{prompt}" if labels else prompt
     inputs = []
     for path, _ in images:
-        mime = mimetypes.guess_type(path.name)[0] or "image/png"
+        mime = mimetypes.guess_type(path.name)[0]
+        if mime not in ("image/png", "image/jpeg", "image/webp"):
+            raise ValueError(f"{path}: use PNG, JPEG or WebP (got {mime or 'unknown type'})")
         inputs.append({"type": "image", "mime_type": mime, "data": base64.b64encode(path.read_bytes()).decode()})
     inputs.append({"type": "text", "text": text})
     fmt = {"type": "image", "mime_type": "image/png"}
@@ -101,8 +104,17 @@ def main(argv=None):
         if not path.is_file():
             print(f"gemini_render: no such file: {path}", file=sys.stderr)
             return 1
+    if any(path.resolve() == a.out.resolve() for path, _ in a.image):
+        print(f"gemini_render: {a.out} is also an input image; write each pass to a new file", file=sys.stderr)
+        return 1
     prompt = a.prompt if a.prompt is not None else a.prompt_file.read_text()
-    body, text = build_request(a.model, a.image, prompt, a.aspect, a.size)
+    try:
+        body, text = build_request(a.model, a.image, prompt, a.aspect, a.size)
+    except ValueError as e:
+        print(f"gemini_render: {e}", file=sys.stderr)
+        return 1
+    # Hash what is sent now, so the record describes the inputs even if a file changes later.
+    hashes = [hashlib.sha256(p.read_bytes()).hexdigest() for p, _ in a.image]
 
     if a.dry_run:
         shown = dict(body, input=[dict(i, data=f"<{len(i['data'])} base64 chars>") if i["type"] == "image" else i for i in body["input"]])
@@ -111,8 +123,9 @@ def main(argv=None):
 
     key = os.environ.get("GEMINI_API_KEY")
     if not key:
-        print("gemini_render: GEMINI_API_KEY is not set. Ask the user for their own key (https://aistudio.google.com/apikey); "
-              "never write it to a file the repo tracks.", file=sys.stderr)
+        print("gemini_render: GEMINI_API_KEY is not set. Tell the user to run "
+              "`export GEMINI_API_KEY=...` in their own shell with their key from https://aistudio.google.com/apikey. "
+              "Do not ask for the key in chat or write it to a file.", file=sys.stderr)
         return 2
     try:
         resp = call(body, key)
@@ -122,19 +135,27 @@ def main(argv=None):
     except urllib.error.URLError as e:
         print(f"gemini_render: request failed: {e.reason}", file=sys.stderr)
         return 1
+    except TimeoutError:
+        print("gemini_render: timed out waiting for the response", file=sys.stderr)
+        return 1
 
     data = last_image(resp)
     if not data:
         print(f"gemini_render: no image in the response. Model said: {model_text(resp)[:1000] or '(nothing)'}", file=sys.stderr)
         return 1
+    try:
+        png = base64.b64decode(data, validate=True)
+    except binascii.Error as e:
+        print(f"gemini_render: response image is not valid base64 ({e}); interaction {resp.get('id')}", file=sys.stderr)
+        return 1
     a.out.parent.mkdir(parents=True, exist_ok=True)
-    a.out.write_bytes(base64.b64decode(data))
+    a.out.write_bytes(png)
     record = {
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "output": str(a.out), "model": a.model, "api_revision": API_REVISION, "endpoint": ENDPOINT,
         "aspect": a.aspect, "size": a.size, "interaction_id": resp.get("id"),
-        "images": [{"index": i, "path": str(p), "role": r, "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
-                   for i, (p, r) in enumerate(a.image, 1)],
+        "images": [{"index": i, "path": str(p), "role": r, "sha256": h}
+                   for i, ((p, r), h) in enumerate(zip(a.image, hashes), 1)],
         "prompt": text,
     }
     Path(f"{a.out}.json").write_text(json.dumps(record, indent=2) + "\n")

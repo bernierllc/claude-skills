@@ -33,12 +33,13 @@ S="$d/scripts"
 
 ```bash
 uv run "$S/prep_drawing.py" elevation.png work/linework.png \
-  --crop 120,80,2400,1500 --mask 1900,1300,2400,1500 --despeckle 2 --edges work/edges.png
+  --crop 120,80,2400,1500 --mask 1900,1300,2400,1500 --edges work/edges.png
 ```
 
 - `--crop` keeps one view; `--mask` (repeatable, source coordinates) blanks title blocks, dimension strings and legends the model would otherwise render as objects.
 - `work/linework.png` is black lines on white (reference image, lineart control). `work/edges.png` is white on black (Canny/lineart control convention).
 - Raise `--threshold` (default 200) for faint pencil scans; lower it when hatching survives as grey mush.
+- `--despeckle N` removes every dark mark thinner than N px, rounded up to odd, and that includes thin lines. Use it only on scans whose lines are thicker than N; open the linework afterwards.
 
 ## 2. Clay render and depth pass (Blender)
 
@@ -50,7 +51,7 @@ blender -b --python-exit-code 1 -P "$S/blender_clay_depth.py" -- \
 # or an existing model:
 #   --model building.ifc                         (needs Bonsai)
 #   --model building.blend | .glb | .gltf | .fbx
-#   --model building.obj --up Z --scale 0.001    (FreeCAD/CAD OBJ: Z up, millimetres)
+#   --model building.obj --up Z --scale 0.001    (FreeCAD/CAD OBJ or STL: Z up, millimetres)
 ```
 
 Writes `clay.png` (grey clay, studio light, shadows and cavity), `depth.png` (white near, black far,
@@ -131,7 +132,7 @@ python3 "$S/gemini_render.py" renders/pass1.png \
 ```
 
 - `--image PATH=ROLE`, in order: the script writes `Image N: ROLE.` lines ahead of the prompt, so no reference reaches the model unlabeled (agent rule 4). Up to 14 images.
-- Edit passes: pass the previous output as Image 1 with a role like "the previous pass: change only what the prompt says".
+- Edit passes: pass the previous output as Image 1 with a role like "the previous pass: change only what the prompt says", and write to a new output path (the script refuses to overwrite an input).
 - `--dry-run` prints the request with image data elided: no key, no spend. Use it to show the user what will be sent.
 - Default model `gemini-nano-banana-3` via the Interactions API (`Api-Revision: 2026-05-20`), checked 2026-12-13. Models change: confirm on the docs page before promising a feature, and pass `--model` to use another.
 - Exit 2: no key set. Exit 1: HTTP error or no image returned (the model's text is printed).

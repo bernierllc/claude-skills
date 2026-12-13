@@ -94,11 +94,19 @@ def build_massing(spec):
             fail(f"opening {i}: wall {w} not in 0..{n - 1}")
         p0, p1 = Vector(pts[w]), Vector(pts[(w + 1) % n])
         u = (p1 - p0).normalized()
-        width, oh = float(op["width"]), float(op["height"])
-        if float(op["offset"]) + width > (p1 - p0).length + 1e-6:
-            fail(f"opening {i}: offset + width runs past the end of wall {w}")
-        c2 = p0 + u * (float(op["offset"]) + width / 2)
-        z = int(op.get("storey", 0)) * fh + float(op.get("sill", 0.0)) + oh / 2
+        width, oh, off = float(op["width"]), float(op["height"]), float(op["offset"])
+        storey, sill = int(op.get("storey", 0)), float(op.get("sill", 0.0))
+        # A bad value would put the cutter in open air: no error, just a missing opening.
+        if width <= 0 or oh <= 0:
+            fail(f"opening {i}: width and height must be positive")
+        if off < 0 or off + width > (p1 - p0).length + 1e-6:
+            fail(f"opening {i}: offset {off} + width {width} is outside wall {w} (length {(p1 - p0).length:g})")
+        if not 0 <= storey < storeys:
+            fail(f"opening {i}: storey {storey} not in 0..{storeys - 1}")
+        if sill < 0 or sill + oh > fh + 1e-6:
+            fail(f"opening {i}: sill {sill} + height {oh} does not fit the {fh:g} m floor")
+        c2 = p0 + u * (off + width / 2)
+        z = storey * fh + sill + oh / 2
         # Centred on the wall line, recess * 2 deep: cuts `recess` into the solid, the rest is in air.
         bpy.ops.mesh.primitive_cube_add(size=1, location=(c2.x, c2.y, z))
         cutter = bpy.context.active_object

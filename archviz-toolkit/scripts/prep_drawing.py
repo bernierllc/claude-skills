@@ -24,9 +24,17 @@ def box(text):
     return tuple(vals)
 
 
+def flatten(img):
+    """Composite transparency onto white; a CAD export's transparent background would otherwise read as black."""
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        img = img.convert("RGBA")
+        return Image.alpha_composite(Image.new("RGBA", img.size, "white"), img).convert("RGB")
+    return img
+
+
 def prep(img, crop=None, masks=(), threshold=200, min_size=0):
     """Return (linework, edges): linework is black lines on white, edges white on black."""
-    g = ImageOps.grayscale(img)
+    g = ImageOps.grayscale(flatten(img))
     # Masks are in source coordinates, so blank them before cropping.
     if masks:
         d = ImageDraw.Draw(g)
@@ -37,7 +45,7 @@ def prep(img, crop=None, masks=(), threshold=200, min_size=0):
     g = ImageOps.autocontrast(g)
     line = g.point(lambda p: 0 if p < threshold else 255, mode="L")
     if min_size:
-        # Drop specks and hatch dots: a min filter grows white over isolated dark pixels.
+        # Morphological opening: removes every dark mark thinner than k px, thin lines included.
         k = min_size | 1
         line = line.filter(ImageFilter.MaxFilter(k)).filter(ImageFilter.MinFilter(k))
     edges = ImageOps.invert(line).filter(ImageFilter.FIND_EDGES).point(lambda p: 255 if p > 0 else 0)
@@ -52,7 +60,8 @@ def main(argv=None):
     ap.add_argument("--mask", type=box, action="append", default=[],
                     help="x0,y0,x1,y1 to blank (title block, dimensions, legend); repeatable")
     ap.add_argument("--threshold", type=int, default=200, help="0-255; pixels darker become lines (default 200)")
-    ap.add_argument("--despeckle", type=int, default=0, help="remove dark specks up to N px (hatching, scan noise)")
+    ap.add_argument("--despeckle", type=int, default=0, help="remove dark marks thinner than N px, rounded up to odd (hatching, scan noise); "
+                         "lines that thin go too, so keep N below the line width")
     ap.add_argument("--edges", type=Path, help="also write an edge map for Canny/lineart control")
     a = ap.parse_args(argv)
     if not a.src.is_file():

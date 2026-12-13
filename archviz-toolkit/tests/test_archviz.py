@@ -73,6 +73,22 @@ class PrepDrawing(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertTrue(Path(t, "o/line.png").is_file() and Path(t, "o/edges.png").is_file())
 
+    def test_transparent_background_reads_as_white(self):
+        img = Image.new("RGBA", (60, 40), (0, 0, 0, 0))
+        ImageDraw.Draw(img).line((5, 20, 55, 20), fill=(0, 0, 0, 255), width=3)
+        line, _ = prep_drawing.prep(img)
+        self.assertEqual(line.getpixel((5, 5)), 255)
+        self.assertEqual(line.getpixel((30, 20)), 0)
+
+    def test_despeckle_keeps_lines_thicker_than_n_and_drops_dots(self):
+        img = Image.new("L", (80, 40), 255)
+        d = ImageDraw.Draw(img)
+        d.rectangle((5, 18, 75, 21), fill=0)  # 4 px line
+        d.point((40, 5), fill=0)  # 1 px speck
+        line, _ = prep_drawing.prep(img, min_size=2)
+        self.assertEqual(line.getpixel((40, 19)), 0)
+        self.assertEqual(line.getpixel((40, 5)), 255)
+
     def test_missing_source(self):
         self.assertEqual(quiet(prep_drawing.main, ["/nonexistent.png", "/tmp/x.png"]), 1)
 
@@ -98,6 +114,13 @@ class OverlayCheck(unittest.TestCase):
         ref = facade([70, 290])
         _, _, cov, _ = overlay_check.check(ref, ref.resize((800, 600)))
         self.assertGreater(cov, 0.9)
+
+    def test_aspect_mismatch_warns(self):
+        ref = Image.new("RGB", (160, 90), "white")
+        err = io.StringIO()
+        with redirect_stderr(err):
+            overlay_check.check(ref, Image.new("RGB", (150, 100), "white"))
+        self.assertIn("aspect ratios differ", err.getvalue())
 
     def test_min_coverage_gate(self):
         with tempfile.TemporaryDirectory() as t:
@@ -174,6 +197,56 @@ class GeminiRender(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("I can't do that", err.getvalue())
 
+    def test_key_goes_only_in_the_header(self):
+        img = Path(self.t) / "a.png"
+        Image.new("RGB", (4, 4)).save(img)
+        sent = {}
+
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake_urlopen(req, timeout):
+            sent["url"], sent["headers"], sent["body"] = req.full_url, dict(req.header_items()), req.data
+            return Resp(json.dumps(DOC_RESPONSE).encode())
+
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k-secret"}), \
+                mock.patch("urllib.request.urlopen", fake_urlopen), redirect_stdout(io.StringIO()):
+            rc = gemini_render.main([str(Path(self.t) / "o.png"), "--image", f"{img}=plan", "--prompt", "p"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(sent["headers"].get("X-goog-api-key"), "k-secret")
+        self.assertNotIn("k-secret", sent["url"])
+        self.assertNotIn(b"k-secret", sent["body"])
+
+    def test_http_error_exits_1(self):
+        err = io.StringIO()
+        boom = gemini_render.urllib.error.HTTPError(gemini_render.ENDPOINT, 403, "Forbidden", {}, io.BytesIO(b"denied"))
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k"}), \
+                mock.patch.object(gemini_render, "call", side_effect=boom), redirect_stderr(err):
+            rc = gemini_render.main([str(Path(self.t) / "o.png"), "--prompt", "p"])
+        self.assertEqual(rc, 1)
+        self.assertIn("HTTP 403: denied", err.getvalue())
+
+    def test_refuses_to_overwrite_an_input(self):
+        img = Path(self.t) / "pass1.png"
+        Image.new("RGB", (4, 4)).save(img)
+        with mock.patch.object(gemini_render, "call") as call, redirect_stderr(io.StringIO()):
+            rc = gemini_render.main([str(img), "--image", f"{img}=previous pass", "--prompt", "p"])
+        self.assertEqual(rc, 1)
+        call.assert_not_called()
+
+    def test_unsupported_image_type(self):
+        img = Path(self.t) / "a.tif"
+        img.write_bytes(b"x")
+        err = io.StringIO()
+        with redirect_stderr(err):
+            rc = gemini_render.main([str(Path(self.t) / "o.png"), "--image", f"{img}=plan", "--prompt", "p", "--dry-run"])
+        self.assertEqual(rc, 1)
+        self.assertIn("PNG, JPEG or WebP", err.getvalue())
+
     def test_too_many_images(self):
         args = [f"{self.t}/o.png", "--prompt", "x"] + ["--image", f"{self.img}=r"] * 15
         self.assertEqual(quiet(gemini_render.main, args), 1)
@@ -225,6 +298,17 @@ class BlenderClayDepth(unittest.TestCase):
         r = run_blender("--massing", str(self.t / "bad.json"), "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / "bad"))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("wall 9", r.stderr + r.stdout)
+
+    def test_opening_outside_its_storey_fails(self):
+        base = json.loads((FIXTURES / "massing.json").read_text())
+        for i, (bad, msg) in enumerate([({"storey": 3}, "storey 3"), ({"offset": -1}, "offset -1"),
+                                        ({"sill": 2.5}, "does not fit")]):
+            spec = dict(base, openings=[dict(base["openings"][0], **bad)])
+            Path(self.t / f"bad{i}.json").write_text(json.dumps(spec))
+            r = run_blender("--massing", str(self.t / f"bad{i}.json"), "--camera", str(FIXTURES / "camera.json"),
+                            "--out", str(self.t / f"bad{i}"))
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertIn(msg, r.stderr + r.stdout)
 
     def test_camera_facing_away_fails(self):
         cam = dict(json.loads((FIXTURES / "camera.json").read_text()), target=[60, -60, 1.6])

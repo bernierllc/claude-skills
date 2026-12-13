@@ -21,6 +21,14 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageFilter, ImageOps
 
 
+def flatten(img):
+    """Composite transparency onto white; a CAD export's transparent background would otherwise read as black."""
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        img = img.convert("RGBA")
+        return Image.alpha_composite(Image.new("RGBA", img.size, "white"), img).convert("RGB")
+    return img
+
+
 def edges(img, blur=1.0, level=40):
     g = ImageOps.autocontrast(ImageOps.grayscale(img))
     if blur:
@@ -43,8 +51,11 @@ def share(a, b):
 
 
 def check(ref, render, tolerance=3, opacity=0.5):
-    render = render.convert("RGB").resize(ref.size, Image.LANCZOS)
-    ref = ref.convert("RGB")
+    if abs(render.width / render.height - ref.width / ref.height) > 0.01 * ref.width / ref.height:
+        print(f"overlay_check: warning: aspect ratios differ ({render.size} vs {ref.size}); "
+              "stretching makes false red/cyan. Render from the same camera at the reference's aspect.", file=sys.stderr)
+    render = flatten(render).convert("RGB").resize(ref.size, Image.LANCZOS)
+    ref = flatten(ref).convert("RGB")
     er, eo = edges(ref), edges(render)
     coverage = share(er, grow(eo, tolerance))
     precision = share(eo, grow(er, tolerance))
