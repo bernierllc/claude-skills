@@ -249,17 +249,23 @@ class TestParsing(Repo):
             "comment": base.replace("# read-only", "# read-write"),
             "nesting": base.replace("    command: gh\n", "  command: gh\n"),
         }
-        for label, edited in cases.items():
+        comment_between = AGENT.replace("tools: Read, Grep\n", "tools:\n  - Read\n# more\n  - Grep\n")
+        indentless = AGENT.replace("tools: Read, Grep\n", "tools: # c\n- Read\n- Grep\n")
+        for label, start in {"column-zero comment between items": comment_between, "indentless list": indentless}.items():
+            cases[label] = (start, start.replace("Grep\n", "Bash\n"))
+        cases = {k: v if isinstance(v, tuple) else (base, v) for k, v in cases.items()}
+        for label, (start, edited) in cases.items():
             with self.subTest(label):
-                p = self.write("eng/reviewer.md", base)
+                p = self.write("eng/reviewer.md", start)
                 self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 0)
-                p.write_text(p.read_text().replace(base.split("\n---\n")[0], edited.split("\n---\n")[0]))
+                p.write_text(p.read_text().replace(start.split("\n---\n")[0], edited.split("\n---\n")[0]))
                 self.assertEqual(self.status("eng/reviewer.md"), "changed")
 
     def test_invalid_name_or_description_is_malformed_and_names_the_key(self):
         for label, text in {
             "unterminated quote": AGENT.replace("description: >\n  Reviews", 'description: "Reviews'),
             "bad escape": AGENT.replace("description: >\n  Reviews", 'description: "Reviews \\q'),
+            "flow list": AGENT.replace("description: >\n  Reviews code changes for correctness. Use after code is written.", "description: [Reviews]"),
         }.items():
             with self.subTest(label):
                 self.write("eng/reviewer.md", text)
@@ -267,6 +273,20 @@ class TestParsing(Repo):
                 self.assertEqual((r.returncode, r.stdout.split()[0]), (1, "malformed"))
                 self.assertIn("'description'", r.stderr)
                 self.assertNotIn("'v'", r.stderr)
+
+    def test_a_value_moved_onto_its_key_line_is_not_a_change(self):
+        p = self.write("eng/reviewer.md", AGENT.replace("tools: Read, Grep\n", "tools: Read\nmcpServers:\n  {github: {command: gh}}\n"))
+        self.run_tool("stamp", "eng/reviewer.md")
+        p.write_text(p.read_text().replace("mcpServers:\n  {github", "mcpServers: {github"))
+        self.assertEqual(self.status("eng/reviewer.md"), "ok")
+
+    def test_restamp_in_place_keeps_an_indented_comment_with_its_field(self):
+        p = self.write("eng/reviewer.md", AGENT)
+        self.run_tool("stamp", "eng/reviewer.md")
+        p.write_text(p.read_text().replace("\n---\n\n#", "\n  # after the stamp\nmodel: sonnet\n---\n\n#"))
+        self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 0)
+        self.assertIn("reviewed_hash: sha256:", p.read_text().split("  # after the stamp")[0])
+        self.assertEqual(self.status("eng/reviewer.md"), "ok")
 
     def test_restamp_keeps_comments_and_blank_lines(self):
         p = self.write("eng/reviewer.md", AGENT)

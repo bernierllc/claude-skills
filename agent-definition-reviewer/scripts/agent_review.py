@@ -19,6 +19,7 @@ import importlib.util
 import json
 import os
 import re
+import textwrap
 import subprocess
 import sys
 from pathlib import Path
@@ -35,6 +36,7 @@ STAMP_PREFIX = "agent-guidance/"
 STAMP_KEYS = ("reviewed_against", "reviewed_hash")
 # Fields that tools rewrite (agency-agents add-metadata.py) or that carry no
 # instructions. Editing only these is not a content change, so it never asks for a re-review.
+PREAMBLE, DUPLICATES = "\0preamble", "\0duplicates"  # not keys a file can write: lines before the first key; repeats
 BOOKKEEPING = {"version", "author", "contributors", "source", "division", "color", "emoji", "vibe", *STAMP_KEYS}
 # A top-level key: plain, 'single-quoted' or "double-quoted", then `:` and a space or end of line.
 KEY_RE = re.compile(r"""^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)'|([A-Za-z0-9_][\w-]*))[ \t]*:(?:[ \t]+(.*))?$""")
@@ -75,23 +77,20 @@ def key_of(m):
 
 
 def parse_fields(fm_lines):
-    """Top-level keys only, each as its raw lines: the text after `key:`, then the indented lines (and column-zero
-    `- ` items under an empty key) that belong to it. Values are interpreted only where needed (`scalar`)."""
-    fields, i = {}, 0
-    while i < len(fm_lines):
-        m = KEY_RE.match(fm_lines[i])
-        i += 1
-        if not m:
-            continue
-        value, body = (m.group(4) or "").strip(), []
-        while i < len(fm_lines) and (not fm_lines[i].strip() or fm_lines[i][:1] in " \t"
-                                     or (not value and fm_lines[i].startswith("- "))):
-            body.append(fm_lines[i])
-            i += 1
-        key = key_of(m)
-        # YAML rejects a repeated key; recorded rather than raised so a non-agent file with one is just not an agent
-        fields.setdefault("\0duplicates", []).append(key) if key in fields else None
-        fields[key] = [value, *body]
+    """Top-level keys, each with every line up to the next column-zero key: the text after `key:` (stripped), then
+    the following lines as written. No guessing where a value ends, so no line can fall outside its field."""
+    fields, key, duplicates = {PREAMBLE: [""]}, PREAMBLE, []
+    for line in fm_lines:
+        m = KEY_RE.match(line)
+        if m:
+            key = key_of(m)
+            if key in fields:
+                duplicates.append(key)  # YAML rejects this; raised by read_agent only if the file is an agent
+            fields[key] = [(m.group(4) or "").strip()]
+        else:
+            fields[key].append(line)
+    if duplicates:
+        fields[DUPLICATES] = duplicates
     return fields
 
 
@@ -101,10 +100,14 @@ def scalar(fields, key, source=None):
     if key not in fields:
         return ""
     value, *body = fields[key]
+    while body and (not body[-1].strip() or body[-1].startswith("#")):
+        body.pop()  # trailing blank lines and column-zero comments are not part of the value
     where = f"{source + ': ' if source else ''}frontmatter key {key!r}"
     if not value and any(line.strip() and not line.strip().startswith("#") for line in body):
         raise fm.FrontmatterError(f"{where}: expected a single value, found a list or mapping")
     joined = " ".join(line.strip() for line in [value, *body] if line.strip())
+    if joined[:1] in "[{":
+        raise fm.FrontmatterError(f"{where}: expected a single value, found a flow list or mapping")
     if joined[:1] in "\"'" and not (fm._SINGLE.match(joined) or fm._DOUBLE.match(joined)):
         raise fm.FrontmatterError(f"{where}: unterminated or malformed quoted value")
     try:
@@ -122,9 +125,11 @@ def scalar_or_empty(fields, key):
 
 
 def raw(lines):
-    """A structured or plain value as written, indentation and comments included; only trailing spaces, blank
-    lines and the space after `key:` are ignored (agency-agents add-metadata.py rewrites those)."""
-    return "\n".join(line.rstrip() for line in lines if line.strip())
+    """A field's value as written, comments and relative indentation included. Ignored: trailing spaces, blank
+    lines, and the shared indent of continuation lines, so a value moved onto or off the `key:` line (as agency-agents
+    add-metadata.py does) is the same value."""
+    first, rest = lines[0], [line.rstrip() for line in lines[1:] if line.strip()]
+    return "\n".join(([first] if first else []) + (textwrap.dedent("\n".join(rest)).split("\n") if rest else []))
 
 
 def read_agent(text, source=None):
@@ -136,8 +141,9 @@ def read_agent(text, source=None):
     fields = parse_fields(parts[0])
     if "name" not in fields or "description" not in fields:
         return None
-    if "\0duplicates" in fields:
-        raise fm.FrontmatterError(f"{source + ': ' if source else ''}repeated frontmatter key(s): {', '.join(fields['\0duplicates'])}")
+    if DUPLICATES in fields:
+        where = f"{source}: " if source else ""
+        raise fm.FrontmatterError(f"{where}repeated frontmatter key(s): {', '.join(fields[DUPLICATES])}")
     if not scalar(fields, "name", source) or not scalar(fields, "description", source):
         raise fm.FrontmatterError(f"{source + ': ' if source else ''}`name` and `description` must not be empty")
     return fields, parts[1]
@@ -155,7 +161,7 @@ SCALAR_FIELDS = ("name", "description")  # compared by YAML value: add-metadata.
 
 def content_hash(fields, body):
     content = {k: scalar(fields, k) if k in SCALAR_FIELDS else raw(v)
-               for k, v in fields.items() if k not in BOOKKEEPING and not k.startswith("\0")}
+               for k, v in fields.items() if k not in BOOKKEEPING and k != DUPLICATES}
     body = "\n".join(line.rstrip() for line in body.strip().split("\n"))
     digest = hashlib.sha256(json.dumps([sorted(content.items()), body], ensure_ascii=False).encode()).hexdigest()
     return "sha256:" + digest[:16]
@@ -367,23 +373,28 @@ def cmd_check(args):
 
 
 def set_stamp(raw, value, digest):
-    """Replace or add the two stamp lines just before the closing ---, keeping the BOM, line endings and every
-    other byte."""
+    """Replace the stamp lines where they are (or add them just before the closing ---), keeping the BOM, line
+    endings and every other line in place, so no line moves to a different field. Comments on a stamp line are not
+    kept: `stamp` owns those lines."""
     bom = "\ufeff" if raw.startswith("\ufeff") else ""
     lines = raw[len(bom):].split("\n")
     cr = "\r" if lines[0].endswith("\r") else ""
     end = next(i for i in range(1, len(lines)) if lines[i].removesuffix("\r").rstrip() == "---")
-    keep, skipping = [], False
+    keep, skipping, at = [], False, None
     for line in lines[1:end]:
         bare = line.removesuffix("\r")
         m = KEY_RE.match(bare)
         if m:
             skipping = key_of(m) in STAMP_KEYS
+            if skipping and at is None:
+                at = len(keep)
         elif skipping and (not bare.strip() or bare[:1] not in " \t" or bare.strip().startswith("#")):
             skipping = False  # blank lines and comments after a stamp line are not part of its value
         if not skipping:
             keep.append(line)
-    return bom + "\n".join([lines[0], *keep, f"reviewed_against: {value}{cr}", f"reviewed_hash: {digest}{cr}", *lines[end:]])
+    at = len(keep) if at is None else at
+    keep[at:at] = [f"reviewed_against: {value}{cr}", f"reviewed_hash: {digest}{cr}"]
+    return bom + "\n".join([lines[0], *keep, *lines[end:]])
 
 
 def cmd_stamp(args):

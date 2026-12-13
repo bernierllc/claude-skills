@@ -128,6 +128,16 @@ jobs:
         # Real temp git repos and the installed pre-commit hook; -B keeps bytecode out of the skill.
         run: python3 -B -m unittest discover -s agent-definition-reviewer/tests -p 'test_*.py'
 
+      - uses: actions/setup-python@v5
+        id: python39
+        with:
+          python-version: "3.9"
+          update-environment: false # the other steps keep 3.12
+
+      - name: agent-definition-reviewer tests (python 3.9)
+        # Its hook runs whatever python3 is on PATH; macOS ships 3.9. The tests run the script with this interpreter.
+        run: '"${{ steps.python39.outputs.python-path }}" -B -m unittest discover -s agent-definition-reviewer/tests -p "test_*.py"'
+
       - name: plan-labels tests
         # Real temp git repos (index, merges, worktrees, the pre-commit hook); -B keeps bytecode out of the skill.
         run: python3 -B -m unittest discover -s plan-labels/tests -p 'test_*.py'
