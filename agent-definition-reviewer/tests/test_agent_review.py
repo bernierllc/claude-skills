@@ -243,6 +243,20 @@ class TestParsing(Repo):
         self.assertEqual(r.returncode, 2)
         self.assertIn("outside", r.stderr)
 
+    def test_a_name_spelled_differently_from_the_disk_is_refused(self):
+        """On a case-insensitive disk `.GEMINI` opens `.gemini`: refused, so the .gemini rule cannot be dodged."""
+        gem = self.write(".gemini/agents/demo.md", AGENT)
+        self.git("add", "-A")
+        self.assertEqual(self.run_tool("stamp", ".GEMINI/agents/demo.md").returncode, 2)
+        self.assertEqual(gem.read_text(), AGENT)
+
+    def test_a_git_ignored_link_to_a_directory_is_skipped(self):
+        (self.root / "real").mkdir()
+        os.symlink("real", self.root / "alias.md")
+        self.write(".gitignore", "alias.md\n")
+        r = self.run_tool("check", "alias.md")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_stamp_refuses_what_check_skips(self):
         self.write("docs/SKILL.md", AGENT)
         self.write("examples/sample.md", AGENT)
@@ -759,6 +773,44 @@ class TestHook(Repo):
                 self.assertEqual(self.run_tool("check", "--since", base).returncode, 1)
                 self.git("rm", "-q", new)
                 self.git("commit", "-q", "--no-verify", "-m", "reset")
+
+    def test_a_file_that_replaced_a_symlink_is_new(self):
+        """A symlink's blob is its target text: it was never an agent, so a regular file with the same bytes is new."""
+        text = AGENT if len(AGENT.encode()) < 1000 else AGENT[:900]
+        os.symlink(text, self.root / "agent.md")
+        self.git("add", "agent.md")
+        self.git("commit", "-q", "--no-verify", "-m", "link")
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        (self.root / "agent.md").unlink()
+        self.write("agent.md", text)
+        self.git("add", "agent.md")
+        r = self.run_tool("check", "--staged")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.git("commit", "-q", "--no-verify", "-m", "file")
+        self.assertEqual(self.run_tool("check", "--since", base).returncode, 1)
+
+    def test_diff_modes_never_read_skipped_entries(self):
+        """A submodule is no file, and an ignored one is never read: both pass, staged and on the branch."""
+        head = self.git("rev-parse", "HEAD").stdout.strip()
+        base = head
+        self.write(".agent-review-ignore", "external.md\n")
+        self.git("add", ".agent-review-ignore")
+        for name in ("external.md", "plain.md"):
+            self.git("update-index", "--add", "--cacheinfo", f"160000,{'e' * 40},{name}")  # a commit only the submodule has
+        r = self.run_tool("check", "--staged")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.git("commit", "-q", "--no-verify", "-m", "submodules")
+        r = self.run_tool("check", "--since", base)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_carriage_return_in_a_file_name_is_kept(self):
+        self.write("agent\rname.md", AGENT)
+        self.git("add", "-A")
+        for args in (["check", "--all"], ["check", "--staged"]):
+            with self.subTest(args):
+                r = self.run_tool(*args)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("unreviewed", r.stdout + r.stderr)
 
     def test_diff_modes_take_no_path_or_all(self):
         for mode in (["--staged"], ["--since", "HEAD"]):
