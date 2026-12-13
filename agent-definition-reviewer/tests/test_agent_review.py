@@ -211,6 +211,44 @@ class TestParsing(Repo):
                 self.assertNotEqual(p.read_bytes().decode(), stamped)
                 self.assertEqual(self.status("eng/reviewer.md"), "ok")
 
+    def test_nested_key_order_and_whitespace_only_lines_before_the_body_are_not_changes(self):
+        nested = AGENT.replace("tools: Read, Grep\n", "tools: Read, Grep\nmcpServers:\n  a:\n    command: x\n    args: [1, 2]\n")
+        for label, edit in {
+            "nested key order": lambda t: t.replace("    command: x\n    args: [1, 2]\n", "    args: [1, 2]\n    command: x\n"),
+            "whitespace-only line before the body": lambda t: t.replace("---\n\n#", "---\n \t\n#"),
+        }.items():
+            with self.subTest(label):
+                p = self.write("eng/reviewer.md", nested)
+                self.run_tool("stamp", "eng/reviewer.md")
+                stamped = p.read_text()
+                p.write_text(edit(stamped))
+                self.assertNotEqual(p.read_text(), stamped)
+                self.assertEqual(self.status("eng/reviewer.md"), "ok")
+        p.write_text(p.read_text().replace("args: [1, 2]", "args: [2, 1]"))
+        self.assertEqual(self.status("eng/reviewer.md"), "changed", "list order is content")
+
+    def test_a_directory_named_like_a_glob_is_that_directory(self):
+        self.write("eng[old]/reviewer.md", AGENT)
+        self.write("engo/other.md", AGENT)
+        self.git("add", "-A")
+        r = self.run_tool("check", "eng[old]", "--paths-only")
+        self.assertEqual(r.stdout.split(), ["eng[old]/reviewer.md"])
+
+    def test_links_are_never_followed_on_any_part_of_the_path(self):
+        self.write(".gemini/agents/x.md", AGENT)
+        self.write("eng/reviewer.md", AGENT)
+        os.symlink(".gemini/agents/x.md", self.root / "alias.md")
+        os.symlink("eng", self.root / "eng2")
+        os.symlink("eng/reviewer.md", self.root / "link.md")
+        self.write(".agent-review-ignore", "link.md\n")
+        for rel in ("alias.md", "eng2/reviewer.md"):
+            with self.subTest(rel):
+                self.assertEqual(self.status(rel), "malformed")
+                self.assertEqual(self.run_tool("stamp", rel).returncode, 2)
+        r = self.run_tool("check", "link.md")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("0 agent definition(s)", r.stdout, "an ignored link is skipped")
+
     def test_structured_fields_keep_their_structure(self):
         base = AGENT.replace("tools: Read, Grep\n", "tools: # read-only\n  - Read\n  - Grep\nmcpServers:\n  github:\n    command: gh\n")
         cases = {
@@ -541,6 +579,13 @@ class TestHook(Repo):
         p.write_text(self.git("show", "side:eng/reviewer.md").stdout)  # take side's version
         self.git("add", "eng/reviewer.md")
         self.assertEqual(self.run_tool("check", "--staged").returncode, 0)
+
+    def test_moving_a_gemini_definition_out_needs_a_review(self):
+        self.commit_unreviewed(".gemini/agents/x.md")
+        (self.root / ".claude/agents").mkdir(parents=True)
+        self.git("mv", ".gemini/agents/x.md", ".claude/agents/x.md")
+        r = self.run_tool("check", "--staged", "--paths-only")
+        self.assertEqual(r.stdout.split(), [".claude/agents/x.md"])
 
     def test_untracked_ignore_file_does_not_hide_staged_agents(self):
         self.write("eng/reviewer.md", AGENT)
