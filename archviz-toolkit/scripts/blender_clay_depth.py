@@ -141,31 +141,38 @@ def add_camera(cam):
     return obj
 
 
-def copy_exclude(src, dst):
-    """Carry the source view layer's excluded collections over, matched by collection."""
-    by_name = {lc.collection.name: lc for lc in src.children}  # names are unique per .blend
-    for lc in dst.children:
-        if lc.collection.name in by_name:
-            lc.exclude = by_name[lc.collection.name].exclude
-            copy_exclude(by_name[lc.collection.name], lc)
+def camera_visible(layer_collection, seen=None):
+    """Objects the source view layer renders to the camera, found by datablock identity, not name.
+
+    Skips excluded, holdout, indirect-only and render-hidden collections, and objects that are render-hidden,
+    holdouts or invisible to the camera, so both passes see exactly what the source scene's camera sees.
+    """
+    seen = [] if seen is None else seen
+    lc = layer_collection
+    if lc.exclude or lc.holdout or lc.indirect_only or lc.collection.hide_render:
+        return seen
+    for o in lc.collection.objects:
+        if not (o.hide_render or o.is_holdout or not o.visible_camera) and not any(o == x for x in seen):
+            seen.append(o)
+    for child in lc.children:
+        camera_visible(child, seen)
+    return seen
 
 
 def own_scene(src):
-    """Render in a new scene this script owns, sharing the source's objects but none of its settings.
+    """Render in a new scene this script owns, holding the source's camera-visible objects but none of its settings.
 
     A loaded .blend's render, output, colour-management, world (fog, volumes) and compositing settings
     stay in its own scene, so they cannot change the passes. Rounds of patching individual settings
     kept missing one; owning the scene removes the class.
     """
+    objs = camera_visible(bpy.context.view_layer.layer_collection)
     dst = bpy.data.scenes.new("archviz")
-    for c in src.collection.children:
-        dst.collection.children.link(c)
-    for o in src.collection.objects:
+    for o in objs:
         dst.collection.objects.link(o)
-    src_layer = bpy.context.view_layer.layer_collection
-    bpy.context.window.scene = dst  # a new scene's layer tree exists only once it is active
-    copy_exclude(src_layer, bpy.context.view_layer.layer_collection)
-    dst.world = bpy.data.worlds.new("archviz")  # no nodes: plain colour, no volume
+    bpy.context.window.scene = dst
+    dst.frame_set(src.frame_current, subframe=src.frame_subframe)  # animated models render as saved
+    dst.world = bpy.data.worlds.new("archviz")  # fresh world: the source's fog and volumes stay behind
     control_output(dst)
     return dst
 
@@ -245,6 +252,7 @@ def render_depth(scene, path):
     layer.material_override = None
     bpy.data.materials.remove(mat)
     scene.render.film_transparent = False
+    scene.render.engine = "BLENDER_WORKBENCH"
     img.file_format, img.color_mode, img.color_depth = "PNG", "RGB", "8"
     scene.render.filepath = str(path.with_name("clay.png"))
     px = px.reshape(h, w, 4)

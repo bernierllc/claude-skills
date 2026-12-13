@@ -375,7 +375,7 @@ class BlenderClayDepth(unittest.TestCase):
     def blend_with(self, name, expr):
         path = self.t / f"{name}.blend"
         subprocess.run([BLENDER, "-b", str(self.t / "scene.blend"), "--python-expr",
-                        f"import bpy; {expr}; bpy.ops.wm.save_as_mainfile(filepath={str(path)!r})"],
+                        f"import bpy, mathutils; {expr}; bpy.ops.wm.save_as_mainfile(filepath={str(path)!r})"],
                        capture_output=True, timeout=300, check=True)
         return path
 
@@ -448,12 +448,42 @@ class BlenderClayDepth(unittest.TestCase):
         self.assertLess(rec["depth_near"], rec["depth_far"])
 
     def test_saved_scene_keeps_clay_settings(self):
+        again = self.t / "again.png"
         expr = ("import bpy; s = bpy.context.scene; "
-                "print('STATE', s.name, s.render.film_transparent, s.render.image_settings.file_format, s.render.filepath)")
+                "print('STATE', s.name, s.render.engine, s.render.film_transparent, s.render.image_settings.file_format, s.render.filepath); "
+                f"s.render.filepath = {str(again)!r}; bpy.ops.render.render(write_still=True)")
         r = subprocess.run([BLENDER, "-b", str(self.t / "scene.blend"), "--python-expr", expr], capture_output=True, text=True, timeout=300)
         state = next(line for line in r.stdout.splitlines() if line.startswith("STATE")).split()
-        self.assertEqual(state[1:4], ["archviz", "False", "PNG"])
-        self.assertTrue(state[4].endswith("clay.png"), state[4])
+        self.assertEqual(state[1:5], ["archviz", "BLENDER_WORKBENCH", "False", "PNG"])
+        self.assertTrue(state[5].endswith("clay.png"), state[5])
+        self.assertEqual(self.pixels(again), self.pixels(self.t / "full/clay.png"), "rendering the saved scene reproduces clay.png")
+
+    def test_animated_model_renders_at_its_saved_frame(self):
+        # Off the frame (500 m up) at frame 1, in place at frame 30, saved at frame 30.
+        path = self.blend_with("animated", "s = bpy.context.scene; ms = [o for o in s.objects if o.type == 'MESH']; "
+                                           "[(setattr(o, 'location', o.location + mathutils.Vector((0, 0, 500))), o.keyframe_insert('location', frame=1), "
+                                           "setattr(o, 'location', o.location - mathutils.Vector((0, 0, 500))), o.keyframe_insert('location', frame=30)) for o in ms]; "
+                                           "s.frame_set(30)")
+        r = run_blender("--model", str(path), "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / "animated"))
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        base, got = (json.loads((self.t / d / "camera.json").read_text()) for d in ("full", "animated"))
+        self.assertAlmostEqual(got["depth_near"], base["depth_near"], places=2)
+        self.assertAlmostEqual(got["depth_far"], base["depth_far"], places=2)
+
+    def test_geometry_the_camera_does_not_see_stays_out(self):
+        move = ("s = bpy.context.scene; c = bpy.data.collections.new('ref'); s.collection.children.link(c); "
+                "meshes = [o for o in s.collection.all_objects if o.type == 'MESH']; "
+                "[(u.objects.unlink(o)) for o in meshes for u in list(o.users_collection)]; "
+                "[c.objects.link(o) for o in meshes]; lc = bpy.context.view_layer.layer_collection.children['ref']")
+        cases = {"holdout": f"{move}; lc.holdout = True",
+                 "indirect": f"{move}; lc.indirect_only = True",
+                 "nocamera": "[setattr(o, 'visible_camera', False) for o in bpy.data.objects if o.type == 'MESH']"}
+        for name, expr in cases.items():
+            with self.subTest(name):
+                path = self.blend_with(name, expr)
+                r = run_blender("--model", str(path), "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / name))
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("depth pass is empty", r.stderr + r.stdout)
 
     def test_depth_range_ignores_occluded_geometry(self):
         # A cube hidden behind the building: it must not stretch the depth range.
