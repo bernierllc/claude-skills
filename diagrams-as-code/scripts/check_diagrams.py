@@ -83,7 +83,6 @@ def extract(path: Path, md) -> list[tuple[str, int, str | None]]:
     if suffix not in MARKDOWN:
         return []
     text = path.read_text(encoding="utf-8")
-    lines = re.split(r"\r\n?|\n", text)  # markdown-it's line breaks; splitlines() also splits on U+2028 etc.
     found: list[tuple[str, int, str | None]] = []
     for t in md.parse(text):
         lang = (t.info.split() or [""])[0].lower() if t.type == "fence" else ""
@@ -91,12 +90,12 @@ def extract(path: Path, md) -> list[tuple[str, int, str | None]]:
             continue
         start, end = t.map
         # CommonMark closes an unclosed fence at the end of its container; for a diagram that is a
-        # broken document (the rest of the section became diagram text), so report it.
-        # CommonMark closer: the fence character, at least as many as the opener, then only blanks.
-        # shortcut: container prefix is stripped loosely (any leading blanks/>), so a 4+-space-indented
-        # closer on a container's last line counts as closed; parse indentation if that ever matters.
-        closer = re.escape(t.markup[0]) + "{%d,}[ \t]*" % len(t.markup)
-        closed = end - start >= 2 and re.fullmatch(closer, lines[end - 1].lstrip(" \t>")) is not None
+        # broken document (the rest of the section became diagram text), so report it. Use the
+        # parser's own decision: the span is opener + body (+ closer), so a closed fence's span is
+        # exactly two lines longer than its body.
+        body = t.content.split("\n")
+        body_lines = len(body) - (1 if body[-1] == "" else 0)
+        closed = end - start - body_lines == 2
         found.append((lang, start + 1, t.content if closed else None))
     return found
 

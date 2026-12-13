@@ -44,7 +44,7 @@ d2 docs/architecture/deploy.d2 docs/architecture/deploy.svg
 mmdc -i docs/architecture/seq.mmd -o docs/architecture/seq.svg
 ```
 
-For a diagram fenced in Markdown: `mmdc` takes the Markdown file itself (`mmdc -i docs/architecture.md -o docs/architecture.md.out.md` writes one SVG per Mermaid fence and a copy of the Markdown that links them); for D2, copy the fence body into a `.d2` file in the same directory as the Markdown, so relative imports still resolve, and render that.
+For a diagram fenced in Markdown: `mmdc` takes the Markdown file itself (`mmdc -i docs/architecture.md -o docs/architecture.out.md` writes one SVG per backtick Mermaid fence and a copy of the Markdown that links them); it skips `~~~mermaid` fences, so copy those into a `.mmd` file and render that. For D2, copy the fence body into a `.d2` file in the same directory as the Markdown, so relative imports still resolve, and render that.
 
 A D2 file with layers, scenarios or steps writes a directory with one SVG per board. Re-render whenever the source changes.
 
@@ -63,7 +63,7 @@ CI runners do not have your skills installed, so commit a copy of the checker (o
 
 ```bash
 d="$(git rev-parse --show-toplevel 2>/dev/null)/.claude/skills/diagrams-as-code"; [ -d "$d" ] || d="$HOME/.claude/skills/diagrams-as-code"
-root="$(git rev-parse --show-toplevel)"
+root="$(git rev-parse --show-toplevel)" &&
 mkdir -p "$root/scripts" && cp "$d/scripts/check_diagrams.py" "$root/scripts/check_diagrams.py"
 ```
 

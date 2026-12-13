@@ -32,6 +32,8 @@ expect 1 "FAIL fixtures/bad/not-a-close.md:1 (mermaid)" -- "${run[@]}" fixtures/
 expect 1 "FAIL fixtures/bad/swallow.md:8 (d2)" -- "${run[@]}" fixtures/bad/swallow.md
 # A tilde closer cannot carry an info string, so this fence never closes.
 expect 1 "FAIL fixtures/bad/tilde-info.md:1 (d2)" -- "${run[@]}" fixtures/bad/tilde-info.md
+# Indented four spaces, the last line is body text, not a closer.
+expect 1 "FAIL fixtures/bad/indented-closer.md:1 (d2)" -- "${run[@]}" fixtures/bad/indented-closer.md
 printf '```mermaid\nflowchart LR\n  A --> B\n' > "$tmp/unclosed.md"
 expect 1 "unclosed code fence" -- "${run[@]}" "$tmp/unclosed.md"
 
