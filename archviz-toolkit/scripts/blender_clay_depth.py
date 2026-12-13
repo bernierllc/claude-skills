@@ -11,12 +11,14 @@ linear between the nearest and farthest geometry), and out/camera.json (the came
 .ifc needs the Bonsai extension enabled in Blender. See SKILL.md for the spec and camera formats.
 """
 import argparse
+from array import array
 import json
 import math
 import sys
 from pathlib import Path
 
 import bpy
+from bpy_extras.object_utils import world_to_camera_view
 from mathutils import Vector
 
 # OBJ and STL carry no axis or unit, so --up and --scale apply to them; glTF and FBX record their own.
@@ -136,16 +138,26 @@ def add_camera(cam):
     scene.camera = obj
     scene.render.resolution_x, scene.render.resolution_y = cam.get("resolution", [1920, 1080])
     scene.render.resolution_percentage = 100
+    # A loaded .blend can carry a render region or pixel aspect that would change the framing camera.json records.
+    scene.render.use_border, scene.render.use_crop_to_border = False, False
+    scene.render.pixel_aspect_x = scene.render.pixel_aspect_y = 1.0
+    scene.render.dither_intensity = 0  # dither noise would shift depth values and fake geometry in an empty frame
+    # A loaded .blend keeps its own output format; the passes are documented as 8-bit RGB PNGs.
+    img = scene.render.image_settings
+    img.file_format, img.color_mode, img.color_depth = "PNG", "RGB", "8"
     return obj
 
 
 def depth_range(cam_obj):
-    view = cam_obj.matrix_world.to_quaternion() @ Vector((0, 0, -1))
-    ds = [(o.matrix_world @ Vector(c) - cam_obj.location).dot(view)
-          for o in bpy.context.scene.objects if o.type == "MESH" and o.visible_get() for c in o.bound_box]
-    ds = [d for d in ds if d > 0]
-    if not ds:
+    scene = bpy.context.scene
+    pts = [world_to_camera_view(scene, cam_obj, o.matrix_world @ Vector(c))
+           for o in scene.objects if o.type == "MESH" and o.visible_get() and not o.hide_render for c in o.bound_box]
+    front = [p for p in pts if p.z > 0]
+    if not front:
         fail("no geometry in front of the camera; check camera location and target")
+    # Prefer corners inside the frame; a mesh that spans the frame can have every corner outside it.
+    framed = [p for p in front if 0 <= p.x <= 1 and 0 <= p.y <= 1] or front
+    ds = [p.z for p in framed]
     near, far = min(ds), max(ds)
     pad = (far - near) * 0.02 or 0.1
     return max(near - pad, 0.0), far + pad
@@ -201,6 +213,12 @@ def render_depth(scene, cam_obj, path):
     scene.render.filepath = str(path)
     bpy.ops.render.render(write_still=True)
     scene.view_layers[0].material_override = None
+    img = bpy.data.images.load(str(path), check_existing=False)
+    px = array("f", [0.0]) * len(img.pixels)
+    img.pixels.foreach_get(px)
+    bpy.data.images.remove(img)
+    if max(px[0::4]) < 2 / 255:
+        fail("depth pass is empty: no rendered geometry in the frame; check camera target and object visibility")
     return near, far
 
 

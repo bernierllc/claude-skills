@@ -106,8 +106,9 @@ def main(argv=None):
         if not path.is_file():
             print(f"gemini_render: no such file: {path}", file=sys.stderr)
             return 1
-    if any(path.resolve() == a.out.resolve() for path, _ in a.image):
-        print(f"gemini_render: {a.out} is also an input image; write each pass to a new file", file=sys.stderr)
+    inputs = {p.resolve() for p, _ in a.image} | ({a.prompt_file.resolve()} if a.prompt_file else set())
+    if {a.out.resolve(), Path(f"{a.out}.json").resolve()} & inputs:
+        print(f"gemini_render: {a.out} or its .json record is also an input; write each pass to a new file", file=sys.stderr)
         return 1
     prompt = a.prompt if a.prompt is not None else a.prompt_file.read_text()
     try:

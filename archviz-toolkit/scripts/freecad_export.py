@@ -30,6 +30,11 @@ def main():
     out = os.path.abspath(out)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     ext = os.path.splitext(out)[1].lower()
+    # Export to a fresh sibling and replace only on success: exporters can return without writing
+    # (IFC without IfcOpenShell), and a stale file at `out` would then pass as new.
+    final, out = out, f"{out}.partial{ext}"
+    if os.path.exists(out):
+        os.remove(out)
     if ext == ".obj":
         import Mesh
         objs = [o for o in doc.Objects if o.Visibility and hasattr(o, "Shape") and not o.Shape.isNull()]
@@ -46,8 +51,9 @@ def main():
     else:
         fail(f"unsupported output {ext}; use .obj or .ifc")
     if not os.path.isfile(out) or not os.path.getsize(out):
-        fail(f"export wrote nothing to {out}")
-    print(f"wrote {out}")
+        fail(f"export wrote nothing to {final} (for IFC, check that IfcOpenShell is available in FreeCAD)")
+    os.replace(out, final)
+    print(f"wrote {final}")
 
 
 main()

@@ -83,7 +83,13 @@ def main(argv=None):
         if not p.is_file():
             print(f"overlay_check: no such file: {p}", file=sys.stderr)
             return 1
-    overlay, diff, coverage, precision = check(Image.open(a.reference), Image.open(a.render), a.tolerance, a.opacity)
+    with Image.open(a.reference) as ref:
+        ref.load()
+    if not edges(flatten(ref).convert("RGB")).histogram()[255]:
+        print("overlay_check: the reference has no edges, so there is nothing to score; check the file and crop", file=sys.stderr)
+        return 1
+    with Image.open(a.render) as render:
+        overlay, diff, coverage, precision = check(ref, render, a.tolerance, a.opacity)
     a.out_dir.mkdir(parents=True, exist_ok=True)
     overlay.save(a.out_dir / "overlay.png")
     diff.save(a.out_dir / "diff.png")

@@ -132,6 +132,16 @@ class OverlayCheck(unittest.TestCase):
             self.assertTrue(Path(t, "chk/overlay.png").is_file() and Path(t, "chk/diff.png").is_file())
 
 
+    def test_edgeless_reference_is_unscorable(self):
+        with tempfile.TemporaryDirectory() as t:
+            Image.new("RGB", (200, 100), "white").save(f"{t}/ref.png")
+            facade([70]).save(f"{t}/ren.png")
+            err = io.StringIO()
+            with redirect_stderr(err), redirect_stdout(io.StringIO()):
+                rc = overlay_check.main([f"{t}/ref.png", f"{t}/ren.png", f"{t}/chk", "--min-coverage", "1"])
+            self.assertEqual(rc, 1)
+            self.assertIn("no edges", err.getvalue())
+
 # Response shape from the Interactions API docs (https://aistudio.google.com/docs/image-generation,
 # read 2026-12-13). Not yet validated against a live call: no key in CI. Re-check on a docs change.
 PNG = base64.b64encode(b"\x89PNG fake").decode()
@@ -238,6 +248,17 @@ class GeminiRender(unittest.TestCase):
         self.assertEqual(rc, 1)
         call.assert_not_called()
 
+    def test_refuses_to_overwrite_the_prompt_file(self):
+        out = Path(self.t, "pass.png")
+        prompt = Path(f"{out}.json")
+        prompt.write_text("Render it.")
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k"}), \
+                mock.patch.object(gemini_render, "call", return_value=DOC_RESPONSE) as call, redirect_stderr(io.StringIO()):
+            rc = gemini_render.main([str(out), "--prompt-file", str(prompt)])
+        self.assertEqual(rc, 1)
+        call.assert_not_called()
+        self.assertEqual(prompt.read_text(), "Render it.")
+
     def test_unsupported_image_type(self):
         img = Path(self.t) / "a.tif"
         img.write_bytes(b"x")
@@ -298,6 +319,48 @@ class BlenderClayDepth(unittest.TestCase):
         r = run_blender("--massing", str(self.t / "bad.json"), "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / "bad"))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("wall 9", r.stderr + r.stdout)
+
+    def test_blend_saved_as_jpeg_still_writes_png(self):
+        jpeg = self.t / "jpeg.blend"
+        expr = ("import bpy; bpy.context.scene.render.image_settings.file_format = 'JPEG'; "
+                f"bpy.ops.wm.save_as_mainfile(filepath={str(jpeg)!r})")
+        subprocess.run([BLENDER, "-b", str(self.t / "scene.blend"), "--python-expr", expr],
+                       capture_output=True, timeout=300, check=True)
+        r = run_blender("--model", str(jpeg), "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / "jpeg"))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        for name in ("clay.png", "depth.png"):
+            self.assertEqual((self.t / "jpeg" / name).read_bytes()[:4], b"\x89PNG", name)
+
+    def blend_with(self, name, expr):
+        path = self.t / f"{name}.blend"
+        subprocess.run([BLENDER, "-b", str(self.t / "scene.blend"), "--python-expr",
+                        f"import bpy; {expr}; bpy.ops.wm.save_as_mainfile(filepath={str(path)!r})"],
+                       capture_output=True, timeout=300, check=True)
+        return path
+
+    def test_saved_render_region_does_not_change_framing(self):
+        path = self.blend_with("region", "r = bpy.context.scene.render; r.use_border = r.use_crop_to_border = True; "
+                                         "r.border_max_x = 0.5; r.pixel_aspect_x = 2.0")
+        r = run_blender("--model", str(path), "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / "region"))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        for name in ("clay.png", "depth.png"):
+            with Image.open(self.t / "region" / name) as im:
+                self.assertEqual(im.size, (960, 540), name)
+
+    def test_geometry_hidden_from_render_fails(self):
+        path = self.blend_with("hidden", "[setattr(o, 'hide_render', True) for o in bpy.data.objects if o.type == 'MESH']")
+        r = run_blender("--model", str(path), "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / "hidden"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no geometry in front of the camera", r.stderr + r.stdout)
+
+    def test_geometry_outside_the_frame_fails(self):
+        # In front of the camera (positive depth) but outside a narrow 100 mm frame.
+        cam = dict(json.loads((FIXTURES / "camera.json").read_text()), target=[22, 10, 1.6], lens_mm=100, shift_y=0)
+        Path(self.t / "aside.json").write_text(json.dumps(cam))
+        r = run_blender("--massing", str(FIXTURES / "massing.json"), "--camera", str(self.t / "aside.json"),
+                        "--out", str(self.t / "aside"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("depth pass is empty", r.stderr + r.stdout)
 
     def test_opening_outside_its_storey_fails(self):
         base = json.loads((FIXTURES / "massing.json").read_text())
