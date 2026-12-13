@@ -15,12 +15,14 @@ for this skill and asks for `aec install skill archviz-toolkit` when it is missi
 Resolve the scripts directory once per session: the folder holding the `SKILL.md` you loaded. For an aec install that is:
 
 ```bash
-d="$(git rev-parse --show-toplevel 2>/dev/null)/.claude/skills/archviz-toolkit"
-[ -f "$d/SKILL.md" ] || d="$HOME/.claude/skills/archviz-toolkit"   # project install, else global
+d="$HOME/.claude/skills/archviz-toolkit"   # global install
+if top="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -f "$top/.claude/skills/archviz-toolkit/SKILL.md" ]; then
+  d="$top/.claude/skills/archviz-toolkit"   # a project install wins
+fi
 S="$d/scripts"
 ```
 
-When your harness loaded this file from somewhere else, set `d` to that folder instead, so the instructions and the scripts are one copy.
+When your harness loaded this file from somewhere else, set `d` to that folder instead and then `S="$d/scripts"`, so the instructions and the scripts are one copy.
 
 | Agent step | Script | Needs |
 |---|---|---|
