@@ -20,7 +20,6 @@ import base64
 import binascii
 import hashlib
 import json
-import mimetypes
 import os
 import sys
 import urllib.error
@@ -41,15 +40,18 @@ def image_arg(text):
     return Path(path), role.strip()
 
 
+MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+
+
 def build_request(model, images, prompt, aspect=None, size=None):
     """Return (body, labeled_prompt). images is [(path, role)]."""
     labels = "\n".join(f"Image {i}: {role}." for i, (_, role) in enumerate(images, 1))
     text = f"{labels}\n\n{prompt}" if labels else prompt
     inputs = []
     for path, _ in images:
-        mime = mimetypes.guess_type(path.name)[0]
-        if mime not in ("image/png", "image/jpeg", "image/webp"):
-            raise ValueError(f"{path}: use PNG, JPEG or WebP (got {mime or 'unknown type'})")
+        mime = MIME.get(path.suffix.lower())
+        if not mime:
+            raise ValueError(f"{path}: use PNG, JPEG or WebP")
         inputs.append({"type": "image", "mime_type": mime, "data": base64.b64encode(path.read_bytes()).decode()})
     inputs.append({"type": "text", "text": text})
     fmt = {"type": "image", "mime_type": "image/png"}

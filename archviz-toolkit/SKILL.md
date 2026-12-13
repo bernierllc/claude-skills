@@ -60,7 +60,7 @@ range and Blender version). `--save` keeps the scene so the user can adjust it i
 
 **Massing spec** (from a plan, when no 3D model exists). Metres; footprint points in plan order;
 wall `i` runs from point `i` to point `i+1`; `offset` is measured along the wall from its start point;
-`storey` is 0-based; `sill` is above that storey's floor.
+`storey` is 0-based; `sill` is above that storey's floor. Each opening must fit inside its wall and its storey (`sill + height <= floor_height`); the script fails otherwise, so model a double-height opening as one opening per storey.
 
 ```json
 {
