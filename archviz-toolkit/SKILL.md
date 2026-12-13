@@ -39,9 +39,9 @@ uv run "$S/prep_drawing.py" elevation.png work/linework.png \
 - `--crop` keeps one view; `--mask` (repeatable, source coordinates) blanks title blocks, dimension strings and legends the model would otherwise render as objects.
 - `work/linework.png` is black lines on white: the reference image, and the input to a control model's own Canny or lineart preprocessor. `work/edges.png` is a thresholded edge map, white on black, for a quick look; condition a control pipeline on its own preprocessor's output, not on this file.
 - Inputs are 8-bit PNG, JPEG, TIFF, BMP, GIF, WebP or PPM; 16-bit, float and other formats are refused (here and in `overlay_check.py`): export the drawing as an 8-bit PNG or JPEG. Images are read upright as viewers show them (EXIF rotation applied), so `--crop` and `--mask` coordinates are as you see the image.
-- A drawing with light lines on a dark background (a CAD model-space export) needs `--invert`; without it the linework comes out white on black.
+- A drawing with light lines on a dark background (a CAD model-space export) needs `--invert`; without it the linework comes out white on black. Transparent margins stay white either way.
 - Raise `--threshold` (default 200) for faint pencil scans; lower it when hatching survives as grey mush.
-- `--despeckle N` removes every dark mark thinner than N px, rounded up to odd, and that includes thin lines. Use it only on scans whose lines are thicker than N; open the linework afterwards.
+- `--despeckle N` removes every dark mark thinner than N px, rounded up to odd, and that includes thin lines. The window is square, so a sloped line (a roof pitch) goes when its width is under about 1.4 x N: keep N below the thinnest line width divided by 1.5, and open the linework afterwards.
 
 ## 2. Clay render and depth pass (Blender)
 

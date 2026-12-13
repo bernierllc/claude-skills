@@ -149,6 +149,22 @@ class PrepDrawing(unittest.TestCase):
         with Image.open(d / "l.png") as out:
             self.assertEqual((out.getpixel((2, 2)), out.getpixel((10, 20))), (255, 0))
 
+    def test_invert_keeps_transparent_margins_white(self):
+        img = Image.new("RGBA", (80, 60), (0, 0, 0, 0))
+        ImageDraw.Draw(img).rectangle((10, 10, 70, 50), fill=(0, 0, 0, 255), outline=(255, 255, 255, 255), width=2)
+        line, _ = prep_drawing.prep(img, invert=True)
+        self.assertEqual(line.getpixel((2, 2)), 255, "transparent margin white")
+        self.assertEqual(line.getpixel((40, 30)), 255, "dark drawing background white")
+        self.assertEqual(line.getpixel((10, 30)), 0, "wall line black")
+
+    def test_despeckle_guidance_keeps_sloped_lines(self):
+        # SKILL.md: keep N below the thinnest line width divided by 1.5; the square window takes sloped lines sooner.
+        for n, kept in ((5, True), (7, False)):
+            img = Image.new("RGB", (100, 100), "white")
+            ImageDraw.Draw(img).line((10, 10, 90, 90), fill="black", width=8)
+            line, _ = prep_drawing.prep(img, min_size=n)
+            self.assertEqual(line.getpixel((50, 50)) == 0, kept, n)
+
     def test_high_bit_images_are_refused(self):
         for mode, bg in (("I", 60000), ("F", 0.9)):
             with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "8-bit"):

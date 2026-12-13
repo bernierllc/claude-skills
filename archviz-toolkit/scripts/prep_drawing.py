@@ -29,7 +29,7 @@ def box(text):
 
 def prep(img, crop=None, masks=(), threshold=200, min_size=0, invert=False):
     """Return (linework, edges): linework is black lines on white, edges white on black."""
-    g = ImageOps.grayscale(flatten(img))
+    g = ImageOps.grayscale(flatten(img, "black" if invert else "white"))  # transparency takes the background's colour
     if invert:  # light lines on a dark background (a CAD model-space export)
         g = ImageOps.invert(g)
     # Masks are in source coordinates, so blank them before cropping.
@@ -59,7 +59,8 @@ def main(argv=None):
     ap.add_argument("--invert", action="store_true", help="the drawing has light lines on a dark background")
     ap.add_argument("--threshold", type=int, default=200, help="0-255; pixels darker become lines (default 200)")
     ap.add_argument("--despeckle", type=int, default=0, help="remove dark marks thinner than N px, rounded up to odd (hatching, scan noise); "
-                         "lines that thin go too, so keep N below the line width")
+                         "lines that thin go too, and the window is square, so a sloped line goes when its width is "
+                         "under about 1.4 x N: keep N below the thinnest line width divided by 1.5")
     ap.add_argument("--edges", type=Path, help="also write a thresholded edge map for a quick look; for a control pipeline run the "
                          "control model's own Canny/lineart preprocessor on the linework instead")
     a = ap.parse_args(argv)

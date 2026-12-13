@@ -30,11 +30,11 @@ def open_drawing(path):
     return ImageOps.exif_transpose(img)  # a phone or scanner JPEG stores its rotation in EXIF
 
 
-def flatten(img):
-    """Composite transparency onto white; a CAD export's transparent background would otherwise read as black."""
+def flatten(img, background="white"):
+    """Composite transparency onto the drawing's background colour; a CAD export's transparent margin would otherwise read as black."""
     if is_high_bit(img):
         raise ValueError(HIGH_BIT)
     if img.mode in ("RGBA", "LA") or "transparency" in img.info:  # alpha, palette or PNG colour-key transparency
         img = img.convert("RGBA")
-        return Image.alpha_composite(Image.new("RGBA", img.size, "white"), img).convert("RGB")
+        return Image.alpha_composite(Image.new("RGBA", img.size, background), img).convert("RGB")
     return img
