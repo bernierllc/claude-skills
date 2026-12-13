@@ -22,7 +22,7 @@ fi
 S="$d/scripts"
 ```
 
-Either way, set `d` and `S` in the same shell call, then use the resolved absolute scripts path (echo `$S` once) in every later call, since a harness may run each call in a fresh shell.
+Either way, set `d` and `S` in the same shell call, then use the resolved absolute paths (echo `$d` and `$S` once) in every later call, since a harness may run each call in a fresh shell.
 
 | Agent step | Script | Needs |
 |---|---|---|
@@ -166,7 +166,7 @@ over the images, these records, `camera.json`, the massing spec or model, and th
 ## Verify the skill
 
 ```bash
-uv run --with pillow python -B -m unittest discover -s "$d/tests" -v
+uv run --with pillow python -B -m unittest discover -s "<skill folder>/tests" -v   # the absolute $d from above
 ```
 
 Blender, Bonsai and FreeCAD tests skip when those are not installed; CI runs the rest.

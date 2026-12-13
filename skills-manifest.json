@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-13T22:34:17.992829+00:00",
+  "generatedAt": "2026-12-13T22:36:18.610922+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.1.0",
@@ -28,7 +28,7 @@
       "version": "1.0.0",
       "description": "Use when producing AI renderings of buildings from architectural drawings (plans, elevations, sections, sketches, 3D models) and mood boards, as the Architectural Visualization Specialist agent does. Scripts that clean drawings into linework and control edge maps, build quick massing and render clay and depth passes from a fixed camera in Blender (IFC through Bonsai), convert FreeCAD models, overlay a render on its reference to catch moved or invented openings, and optionally call the Gemini image API (Nano Banana) with the user's own key, writing a handover record per image.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:7dba192bcdf64e90641a578d48a192213a8e8f4c632b026218ae4c056f419b8a"
+      "contentDigest": "sha256:8aca7d99620251225d810976f0e38876be18d1bbf14d657f2de695acb6e7b076"
     },
     "artifacts-builder": {
       "version": "1.2.0",
