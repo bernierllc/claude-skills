@@ -53,7 +53,7 @@ def visible_shapes(objs, seen):
         seen.add(o.Name)
         if o.hasExtension("App::GroupExtension") and not o.isDerivedFrom("PartDesign::Body"):
             yield from visible_shapes(o.Group, seen)  # App::Part and groups: their Shape repeats the children's
-        elif hasattr(o, "Shape") and not o.Shape.isNull():
+        elif hasattr(o, "Shape") and not o.Shape.isNull() and o.Shape.Faces:  # a mesh needs faces: wires, sketches, points stay out
             yield o
 
 
@@ -63,7 +63,7 @@ def export(doc, ext, staged, final):
         tops = [o for o in doc.Objects if not o.getParentGroup() and not o.getParentGeoFeatureGroup()]
         objs = list(visible_shapes(tops, set()))
         if not objs:
-            fail("no visible objects with a shape")
+            fail("no visible objects with faces (wires, sketches and points do not export to OBJ)")
         world = []  # Mesh.export uses each object's own placement, which drops the App::Part containers above it
         for o in objs:
             shape = o.Shape.copy()
@@ -78,6 +78,8 @@ def export(doc, ext, staged, final):
             import exportIFC  # FreeCAD 0.21
         roots = [o for o in doc.Objects if not o.InList]
         exportIFC.export(roots, staged)
+    if ext == ".obj" and os.path.isfile(staged) and not any(l.startswith("f ") for l in open(staged)):
+        fail(f"export wrote no faces to {final}; the previous file is unchanged")
     if not os.path.isfile(staged) or not os.path.getsize(staged):
         fail(f"export wrote nothing to {final} (for IFC, check that IfcOpenShell is available in FreeCAD)")
     os.replace(staged, final)

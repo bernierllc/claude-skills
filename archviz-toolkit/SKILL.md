@@ -111,7 +111,7 @@ ARCHVIZ_IN=house.FCStd ARCHVIZ_OUT=work/house.ifc freecadcmd "$S/freecad_export.
 ```
 
 Prefer `.ifc` when the model uses the BIM workbench (walls, windows, storeys survive); `.obj` for plain
-Part geometry. OBJ exports every visible object with a shape, once; objects inside a hidden group or App::Part stay out, as do origin axes and planes; each lands where its containers place it. `freecadcmd` treats extra arguments as
+Part geometry. OBJ exports every visible object with a shape, once; objects inside a hidden group or App::Part stay out, as do origin axes and planes; OBJ carries solids and surfaces only, so wires, sketches and points are skipped, and a model with no faces fails without touching an existing export; each lands where its containers place it. `freecadcmd` treats extra arguments as
 files to open, so paths go in the environment. On macOS it is
 `/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd`. Install: `brew install --cask freecad`.
 

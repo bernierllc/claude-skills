@@ -165,6 +165,14 @@ class PrepDrawing(unittest.TestCase):
             line, _ = prep_drawing.prep(img, min_size=n)
             self.assertEqual(line.getpixel((50, 50)) == 0, kept, n)
 
+    def test_despeckle_clears_marks_at_the_border(self):
+        img = Image.new("RGB", (40, 40), "white")
+        ImageDraw.Draw(img).rectangle((0, 0, 39, 1), fill="black")  # a 2 px stripe along the top edge
+        ImageDraw.Draw(img).rectangle((10, 10, 29, 29), fill="black")  # a solid mark that stays
+        line, _ = prep_drawing.prep(img, min_size=3)
+        self.assertEqual(line.crop((0, 0, 40, 2)).getextrema(), (255, 255), "the border stripe is a speck like any other")
+        self.assertEqual(line.getpixel((20, 20)), 0)
+
     def test_high_bit_images_are_refused(self):
         for mode, bg in (("I", 60000), ("F", 0.9)):
             with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "8-bit"):
@@ -648,6 +656,15 @@ class BlenderClayDepth(unittest.TestCase):
         rec = json.loads((self.t / "flat/camera.json").read_text())
         self.assertLess(rec["depth_near"], rec["depth_far"])
 
+    def test_camera_json_records_the_camera_blender_used(self):
+        cam = {"location": [6, -25, 4.5], "target": [6, 0, 4.5], "lens_mm": 0.5, "resolution": [160, 90]}
+        Path(self.t / "tinylens.json").write_text(json.dumps(cam))
+        r = run_blender("--massing", str(FIXTURES / "massing.json"), "--camera", str(self.t / "tinylens.json"),
+                        "--out", str(self.t / "tinylens"))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        rec = json.loads((self.t / "tinylens/camera.json").read_text())
+        self.assertEqual((rec["lens_mm"], rec["type"], rec["shift_x"], rec["resolution"]), (1.0, "PERSP", 0.0, [160, 90]))
+
     def test_shallow_relief_spans_the_depth_range(self):
         spec = {"floor_height": 3.0, "storeys": 3, "footprint": [[0, 0], [12, 0], [12, 8], [0, 8]]}
         Path(self.t / "relief.json").write_text(json.dumps(spec))
@@ -956,6 +973,31 @@ doc.saveAs(os.environ["ARCHVIZ_FCSTD"])
         self.assertEqual({round(v[0]) for v in nested}, {29990, 30000})
         self.assertEqual({round(v[1]) for v in nested}, {3000, 3010})
         self.assertLess(max(v[0] for v in verts), 40000, "the hidden part stays out")
+
+    def test_obj_skips_wires_and_refuses_a_model_without_faces(self):
+        mk = self.t / "wires.py"
+        mk.write_text("""
+import FreeCAD, Part, os
+doc = FreeCAD.newDocument("wires")
+wire = doc.addObject("Part::Feature", "Wire"); wire.Shape = Part.makeLine(FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(90000, 0, 0))
+if os.environ["ARCHVIZ_BOX"] == "1":
+    doc.addObject("Part::Box", "Box")
+doc.recompute()
+doc.saveAs(os.environ["ARCHVIZ_FCSTD"])
+""")
+        out = self.t / "wires.obj"
+        for box in ("1", "0"):
+            self.fcstd = self.t / f"wires{box}.FCStd"
+            subprocess.run([FREECAD, str(mk)], env=dict(os.environ, ARCHVIZ_FCSTD=str(self.fcstd), ARCHVIZ_BOX=box), capture_output=True, timeout=300)
+            r = self.export(out)
+            if box == "1":
+                self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+                before = out.read_text()
+                verts = [ln for ln in before.splitlines() if ln.startswith("v ")]
+                self.assertEqual(len(set(verts)), 8, "the box only; the wire stays out")
+            else:
+                self.assertNotEqual(r.returncode, 0, "a model with only a wire has nothing to mesh")
+                self.assertEqual(out.read_text(), before, "the previous export is untouched")
 
     def test_unsupported_output(self):
         r = self.export(self.t / "house.dwg")

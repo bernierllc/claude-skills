@@ -142,7 +142,14 @@ def add_camera(cam):
     scene.camera = obj
     scene.render.resolution_x, scene.render.resolution_y = cam.get("resolution", [1920, 1080])
     scene.render.resolution_percentage = 100
-    return obj
+    # What Blender actually uses: it clamps values (lens_mm below 1 renders at 1).
+    used = {"type": data.type, "shift_x": round(data.shift_x, 4), "shift_y": round(data.shift_y, 4),
+            "resolution": [scene.render.resolution_x, scene.render.resolution_y]}
+    if data.type == "ORTHO":
+        used["ortho_scale"] = round(data.ortho_scale, 4)
+    else:
+        used["lens_mm"] = round(data.lens, 4)
+    return used
 
 
 def camera_visible(view_layer, layer_collection=None, seen=None):
@@ -331,7 +338,7 @@ def main():
     else:
         load_model(a.model, a.up, a.scale)
     scene = own_scene(bpy.context.scene)
-    add_camera(cam)
+    cam = dict(cam, **add_camera(cam))
     a.out.mkdir(parents=True, exist_ok=True)
     out = a.out.resolve()
     names = ("clay.png", "depth.png", "camera.json")
