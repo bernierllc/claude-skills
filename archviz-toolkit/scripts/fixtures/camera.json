@@ -1,0 +1,7 @@
+{
+  "location": [22, -18, 1.6],
+  "target": [6, 4, 1.6],
+  "lens_mm": 28,
+  "shift_y": 0.15,
+  "resolution": [960, 540]
+}
