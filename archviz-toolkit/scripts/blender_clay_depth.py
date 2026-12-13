@@ -74,10 +74,21 @@ def ifc_offset():
     from bonsai.bim.ifc import IfcStore
     m = ifcopenshell.util.unit.calculate_unit_scale(IfcStore.get_file())  # metres per project unit
     off = [round(v * m, 4) for v in (float(g.blender_offset_x), float(g.blender_offset_y), float(g.blender_offset_z))]
-    turned = (float(g.blender_x_axis_abscissa), float(g.blender_x_axis_ordinate)) != (1.0, 0.0)
-    print(f"blender_clay_depth: Bonsai moved this georeferenced IFC by -{off} m{' and rotated it' if turned else ''}; "
-          "camera.json coordinates are Blender's, so subtract that offset from IFC coordinates")
-    return {"ifc_offset_m": off, "ifc_rotated": turned}
+    axis = [float(g.blender_x_axis_abscissa), float(g.blender_x_axis_ordinate)]
+    print(f"blender_clay_depth: Bonsai moved this georeferenced IFC by -{off} m"
+          f"{f' and turned it to x axis {axis}' if axis != [1.0, 0.0] else ''}; to give the camera in IFC "
+          'coordinates, add "ifc_coordinates": true to the camera JSON')
+    return {"ifc_offset_m": off, "ifc_x_axis": axis}
+
+
+def ifc_camera(cam, loaded):
+    """The camera with location and target moved from IFC coordinates (metres) into the frame Bonsai loaded the model in."""
+    if not loaded:
+        return cam  # no false origin: IFC and Blender coordinates agree
+    from ifcopenshell.util.geolocation import enh2xyz  # the transform Bonsai applies on import
+    to = lambda p: [float(v) for v in enh2xyz(*map(float, p), *loaded["ifc_offset_m"], *loaded["ifc_x_axis"])]  # noqa: E731
+    return dict(cam, ifc_location=cam["location"], ifc_target=cam["target"],
+                location=to(cam["location"]), target=to(cam["target"]))
 
 
 def signed_area(pts):
@@ -173,7 +184,7 @@ def add_camera(cam):
     scene.render.resolution_x, scene.render.resolution_y = cam.get("resolution", [1920, 1080])
     scene.render.resolution_percentage = 100
     # What Blender actually uses: it clamps values (lens_mm below 1 renders at 1).
-    f = lambda v: float(f"{v:.6g}")  # noqa: E731  Blender stores float32: 6 significant digits are exact
+    f = float  # Blender's own values, unrounded, so replaying camera.json reproduces the camera exactly
     used = {"type": data.type, "shift_x": f(data.shift_x), "shift_y": f(data.shift_y),
             "resolution": [scene.render.resolution_x, scene.render.resolution_y]}
     if data.type == "ORTHO":
@@ -312,7 +323,7 @@ def render_depth(scene, path):
     hit = alpha > 0  # any coverage: a wall thinner than half a pixel still shows in clay
     if not hit.any():
         fail("depth pass is empty: no rendered geometry in the frame; check camera location, target and object visibility "
-             "(for a georeferenced IFC, use the offset printed above)")
+             "(for a georeferenced IFC, see the offset note above)")
     z = px[..., 0] / np.where(hit, alpha, 1.0)  # Blender stores premultiplied colour; edge pixels are partly background
     near, far = float(z[hit].min()), float(z[hit].max())
     span = far - near
@@ -365,18 +376,22 @@ def main():
         if not p.is_file():
             fail(f"no such file: {p}")
     cam = json.loads(a.camera.read_text())
+    if cam.get("ifc_coordinates") and not (a.model and a.model.suffix.lower() == ".ifc"):
+        fail('"ifc_coordinates" applies to a --model .ifc only')
     loaded = None
     if a.massing:
         build_massing(json.loads(a.massing.read_text()))
     else:
         if a.model.suffix.lower() not in (".obj", ".stl") and (a.up is not None or a.scale is not None):
             fail(f"--up and --scale apply to .obj and .stl only; {a.model.suffix} records its own axes and units")
-        if a.save and a.save.resolve() == a.model.resolve():
+        if a.save and os.path.exists(a.save) and os.path.samefile(a.save, a.model):
             fail("--save would overwrite the source model; save to another path")
         if a.scale is not None and not a.scale > 0:  # also refuses nan
             fail(f"--scale must be positive, not {a.scale:g}")
         loaded = load_model(a.model, a.up or "Y", 1.0 if a.scale is None else a.scale)
     scene = own_scene(bpy.context.scene)
+    if cam.get("ifc_coordinates"):
+        cam = ifc_camera(cam, loaded)
     cam = dict(cam, **add_camera(cam), **(loaded or {}))
     a.out.mkdir(parents=True, exist_ok=True)
     out = a.out.resolve()

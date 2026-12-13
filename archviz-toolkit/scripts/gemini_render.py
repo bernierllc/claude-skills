@@ -19,6 +19,7 @@ import argparse
 import base64
 import binascii
 import hashlib
+import http.client
 import json
 import os
 import signal
@@ -157,8 +158,8 @@ def main(argv=None):
         print(json.dumps(shown, indent=2))
         return 0
 
-    key = os.environ.get("GEMINI_API_KEY", "").strip()  # a pasted key often carries a trailing newline
-    if key and not (key.isascii() and key.isprintable() and " " not in key):
+    key = os.environ.get("GEMINI_API_KEY", "")
+    if key and not (key.isascii() and key.isprintable() and not any(c.isspace() for c in key)):
         print("gemini_render: GEMINI_API_KEY has spaces or control characters; ask the user to set it again "
               "with only the key. Do not print or echo it.", file=sys.stderr)
         return 2
@@ -207,7 +208,11 @@ def publish(a, body, key, hashes, text, out_fh, rec_fh):
     try:
         resp = call(body, key)
     except urllib.error.HTTPError as e:
-        print(f"gemini_render: HTTP {e.code}: {e.read().decode(errors='replace')[:2000]}", file=sys.stderr)
+        try:
+            why = e.read().decode(errors="replace")[:2000]
+        except (OSError, http.client.HTTPException) as body_err:  # the error body itself was cut off
+            why = f"(body unreadable: {type(body_err).__name__})"
+        print(f"gemini_render: HTTP {e.code}: {why}", file=sys.stderr)
         return 1
     except urllib.error.URLError as e:
         print(f"gemini_render: request failed: {e.reason}", file=sys.stderr)
@@ -215,7 +220,7 @@ def publish(a, body, key, hashes, text, out_fh, rec_fh):
     except TimeoutError:
         print("gemini_render: timed out waiting for the response", file=sys.stderr)
         return 1
-    except (OSError, ValueError) as e:  # connection reset mid-read, or a body that is not JSON
+    except (OSError, ValueError, http.client.HTTPException) as e:  # connection reset mid-read, or a body that is not JSON
         print(f"gemini_render: the response could not be read ({type(e).__name__})", file=sys.stderr)
         return 1
     if not isinstance(resp, dict):

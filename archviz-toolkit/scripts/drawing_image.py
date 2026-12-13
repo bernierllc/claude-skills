@@ -1,4 +1,7 @@
 """Shared by prep_drawing.py and overlay_check.py: open a drawing and flatten its transparency."""
+import os
+from pathlib import Path
+
 from PIL import Image, ImageOps
 
 HIGH_BIT = "16-bit and float images are not supported; export the drawing as an 8-bit PNG or JPEG"
@@ -16,6 +19,14 @@ def is_high_bit(img):
             return True
     return (img.mode.startswith("I") or img.mode == "F" or any(";16" in str(t.args) for t in tiles)
             or (img.format == "PPM" and any(isinstance(v, int) and v > 255 for t in tiles for v in t.args[1:])))
+
+
+def same_file(a, b):
+    """True when two paths would name one file: through symlinks, hard links and a case-insensitive disk."""
+    if os.path.exists(a) and os.path.exists(b):
+        return os.path.samefile(a, b)
+    # shortcut: two new names that differ only in case count as one, which refuses a rare valid pair on a case-sensitive disk.
+    return str(Path(a).resolve()).casefold() == str(Path(b).resolve()).casefold()
 
 
 def open_drawing(path):

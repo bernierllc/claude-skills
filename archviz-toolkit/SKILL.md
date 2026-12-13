@@ -90,6 +90,8 @@ Keep `location` and `target` at the same height and use `shift_y` to frame the b
 verticals vertical (two-point perspective). `"type": "ORTHO"` with `ortho_scale` gives a straight-on
 elevation view. The script fails when the render shows no geometry (camera facing away, model outside the frame or hidden from render).
 
+A georeferenced `.ifc` (coordinates far from the origin) is moved near the origin by Bonsai on import, and turned when its site or building is rotated, so a camera in the IFC's own coordinates sees nothing; the script prints the offset. Add `"ifc_coordinates": true` to give `location` and `target` in the IFC's coordinates (metres): the script converts them with Bonsai's own transform. `camera.json` then records the Blender values used, the originals as `ifc_location` and `ifc_target`, and Bonsai's `ifc_offset_m` and `ifc_x_axis`. The key applies to `--model` `.ifc` only.
+
 From a `.blend`, both passes show the geometry the first render-enabled view layer sends to the camera, at the saved frame: excluded, render-hidden, holdout, shadow-catcher, indirect-only and camera-invisible objects stay out. The passes are about shape, so:
 
 - Materials are ignored: a transparent or alpha-masked object renders solid. Hide it from render to leave it out.
@@ -111,7 +113,7 @@ ARCHVIZ_IN=house.FCStd ARCHVIZ_OUT=work/house.ifc freecadcmd "$S/freecad_export.
 ```
 
 Prefer `.ifc` when the model uses the BIM workbench (walls, windows, storeys survive); `.obj` for plain
-Part geometry. OBJ exports every visible object with a shape, once; objects inside a hidden group or App::Part stay out, as do origin axes and planes; OBJ carries solids, surfaces and meshes (imported STL or scans), App::Link copies included; wires, sketches, points and Arch spaces (room volumes) are skipped, an object that fails to recompute stops the export, and a model with no faces fails without touching an existing export; each lands where its containers place it. `freecadcmd` treats extra arguments as
+Part geometry. OBJ exports every visible object with a shape, once; objects inside a hidden group or App::Part stay out, as do origin axes and planes; OBJ carries solids, surfaces and meshes (imported STL or scans), App::Link copies included; wires, sketches, points and Arch spaces (room volumes) are skipped, a visible object that fails to recompute stops the export (a hidden one is skipped with the rest), and a model with no faces fails without touching an existing export; each lands where its containers place it. `freecadcmd` treats extra arguments as
 files to open, so paths go in the environment. On macOS it is
 `/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd`. Install: `brew install --cask freecad`.
 
@@ -147,7 +149,7 @@ python3 "$S/gemini_render.py" renders/pass1.png \
 - Edit passes: pass the previous output as Image 1 with a role like "the previous pass: change only what the prompt says", and write to a new output path: the script never overwrites, so an existing output or record is refused before the call.
 - `--dry-run` prints the request with image data elided: no key, no spend. Use it to show the user what will be sent.
 - Default model `gemini-nano-banana-3` via the Interactions API (`Api-Revision: 2026-05-20`), checked 2026-12-13. Models change: confirm on the docs page before promising a feature, and pass `--model` to use another.
-- Exit 2: no key set, or a key with spaces or control characters (the key is never printed). Exit 1: anything else, with one line saying why: an existing output, an unreadable or empty prompt, an input that is not PNG, JPEG or WebP (judged by its bytes), an HTTP or network error, or no image returned (the API's error or status, the model's text and the interaction id are printed). The API refuses oversized requests with an HTTP error; downscale large scans before sending them.
+- Exit 2: no key set, or a key with any whitespace or control character, a trailing newline included (the key is never printed). Exit 1: anything else, with one line saying why: an existing output, an unreadable or empty prompt, an input that is not PNG, JPEG or WebP (judged by its bytes), an HTTP or network error, or no image returned (the API's error or status, the model's text and the interaction id are printed). The API refuses oversized requests with an HTTP error; downscale large scans before sending them.
 
 ## 6. Handover record
 

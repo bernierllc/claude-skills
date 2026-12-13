@@ -4,16 +4,19 @@
 """
 import base64
 import hashlib
+import http.client
 import io
 import json
 import os
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -239,6 +242,21 @@ class PrepDrawingEdges(unittest.TestCase):
         with Image.open(self.src) as im:
             self.assertEqual(im.size, (400, 300), "source untouched")
 
+    def test_hard_links_and_case_aliases_count_as_the_source(self):
+        link = self.t / "link.png"
+        os.link(self.src, link)
+        cases = [[str(self.src), str(link)], [str(self.src), str(self.t / "new.png"), "--edges", str(self.t / "NEW.png")]]
+        if (self.t / "ELEV.png").exists():  # a case-insensitive disk, as macOS and Windows default to
+            cases.append([str(self.src), str(self.t / "ELEV.png")])
+        for args in cases:
+            with self.subTest(args=args):
+                self.assertEqual(quiet(prep_drawing.main, args), 1)
+        with Image.open(self.src) as im:
+            self.assertEqual(im.size, (400, 300), "source untouched")
+
+    def test_despeckle_has_no_hidden_ceiling(self):
+        self.assertEqual(quiet(prep_drawing.main, [str(self.src), str(self.t / "l.png"), "--despeckle", "500"]), 0)
+
     def test_oversized_scan_fails_with_a_message(self):
         err = io.StringIO()
         with mock.patch.object(Image, "MAX_IMAGE_PIXELS", 1000), redirect_stderr(err), redirect_stdout(io.StringIO()):
@@ -336,18 +354,32 @@ class GeminiRender(unittest.TestCase):
                 self.assertNotIn("secret", err)
                 call.assert_not_called()
 
-    def test_key_with_a_trailing_newline_is_trimmed(self):
-        rc, _, call = self.run_main([str(Path(self.t, "o.png")), "--prompt", "p"], key="k-ok\n", return_value=DOC_RESPONSE)
-        self.assertEqual(rc, 0)
-        self.assertEqual(call.call_args.args[1], "k-ok")
+    def test_key_with_whitespace_at_either_end_is_refused(self):
+        for key in ("k-secret\n", " k-secret", "k-secret\t", "k-secret "):
+            with self.subTest(key=repr(key)):
+                rc, err, call = self.run_main([str(Path(self.t, "o.png")), "--prompt", "p"], key=key, return_value=DOC_RESPONSE)
+                self.assertEqual(rc, 2)
+                self.assertNotIn("secret", err)
+                call.assert_not_called()
 
     def test_network_and_json_failures_exit_1_on_one_line(self):
-        for boom in (ConnectionResetError("reset"), json.JSONDecodeError("x", "doc", 0), TimeoutError()):
+        for boom in (ConnectionResetError("reset"), json.JSONDecodeError("x", "doc", 0), TimeoutError(),
+                     http.client.IncompleteRead(b"x")):
             with self.subTest(boom=type(boom).__name__):
                 rc, err, _ = self.run_main([str(Path(self.t, "o.png")), "--prompt", "p"], side_effect=boom)
                 self.assertEqual(rc, 1)
                 self.assertNotIn("Traceback", err)
+                self.assertEqual(len(err.strip().splitlines()), 1, err)
                 self.assertFalse(Path(self.t, "o.png").exists())
+
+    def test_http_error_with_a_truncated_body_exits_1_on_one_line(self):
+        boom = urllib.error.HTTPError("u", 503, "busy", {}, None)
+        self.addCleanup(boom.close)  # else its ResourceWarning lands in a later test's stderr
+        with mock.patch.object(boom, "read", side_effect=http.client.IncompleteRead(b"x")):
+            rc, err, _ = self.run_main([str(Path(self.t, "o.png")), "--prompt", "p"], side_effect=boom)
+        self.assertEqual(rc, 1)
+        self.assertIn("HTTP 503", err)
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
 
     def test_error_response_says_why(self):
         rc, err, _ = self.run_main([str(Path(self.t, "o.png")), "--prompt", "p"],
@@ -635,7 +667,8 @@ def run_blender(*args):
 MAKE_IFC = """
 import sys, numpy as np
 from ifcopenshell.api import root, unit, context, geometry, spatial, aggregate, project
-ox, oy, path = float(sys.argv[-3]), float(sys.argv[-2]), sys.argv[-1]
+args = sys.argv[sys.argv.index("--") + 1:]  # ox oy path [turn degrees]
+ox, oy, path, turn = float(args[0]), float(args[1]), args[2], float(args[3]) if len(args) > 3 else 0.0
 f = project.create_file()
 proj = root.create_entity(f, ifc_class="IfcProject", name="p")
 unit.assign_unit(f)
@@ -645,7 +678,9 @@ site = root.create_entity(f, ifc_class="IfcSite", name="s")
 aggregate.assign_object(f, relating_object=proj, products=[site])
 wall = root.create_entity(f, ifc_class="IfcWall", name="w")
 spatial.assign_container(f, relating_structure=site, products=[wall])
-m = np.eye(4); m[0][3], m[1][3] = ox, oy
+c, s = np.cos(np.radians(turn)), np.sin(np.radians(turn))
+m = np.eye(4); m[0][0], m[0][1], m[1][0], m[1][1] = c, -s, s, c; m[0][3], m[1][3] = ox, oy
+geometry.edit_object_placement(f, product=site, matrix=m.copy(), is_si=True)
 geometry.edit_object_placement(f, product=wall, matrix=m, is_si=True)
 rep = geometry.add_wall_representation(f, context=body, length=12, height=9, thickness=8)
 geometry.assign_representation(f, product=wall, representation=rep)
@@ -736,7 +771,8 @@ class BlenderClayDepth(unittest.TestCase):
         (self.t / "camfar.json").write_text(json.dumps(far))
         r = run_blender("--model", str(ifc), "--camera", str(self.t / "camfar.json"), "--out", str(self.t / "far1"))
         self.assertEqual(r.returncode, 1, r.stdout[-2000:] + r.stderr[-2000:])
-        self.assertIn("use the offset printed above", r.stderr)
+        self.assertIn("see the offset note above", r.stderr)
+        self.assertIn('"ifc_coordinates": true', r.stdout)
         note = re.search(r"moved this georeferenced IFC by -\[([^\]]+)\] m", r.stdout)
         self.assertIsNotNone(note, r.stdout[-2000:])
         off = [float(v) for v in note.group(1).split(",")]
@@ -748,6 +784,49 @@ class BlenderClayDepth(unittest.TestCase):
         r = run_blender("--model", str(ifc), "--camera", str(self.t / "camnear.json"), "--out", str(self.t / "far2"))
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
         self.assertEqual(json.loads((self.t / "far2/camera.json").read_text())["ifc_offset_m"], off)
+        # Or the camera stays in IFC coordinates and the script moves it, keeping the originals.
+        (self.t / "camifc.json").write_text(json.dumps(dict(far, ifc_coordinates=True)))
+        r = run_blender("--model", str(ifc), "--camera", str(self.t / "camifc.json"), "--out", str(self.t / "far3"))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        rec = json.loads((self.t / "far3/camera.json").read_text())
+        self.assertEqual(rec["ifc_location"], far["location"])
+        for a, b in zip(rec["location"], near["location"]):
+            self.assertAlmostEqual(a, b, places=3)
+        # A non-IFC model refuses the flag rather than ignoring it.
+        r = run_blender("--massing", str(FIXTURES / "massing.json"), "--camera", str(self.t / "camifc.json"),
+                        "--out", str(self.t / "far4"))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("ifc_coordinates", r.stderr)
+
+    def test_rotated_georeferenced_ifc_takes_ifc_coordinates(self):
+        # A site turned 90 degrees: subtracting the offset alone would aim the camera wrong; ifc_coordinates does not.
+        mk = self.t / "mkifc.py"
+        mk.write_text(MAKE_IFC)
+        ifc = self.t / "turned.ifc"
+        r = subprocess.run([BLENDER, "-b", "--python-exit-code", "1", "-P", str(mk), "--", "500000", "5000000", str(ifc), "90"],
+                           capture_output=True, text=True, timeout=600)
+        if "No module named 'ifcopenshell'" in r.stderr:
+            self.skipTest("Bonsai not enabled in Blender")
+        self.assertTrue(ifc.is_file(), r.stderr[-2000:])
+        # The unturned test's camera, turned 90 degrees about the wall's origin with the model.
+        cam = {"location": [500018, 5000022, 4], "target": [499996, 5000006, 4], "resolution": [320, 180],
+               "ifc_coordinates": True}
+        (self.t / "camturned.json").write_text(json.dumps(cam))
+        r = run_blender("--model", str(ifc), "--camera", str(self.t / "camturned.json"), "--out", str(self.t / "turned"))
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        rec = json.loads((self.t / "turned/camera.json").read_text())
+        self.assertNotEqual(rec["ifc_x_axis"], [1.0, 0.0], "Bonsai turned the model")
+        with Image.open(self.t / "turned/depth.png") as d:
+            self.assertGreater(d.convert("L").getextrema()[1], 0, "the camera sees the wall")
+
+    def test_fractional_camera_values_round_trip(self):
+        cam = dict(json.loads((FIXTURES / "camera.json").read_text()), shift_x=0.12345678)
+        (self.t / "camfrac.json").write_text(json.dumps(cam))
+        r = run_blender("--massing", str(FIXTURES / "massing.json"), "--camera", str(self.t / "camfrac.json"),
+                        "--out", str(self.t / "frac"))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        shift = json.loads((self.t / "frac/camera.json").read_text())["shift_x"]
+        self.assertEqual(shift, struct.unpack("f", struct.pack("f", 0.12345678))[0], "the float32 Blender stored, not a 6-digit rounding")
 
     def test_geometry_check_catches_a_missing_window(self):
         spec = json.loads((FIXTURES / "massing.json").read_text())

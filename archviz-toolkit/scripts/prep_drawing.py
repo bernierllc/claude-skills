@@ -16,7 +16,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
-from drawing_image import flatten, open_drawing  # noqa: E402  (sibling script)
+from drawing_image import flatten, open_drawing, same_file  # noqa: E402  (sibling script)
 
 
 def box(text):
@@ -32,8 +32,8 @@ def box(text):
 def int_range(lo, hi):
     def parse(text):
         v = int(text)
-        if not lo <= v <= hi:
-            raise argparse.ArgumentTypeError(f"must be {lo}-{hi}")
+        if v < lo or (hi is not None and v > hi):
+            raise argparse.ArgumentTypeError(f"must be {lo}-{hi}" if hi is not None else f"must be {lo} or more")
         return v
     return parse
 
@@ -73,7 +73,7 @@ def main(argv=None):
                     help="x0,y0,x1,y1 to blank (title block, dimensions, legend); repeatable")
     ap.add_argument("--invert", action="store_true", help="the drawing has light lines on a dark background")
     ap.add_argument("--threshold", type=int_range(0, 255), default=200, help="0-255; pixels darker become lines (default 200)")
-    ap.add_argument("--despeckle", type=int_range(0, 99), default=0, help="remove dark marks thinner than N px, rounded up to odd (hatching, scan noise); "
+    ap.add_argument("--despeckle", type=int_range(0, None), default=0, help="remove dark marks thinner than N px, rounded up to odd (hatching, scan noise); "
                          "lines that thin go too, and the window is square, so a sloped line goes when its width is "
                          "under about 1.4 x N: keep N below the thinnest line width divided by 1.5")
     ap.add_argument("--edges", type=Path, help="also write a thresholded edge map for a quick look; for a control pipeline run the "
@@ -82,8 +82,8 @@ def main(argv=None):
     if not a.src.is_file():
         print(f"prep_drawing: no such file: {a.src}", file=sys.stderr)
         return 1
-    outs = [p.resolve() for p in (a.out, a.edges) if p]
-    if a.src.resolve() in outs or len(set(outs)) < len(outs):
+    paths = [p for p in (a.src, a.out, a.edges) if p]
+    if any(same_file(x, y) for i, x in enumerate(paths) for y in paths[i + 1:]):
         print("prep_drawing: the source, the linework and --edges must be three different files", file=sys.stderr)
         return 1
     try:
