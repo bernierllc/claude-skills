@@ -411,9 +411,12 @@ def merge_heads():
 
 
 def diffed_files(diff_args, rev, base, parents=()):
-    """(path, bytes at rev or LINK for a symlink, [prior texts]) for each .md file whose content changed in
-    `git diff diff_args`: added, copied, modified or renamed. Priors are the file at base (None when added, there is
-    no base, or the old path was excluded at base by base's own rules) and in each extra merge parent (likewise)."""
+    """(path, bytes at rev or LINK for a symlink, [prior texts], path, [former texts]) for each .md file whose content
+    changed in `git diff diff_args` (added, copied, modified or renamed) or that a changed ignore file stopped
+    excluding. Priors are the file at base (None when added, there is no base, or the old path was excluded at base by
+    base's own rules) and in each extra merge parent (likewise): an identical prior excuses a bookkeeping-only change.
+    Former texts are the entries spelled the same in the other Unicode form on those sides that are gone from this
+    side: they only make the check stricter (an agent there that no longer parses is malformed), never excuse it."""
     # T: a symlink or submodule replaced by a regular file (or back) is a content change too
     toks = git("diff", "--name-status", "-M", "-z", "--diff-filter=ACMRT", *diff_args).split("\0")
     entries, i = [], 0
@@ -430,22 +433,15 @@ def diffed_files(diff_args, rev, base, parents=()):
     base_rules, parent_rules = (ignore_rules(base, False) if base else []), [ignore_rules(p, False) for p in parents]
     rules, here = ignore_rules(rev), modes(rev)
     base_modes, parent_modes = (modes(base) if base else ({}, {})), [modes(p) for p in parents]
+    if base is not None and base_rules is not None and base_rules != rules:
+        # unchanged files the ignore change stopped excluding: checked as new (prior() finds them excluded at base)
+        changed = {new for new, _, _ in entries}
+        entries += [(p, p, True) for p in sorted(here[0]) if p.endswith(".md") and p not in changed
+                    and excluded(p, base_rules) and not excluded(p, rules)]
 
-    def respelled(side, claimed=frozenset()):
-        """{new path: old path} for names respelled in the other Unicode form: the one entry gone from `side` and the
-        one entry new on this side that share a spelling. Twins, or a name git already paired as a rename, are never
-        guessed between, so no old entry is the baseline of two new ones."""
-        olds, news = {}, {}
-        for p in side[0]:
-            if p not in here[0] and p not in claimed:
-                olds.setdefault(git_spelling(p), []).append(p)
-        for p in here[0]:
-            if p not in side[0] and p not in claimed:
-                news.setdefault(git_spelling(p), []).append(p)
-        return {n[0]: olds[s][0] for s, n in news.items() if len(n) == 1 and len(olds.get(s, ())) == 1}
-
-    renamed = {p for new, old, _ in entries if old != new for p in (old, new)}
-    base_respelled, parent_respelled = respelled(base_modes, renamed), [respelled(m) for m in parent_modes]
+    def former(side, r_rules, path):
+        """Texts of the entries on `side` spelled like `path` in the other Unicode form and gone from this side."""
+        return [prior(side, r_rules, p) for p in side[1].get(git_spelling(path), ()) if p != path and p not in here[0]]
 
     def prior(side, r_rules, path):
         mode, oid = side[0].get(path, (None, None))
@@ -460,18 +456,17 @@ def diffed_files(diff_args, rev, base, parents=()):
         if skipped(new, rules) or mode == "160000":  # never read what is not checked (a submodule is no file)
             continue
         if in_gemini(new):
-            out.append((new, None, [], new))  # noted, never read
+            out.append((new, None, [], new, []))  # noted, never read
             continue
         if oid is None:
             die(f"cannot read {new} at {rev or 'the index'}")
         text = LINK if mode == "120000" else blob(oid)
-        if added:  # respelled in the other Unicode form: git reports a deletion and an addition
-            old = base_respelled.get(new)
-        priors = [None if old is None or base is None else prior(base_modes, base_rules, old)]
-        for m, r, pairs in zip(parent_modes, parent_rules, parent_respelled):
-            p = new if new in m[0] else pairs.get(new)
-            priors.append(None if p is None else prior(m, r, p))
-        out.append((new, text, priors, new))
+        priors = [None if added or base is None else prior(base_modes, base_rules, old)]
+        priors += [prior(m, r, new) for m, r in zip(parent_modes, parent_rules)]
+        formerly = former(base_modes, base_rules, new) if added and base is not None else []
+        for m, r in zip(parent_modes, parent_rules):
+            formerly += former(m, r, new) if new not in m[0] else []
+        out.append((new, text, priors, new, formerly))
     return out
 
 
@@ -613,13 +608,13 @@ def cmd_check(args):
         for rel in select(args.paths, args.all, root, base):
             why, p, shown = eligibility(rel, base, patterns), base / rel, os.path.relpath(base / rel, cwd)
             if why in ("gemini", "link"):  # noted or reported below, never opened
-                files.append((shown, None if why == "gemini" else LINK, [], rel))
+                files.append((shown, None if why == "gemini" else LINK, [], rel, []))
             elif why is None:  # "missing": a tracked file deleted in the working tree has nothing to check
-                files.append((shown, p.read_bytes(), [], rel))
+                files.append((shown, p.read_bytes(), [], rel, []))
     else:
         die("check needs --staged, --since REF, --all or at least one PATH")
     rows = []
-    for path, text, priors, rel in files:
+    for path, text, priors, rel, formerly in files:
         if skipped(rel, patterns):
             continue
         if in_gemini(rel):
@@ -639,7 +634,8 @@ def cmd_check(args):
         except FrontmatterError as exc:  # it has `name` and `description` keys, so it is meant to be an agent
             agent, problem, broken = None, str(exc), True
         if not agent:
-            if prior_agents and not broken:  # was an agent before this change: must not slip through as "not one"
+            was = prior_agents or any(map(read_agent_or_none, formerly))
+            if was and not broken:  # was an agent before this change: must not slip through as "not one"
                 broken, problem = True, f"{path}: " + ("not UTF-8" if content is None else
                                                        "no longer parses as an agent definition (frontmatter delimiters, name, description)")
             if broken:

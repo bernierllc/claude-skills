@@ -950,7 +950,7 @@ class TestHook(Repo):
         self.assertEqual(self.run_tool("check", "--staged").returncode, 0)
 
     @unittest.skipUnless(sys.platform == "darwin", "git precomposes Unicode names only on macOS")
-    def test_a_merge_that_respells_a_parent_file_in_nfc_passes_when_identical(self):
+    def test_a_merge_that_respells_a_parent_file_in_nfc_is_checked_as_new(self):
         import unicodedata
         nfc = "eng/caf\u00e9.md"
         nfd = unicodedata.normalize("NFD", nfc)
@@ -968,8 +968,8 @@ class TestHook(Repo):
         self.git("mv", "eng/tmp.md", nfc)
         self.git("config", "core.precomposeUnicode", "true")
         self.assertIn(nfc, self.git("ls-files", "-z", "eng").stdout.split("\0"))
-        r = self.run_tool("check", "--staged")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = self.run_tool("check", "--staged", "--paths-only")
+        self.assertEqual(r.stdout.split(), [nfc], "the parent's other spelling never excuses it")
 
     def cacheinfo(self, path, text):
         oid = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.root, input=text, capture_output=True,
@@ -1050,6 +1050,35 @@ class TestHook(Repo):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertEqual(len(r.stdout.split()), 1, r.stdout)
         self.git("commit", "-qnm", "two spellings")
+        self.assertEqual(self.run_tool("check", "--since", "HEAD^").returncode, 1)
+
+    @unittest.skipUnless(sys.platform == "darwin", "git precomposes Unicode names only on macOS")
+    def test_an_addition_beside_a_rename_of_its_other_spelling_is_checked(self):
+        import unicodedata
+        nfc = "eng/caf\u00e9.md"
+        nfd = unicodedata.normalize("NFD", nfc)
+        self.git("config", "core.precomposeUnicode", "false")
+        self.write(nfd, AGENT)
+        self.git("add", "-A")
+        self.git("commit", "-qnm", "an unreviewed decomposed name")
+        self.git("mv", nfd, "eng/archive.txt")
+        self.cacheinfo(nfc, AGENT.replace("version: 1.0.0", "version: 1.0.1"))
+        self.git("config", "core.precomposeUnicode", "true")
+        r = self.run_tool("check", "--staged", "--paths-only")
+        self.assertEqual(r.stdout.split(), [nfc], r.stderr)
+        self.git("commit", "-qnm", "renamed away and re-added")
+        self.assertEqual(self.run_tool("check", "--since", "HEAD^").returncode, 1)
+
+    def test_removing_an_ignore_entry_checks_the_files_it_hid(self):
+        self.write(".agent-review-ignore", "eng/hidden.md\n")
+        self.git("add", ".agent-review-ignore")
+        self.commit_unreviewed("eng/hidden.md")
+        self.write(".agent-review-ignore", "# nothing ignored\n")
+        self.git("add", ".agent-review-ignore")
+        r = self.run_tool("check", "--staged", "--paths-only")
+        self.assertEqual(r.stdout.split(), ["eng/hidden.md"], r.stderr)
+        self.assertNotEqual(self.commit("unignore").returncode, 0)
+        self.git("commit", "-qnm", "unignore")
         self.assertEqual(self.run_tool("check", "--since", "HEAD^").returncode, 1)
 
     def test_running_the_tool_writes_no_bytecode_into_the_skill(self):
