@@ -1,0 +1,218 @@
+"""Tests for agent_review.py and the pre-commit hook in hooks.json, against real git repos."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SKILL = Path(__file__).resolve().parent.parent
+CACHE_DAY = "2026-12-13"
+
+AGENT = """---
+name: Code Reviewer
+description: >
+  Reviews code changes for correctness. Use after code is written.
+version: 1.0.0
+author: someone
+tools: Read, Grep
+---
+
+# Code Reviewer
+
+Review the diff and report findings.
+"""
+
+# What agency-agents' add-metadata.py does to the same file: re-wraps the
+# description, adds contributors, bumps the version. Not a content change.
+AGENT_METADATA_REWRITE = """---
+name: Code Reviewer
+description: >
+  Reviews code changes for correctness.   Use after code is written.
+version: 1.0.1
+author: someone
+contributors:
+  - "someone-else"
+tools: Read, Grep
+---
+Review the diff and report findings.
+""".replace("---\nReview", "---\n\n# Code Reviewer\n\nReview")
+
+
+class Repo(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        self.skill = self.root / ".claude/skills/agent-definition-reviewer"
+        shutil.copytree(SKILL, self.skill, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        self.set_cache(CACHE_DAY, CACHE_DAY)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "t@example.com")
+        self.git("config", "user.name", "t")
+        self.git("config", "commit.gpgsign", "false")
+        (self.root / "README.md").write_text("# not an agent\n")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "init")
+        self.env = {**os.environ, "AGENT_REVIEW_TODAY": CACHE_DAY}
+
+    def set_cache(self, version, checked):
+        cache = self.skill / "guidance/cache.md"
+        text = cache.read_text()
+        lines = text.split("\n")
+        for i, line in enumerate(lines[:5]):
+            if line.startswith("version:"):
+                lines[i] = f"version: {version}"
+            if line.startswith("checked:"):
+                lines[i] = f"checked: {checked}"
+        cache.write_text("\n".join(lines))
+
+    def git(self, *args, check=True):
+        return subprocess.run(["git", *args], cwd=self.root, capture_output=True, text=True, check=check)
+
+    def run_tool(self, *args, today=CACHE_DAY):
+        env = {**os.environ, "AGENT_REVIEW_TODAY": today}
+        return subprocess.run([sys.executable, "-I", str(self.skill / "scripts/agent_review.py"), *args],
+                              cwd=self.root, capture_output=True, text=True, env=env)
+
+    def write(self, rel, text):
+        p = self.root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        return p
+
+    def status(self, rel):
+        out = self.run_tool("check", rel).stdout
+        return out.split()[0]
+
+
+class TestCheckAndStamp(Repo):
+    def test_unstamped_agent_is_unreviewed_and_non_agents_are_ignored(self):
+        self.write("eng/reviewer.md", AGENT)
+        self.write("docs/guide.md", "---\ntitle: Guide\n---\nnot an agent\n")
+        r = self.run_tool("check", "--all")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("unreviewed eng/reviewer.md", r.stdout.replace("  ", " ").replace("  ", " "))
+        self.assertNotIn("guide.md", r.stdout)
+        self.assertNotIn("SKILL.md", r.stdout)
+
+    def test_stamp_makes_ok_and_does_not_change_the_hash(self):
+        p = self.write("eng/reviewer.md", AGENT)
+        self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 0)
+        text = p.read_text()
+        self.assertIn(f"reviewed_against: agent-guidance/{CACHE_DAY}\n", text)
+        self.assertIn("reviewed_hash: sha256:", text)
+        self.assertTrue(text.endswith("Review the diff and report findings.\n"), "body untouched")
+        self.assertEqual(self.status("eng/reviewer.md"), "ok")
+        # stamping again replaces the lines instead of adding more
+        self.run_tool("stamp", "eng/reviewer.md")
+        self.assertEqual(p.read_text().count("reviewed_hash:"), 1)
+        self.assertEqual(p.read_text(), text)
+
+    def test_body_or_description_edit_is_changed(self):
+        p = self.write("eng/reviewer.md", AGENT)
+        self.run_tool("stamp", "eng/reviewer.md")
+        p.write_text(p.read_text().replace("report findings", "fix everything"))
+        self.assertEqual(self.status("eng/reviewer.md"), "changed")
+        self.run_tool("stamp", "eng/reviewer.md")
+        p.write_text(p.read_text().replace("Use after code is written.", "Use always."))
+        self.assertEqual(self.status("eng/reviewer.md"), "changed")
+
+    def test_tools_edit_is_changed(self):
+        p = self.write("eng/reviewer.md", AGENT)
+        self.run_tool("stamp", "eng/reviewer.md")
+        p.write_text(p.read_text().replace("tools: Read, Grep", "tools: Read, Grep, Bash"))
+        self.assertEqual(self.status("eng/reviewer.md"), "changed")
+
+    def test_metadata_script_rewrite_is_not_a_change(self):
+        p = self.write("eng/reviewer.md", AGENT)
+        self.run_tool("stamp", "eng/reviewer.md")
+        stamp = [l for l in p.read_text().split("\n") if l.startswith("reviewed_")]
+        p.write_text(AGENT_METADATA_REWRITE.replace("tools: Read, Grep\n", "tools: Read, Grep\n" + "\n".join(stamp) + "\n"))
+        self.assertEqual(self.status("eng/reviewer.md"), "ok")
+
+    def test_older_stamp_is_outdated_in_bulk_but_not_blocking_at_commit(self):
+        self.write("eng/reviewer.md", AGENT)
+        self.run_tool("stamp", "eng/reviewer.md")
+        self.set_cache("2027-01-20", "2027-01-20")
+        r = self.run_tool("check", "--all", today="2027-01-20")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("outdated", r.stdout)
+        self.git("add", "eng/reviewer.md")
+        self.assertEqual(self.run_tool("check", "--staged", today="2027-01-20").returncode, 0)
+
+    def test_paths_only_lists_just_the_work(self):
+        self.write("a/one.md", AGENT)
+        self.write("a/two.md", AGENT.replace("Code Reviewer", "Other"))
+        self.run_tool("stamp", "a/one.md")
+        r = self.run_tool("check", "--paths-only", "a")
+        self.assertEqual(r.stdout.split(), ["a/two.md"])
+
+
+class TestCache(Repo):
+    def test_stale_cache_blocks_stamp_and_is_named_in_check(self):
+        self.write("eng/reviewer.md", AGENT)
+        r = self.run_tool("stamp", "eng/reviewer.md", today="2027-01-12")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("refresh it before stamping", r.stderr)
+        self.assertNotIn("reviewed_hash", (self.root / "eng/reviewer.md").read_text())
+        r = self.run_tool("check", "eng/reviewer.md", today="2027-01-12")
+        self.assertIn("refresh it first", r.stdout)
+        self.assertEqual(self.run_tool("cache", today="2027-01-12").returncode, 1)
+        self.assertEqual(self.run_tool("cache", today="2027-01-11").returncode, 0, "29 days is not stale")
+
+    def test_checked_moves_only_checked_and_changed_moves_both(self):
+        self.run_tool("cache", "--checked", today="2027-02-01")
+        text = (self.skill / "guidance/cache.md").read_text()
+        self.assertIn("version: 2026-12-13\n", text)
+        self.assertIn("checked: 2027-02-01\n", text)
+        self.run_tool("cache", "--checked", "--changed", today="2027-02-02")
+        text = (self.skill / "guidance/cache.md").read_text()
+        self.assertIn("version: 2027-02-02\n", text)
+        self.assertIn("checked: 2027-02-02\n", text)
+
+
+class TestHook(Repo):
+    def setUp(self):
+        super().setUp()
+        cmd = json.loads((SKILL / "hooks.json").read_text())["git"][0]["command"]
+        hook = self.root / ".git/hooks/pre-commit"
+        hook.write_text("#!/bin/sh\n" + cmd + "\n")
+        hook.chmod(0o755)
+
+    def commit(self, msg="change"):
+        return subprocess.run(["git", "commit", "-q", "-m", msg], cwd=self.root, capture_output=True, text=True, env=self.env)
+
+    def test_hook_blocks_unreviewed_then_passes_after_stamp(self):
+        self.write("eng/reviewer.md", AGENT)
+        self.git("add", "eng/reviewer.md")
+        r = self.commit()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("need a review", r.stderr)
+        self.run_tool("stamp", "eng/reviewer.md")
+        self.git("add", "eng/reviewer.md")
+        self.assertEqual(self.commit().returncode, 0)
+
+    def test_hook_reads_the_index_not_the_working_tree(self):
+        p = self.write("eng/reviewer.md", AGENT)
+        self.git("add", "eng/reviewer.md")
+        self.run_tool("stamp", "eng/reviewer.md")  # stamped on disk, not staged
+        self.assertNotEqual(self.commit().returncode, 0)
+
+    def test_hook_ignores_commits_without_agent_files(self):
+        self.write("notes.txt", "x")
+        self.git("add", "notes.txt")
+        self.assertEqual(self.commit().returncode, 0)
+
+    def test_hook_blocks_when_the_checker_is_missing(self):
+        shutil.rmtree(self.skill)
+        self.write("notes.txt", "x")
+        self.git("add", "-A")
+        r = self.commit()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("aec install skill agent-definition-reviewer", r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
