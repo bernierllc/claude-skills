@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-13T17:44:03.231724+00:00",
+  "generatedAt": "2026-12-13T17:56:54.684221+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.1.0",
@@ -90,9 +90,9 @@
     },
     "diagrams-as-code": {
       "version": "1.0.0",
-      "description": "Use when creating, editing or reviewing software or systems architecture diagrams (C4 context/container views, sequence, state, ER, data-flow, deployment) in a repo, or when a Mermaid or D2 diagram fails to render. Keeps diagrams as Mermaid or D2 source next to the code, compiles every diagram (standalone .mmd/.d2 files and ```mermaid/```d2 fences in Markdown) with the real renderer through scripts/check_diagrams.py, and renders SVGs for hosts that cannot render the source. Never generate architecture diagrams with an image model.",
+      "description": "Use when creating, editing or reviewing software or systems architecture diagrams (C4 context/container views, sequence, state, ER, data-flow, deployment) in a repo, or when a Mermaid or D2 diagram fails to render. Keeps diagrams as Mermaid or D2 source next to the code, compiles every diagram (standalone .mmd/.d2 files and ```mermaid/```d2 fences in Markdown) with the real renderer through scripts/check_diagrams.py, and shows how to render SVGs with the renderers for hosts that cannot render the source. Never generate architecture diagrams with an image model.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:bb8a62607d6b62a76d3f4e1c93a266e38be09463b6f299a950d390ace29c3b76"
+      "contentDigest": "sha256:8b8727055ef2b3f6a0b10718c174fbd88b0f0707be997bfedb205107015efcf8"
     },
     "gslides": {
       "version": "1.1.0",

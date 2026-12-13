@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Selftest for check_diagrams.py. Needs mmdc and d2. Exits non-zero naming the first broken case.
+# Selftest for check_diagrams.py. Needs mmdc, d2, git, and uv or pipx (for markdown-it-py).
+# Exits non-zero naming the first broken case.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 check="$here/check_diagrams.py"
 for t in mmdc d2 git; do command -v "$t" >/dev/null || { echo "selftest: $t not installed (see SKILL.md Install)" >&2; exit 2; }; done
+if command -v uv >/dev/null; then run=(uv run -q "$check"); elif command -v pipx >/dev/null; then run=(pipx run "$check")
+else echo "selftest: needs uv or pipx to run check_diagrams.py with markdown-it-py" >&2; exit 2; fi
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 fail() { echo "selftest: $*" >&2; exit 1; }
 # expect <exit code> <text the output must contain or ""> -- <command...>
@@ -15,36 +18,36 @@ expect() {
 }
 
 cd "$here"
-# Good fixtures compile, including list-item and blockquote fences, D2 imports, D2 layers, and two
-# names that differ only in characters a flat file name would squash.
-expect 0 "" -- python3 "$check" fixtures/good
+# Good fixtures compile: list-item and blockquote fences, D2 imports, D2 boards with and without a
+# root board. A ```mermaid inside a ````markdown example, an HTML comment or an indented code block
+# is not a diagram, so 11 diagrams, not 14.
+expect 0 "11/11 diagrams compiled" -- "${run[@]}" fixtures/good
+expect 0 "no Mermaid or D2 diagrams found" -- "${run[@]}" fixtures/good/not-diagrams.md
 # Each bad fixture fails with exit 1 at the diagram's own file:line (a crash would not match).
-expect 1 "FAIL fixtures/bad/broken.d2:1 (d2)" -- python3 "$check" fixtures/bad/broken.d2
-expect 1 "FAIL fixtures/bad/doc.md:3 (mermaid)" -- python3 "$check" fixtures/bad/doc.md
-expect 1 "FAIL fixtures/bad/list-item.md:3 (mermaid)" -- python3 "$check" fixtures/bad/list-item.md
-expect 1 "FAIL fixtures/bad/not-a-close.md:1 (mermaid)" -- python3 "$check" fixtures/bad/not-a-close.md
-# The ```mermaid inside the ````markdown example is not checked: 2 diagrams in containers.md, not 3.
-expect 0 "2/2 diagrams compiled" -- python3 "$check" fixtures/good/containers.md
-
-# --render-to mirrors source paths, keeps both colliding names and writes layers as a directory.
-expect 0 "" -- python3 "$check" --render-to "$tmp/svg" fixtures/good
-for f in doc.md-L3.svg doc.md-L8.svg seq.mmd.svg deploy.d2.svg containers.md-L5.svg containers.md-L12.svg \
-  imports/main.d2.svg imports/lib.d2.svg imports/doc.md-L3.svg "names/a b.d2.svg" names/a_b.d2.svg \
-  layers.d2/index.svg layers.d2/detail.svg; do
-  [ -s "$tmp/svg/fixtures/good/$f" ] || fail "missing render $f; got:"$'\n'"$(cd "$tmp/svg" && find . -type f)"
-done
+expect 1 "FAIL fixtures/bad/broken.d2:1 (d2)" -- "${run[@]}" fixtures/bad/broken.d2
+expect 1 "FAIL fixtures/bad/doc.md:3 (mermaid)" -- "${run[@]}" fixtures/bad/doc.md
+expect 1 "FAIL fixtures/bad/list-item.md:3 (mermaid)" -- "${run[@]}" fixtures/bad/list-item.md
+expect 1 "FAIL fixtures/bad/not-a-close.md:1 (mermaid)" -- "${run[@]}" fixtures/bad/not-a-close.md
+# The list closes the four-backtick example, so the broken top-level D2 fence after it is checked.
+expect 1 "FAIL fixtures/bad/swallow.md:8 (d2)" -- "${run[@]}" fixtures/bad/swallow.md
+printf '```mermaid\nflowchart LR\n  A --> B\n' > "$tmp/unclosed.md"
+expect 1 "unclosed code fence" -- "${run[@]}" "$tmp/unclosed.md"
 
 # Usage errors exit 2: a PATH that does not exist, and no PATH outside a git repo.
-expect 2 "no such file" -- python3 "$check" fixtures/does-not-exist
-mkdir "$tmp/nogit"; (cd "$tmp/nogit" && GIT_CEILING_DIRECTORIES="$tmp" expect 2 "not in a git repo" -- python3 "$check")
+expect 2 "no such file" -- "${run[@]}" fixtures/does-not-exist
+mkdir "$tmp/nogit"; (cd "$tmp/nogit" && GIT_CEILING_DIRECTORIES="$tmp" expect 2 "not in a git repo" -- "${run[@]}")
 
-# No PATH: scans the whole repo from a subdirectory, and skips tracked files deleted from disk.
-repo="$tmp/repo"; mkdir -p "$repo/sub"; cp fixtures/bad/doc.md "$repo/broken.md"; cp fixtures/good/seq.mmd "$repo/gone.mmd"
+# No PATH: scans the whole repo from a subdirectory (repo path ends in a space), and skips tracked
+# files deleted from disk.
+repo="$tmp/repo "; mkdir -p "$repo/sub"; cp fixtures/bad/doc.md "$repo/broken.md"; cp fixtures/good/seq.mmd "$repo/gone.mmd"
 git -C "$repo" init -q && git -C "$repo" add -A && git -C "$repo" -c user.name=t -c user.email=t@t commit -qm t
 rm "$repo/gone.mmd"
-(cd "$repo/sub" && expect 1 "FAIL ../broken.md:3" -- python3 "$check")
+(cd "$repo/sub" && expect 1 "FAIL ../broken.md:3" -- "${run[@]}")
 
 # A renderer that fails without useful output is a failure, never an ok.
 mkdir "$tmp/bin"; printf '#!/bin/sh\necho " "\nexit 3\n' > "$tmp/bin/d2"; chmod +x "$tmp/bin/d2"
-PATH="$tmp/bin:$PATH" expect 1 "d2 exited 3" -- python3 "$check" fixtures/good/deploy.d2
+PATH="$tmp/bin:$PATH" expect 1 "d2 exited 3" -- "${run[@]}" fixtures/good/deploy.d2
+# A renderer that exits 0 without writing an SVG is a failure too.
+printf '#!/bin/sh\necho "success"\n' > "$tmp/bin/d2"
+PATH="$tmp/bin:$PATH" expect 1 "without writing an SVG" -- "${run[@]}" fixtures/good/deploy.d2
 echo "selftest: ok"
