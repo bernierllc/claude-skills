@@ -361,6 +361,32 @@ class TestParsing(Repo):
             self.assertEqual(r.returncode, 0, target + r.stdout + r.stderr)
             self.assertNotIn("malformed", r.stdout + r.stderr)
 
+    @unittest.skipUnless(sys.platform == "darwin", "git precomposes Unicode names only on macOS")
+    def test_a_decomposed_name_can_be_stamped_by_either_spelling(self):
+        import unicodedata
+        nfd = unicodedata.normalize("NFD", "caf\u00e9-reviewer.md")
+        self.write(nfd, AGENT)
+        listed = self.run_tool("check", "--all", "--paths-only").stdout.split()
+        self.assertEqual(listed, [unicodedata.normalize("NFC", nfd)])
+        for name in (listed[0], nfd):
+            r = self.run_tool("stamp", name)
+            self.assertEqual(r.returncode, 0, name + r.stdout + r.stderr)
+        self.git("add", "-A")
+        self.assertEqual(self.run_tool("check", "--staged").returncode, 0)
+
+    def test_an_index_path_that_looks_like_a_stage_is_read_as_a_path(self):
+        self.write("reviewer.md", AGENT)
+        self.run_tool("stamp", "reviewer.md")
+        self.write("0:reviewer.md", AGENT)
+        self.git("add", "-A")
+        r = self.run_tool("check", "--staged")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("0:reviewer.md", r.stdout + r.stderr, r.stdout + r.stderr)
+
+    def test_yaml_1_1_booleans_are_text(self):
+        self.write("on.md", AGENT.replace("name: Code Reviewer", "name: on"))
+        self.assertEqual(self.status("on.md"), "unreviewed")
+
     def test_an_ignore_file_that_is_a_directory_is_refused(self):
         self.write("demo.md", AGENT)
         self.write(".agent-review-ignore/x", "*.md\n")
