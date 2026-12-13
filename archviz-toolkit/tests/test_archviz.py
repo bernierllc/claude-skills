@@ -70,6 +70,27 @@ def quiet(fn, *a):
         return fn(*a)
 
 
+def planar_tiff16(w=8, h=8):
+    """An uncompressed RGB TIFF with one 16-bit plane per channel (PlanarConfiguration 2), which Pillow loads as RGB."""
+    import struct
+    plane = struct.pack(f"<{w * h}H", *([40000] * (w * h)))
+    entries = 10
+    ifd = 8
+    extra = ifd + 2 + entries * 12 + 4
+    bits_at, offs_at, counts_at = extra, extra + 6, extra + 18
+    data_at = extra + 30
+    tags = [(256, 3, 1, w), (257, 3, 1, h), (258, 3, 3, bits_at), (259, 3, 1, 1), (262, 3, 1, 2),
+            (273, 4, 3, offs_at), (277, 3, 1, 3), (278, 3, 1, h), (279, 4, 3, counts_at), (284, 3, 1, 2)]
+    out = b"II*\0" + struct.pack("<I", ifd) + struct.pack("<H", entries)
+    for tag, typ, n, v in tags:
+        out += struct.pack("<HHI", tag, typ, n) + (struct.pack("<HH", v, 0) if typ == 3 and n == 1 else struct.pack("<I", v))
+    out += struct.pack("<I", 0)
+    out += struct.pack("<3H", 16, 16, 16)
+    out += struct.pack("<3I", *(data_at + i * len(plane) for i in range(3)))
+    out += struct.pack("<3I", *([len(plane)] * 3))
+    return out + plane * 3
+
+
 class PrepDrawing(unittest.TestCase):
     def test_crop_mask_and_edges(self):
         src = facade([70, 290])
@@ -122,7 +143,8 @@ class PrepDrawing(unittest.TestCase):
         d = Path(tempfile.mkdtemp())
         files = {"grey16.png": png16(0, 1, b"\xea\x60"), "rgb16.png": png16(2, 3, b"\x30\x39\x5b\xa0\x87\x07"),
                  "rgb16-key.png": png16(2, 3, b"\x30\x39\x5b\xa0\x87\x07", trns=b"\x30\x39\x5b\xa0\x87\x07"),
-                 "rgb16.ppm": b"P6 8 8 65535\n" + b"\x30\x39" * 192, "rgb16-plain.ppm": b"P3 1 1 65535\n1 2 3\n"}
+                 "rgb16.ppm": b"P6 8 8 65535\n" + b"\x30\x39" * 192, "rgb16-plain.ppm": b"P3 1 1 65535\n1 2 3\n",
+                 "rgb16-planar.tif": planar_tiff16()}
         for name, data in files.items():
             src = d / name
             src.write_bytes(data)
@@ -391,6 +413,25 @@ class GeminiRender(unittest.TestCase):
                 mock.patch.object(gemini_render, "call", side_effect=lambda *_: os.kill(os.getpid(), signal.SIGTERM)), \
                 redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             gemini_render.main([str(out), "--prompt", "p"])
+        self.assertFalse(out.exists() or Path(f"{out}.json").exists())
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+
+    def test_cancel_while_reserving_leaves_no_files(self):
+        out = Path(self.t) / "pass.png"
+        before = signal.getsignal(signal.SIGTERM)
+        real_open = open
+
+        def open_then_cancel(*args, **kw):
+            fh = real_open(*args, **kw)
+            os.kill(os.getpid(), signal.SIGTERM)  # after the file exists, before main holds the handle
+            return fh
+
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k"}), mock.patch("builtins.open", open_then_cancel), \
+                mock.patch.object(gemini_render, "call") as call, redirect_stderr(io.StringIO()), \
+                self.assertRaises(SystemExit) as ex:
+            gemini_render.main([str(out), "--prompt", "p"])
+        self.assertEqual(ex.exception.code, 143)
+        call.assert_not_called()
         self.assertFalse(out.exists() or Path(f"{out}.json").exists())
         self.assertIs(signal.getsignal(signal.SIGTERM), before)
 
@@ -737,6 +778,18 @@ class BlenderClayDepth(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0, bad)
             self.assertIn(msg, r.stderr + r.stdout)
 
+    def test_failed_rerun_keeps_the_previous_outputs(self):
+        out = self.t / "rerun"
+        r = run_blender("--massing", str(FIXTURES / "massing.json"), "--camera", str(FIXTURES / "camera.json"), "--out", str(out))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        before = {n: (out / n).read_bytes() for n in ("clay.png", "depth.png", "camera.json")}
+        cam = dict(json.loads((FIXTURES / "camera.json").read_text()), target=[60, -60, 1.6])
+        Path(self.t / "away.json").write_text(json.dumps(cam))
+        r = run_blender("--massing", str(FIXTURES / "massing.json"), "--camera", str(self.t / "away.json"), "--out", str(out))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual({n: (out / n).read_bytes() for n in before}, before)
+        self.assertEqual(sorted(p.name for p in out.iterdir()), sorted(before), "no staging left behind")
+
     def test_camera_facing_away_fails(self):
         cam = dict(json.loads((FIXTURES / "camera.json").read_text()), target=[60, -60, 1.6])
         Path(self.t / "away.json").write_text(json.dumps(cam))
@@ -806,6 +859,25 @@ class FreecadExport(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
         with Image.open(self.t / "i/depth.png") as d:
             self.assertGreater(d.convert("L").getextrema()[1], 200)
+
+    def test_obj_follows_container_visibility(self):
+        mk = self.t / "parts.py"
+        mk.write_text("""
+import FreeCAD, os
+doc = FreeCAD.newDocument("parts")
+hidden = doc.addObject("App::Part", "Hidden"); far = doc.addObject("Part::Box", "Far"); hidden.addObject(far)
+far.Placement.Base = FreeCAD.Vector(50000, 0, 0); hidden.Visibility = False
+shown = doc.addObject("App::Part", "Shown"); box = doc.addObject("Part::Box", "Box"); shown.addObject(box)
+doc.recompute()
+doc.saveAs(os.environ["ARCHVIZ_FCSTD"])
+""")
+        self.fcstd = self.t / "parts.FCStd"
+        subprocess.run([FREECAD, str(mk)], env=dict(os.environ, ARCHVIZ_FCSTD=str(self.fcstd)), capture_output=True, timeout=300)
+        r = self.export(self.t / "parts.obj")
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        verts = [tuple(map(float, ln.split()[1:4])) for ln in (self.t / "parts.obj").read_text().splitlines() if ln.startswith("v ")]
+        self.assertEqual(len(set(verts)), 8, "the visible box alone: no hidden part, origin planes or second copy")
+        self.assertLess(max(v[0] for v in verts), 100)
 
     def test_unsupported_output(self):
         r = self.export(self.t / "house.dwg")

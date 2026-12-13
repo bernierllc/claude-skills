@@ -4,8 +4,10 @@ freecadcmd passes extra arguments on as files to open, so paths come from the en
 
   ARCHVIZ_IN=house.FCStd ARCHVIZ_OUT=out/house.obj freecadcmd freecad_export.py
 
-.obj exports every visible object that has a shape (FreeCAD hides the operands a feature
-consumes, so visible means "the finished parts"). .ifc hands the root objects to FreeCAD's IFC
+.obj exports every visible object that has a shape, walking down from the document's top-level
+objects: a hidden group or App::Part hides everything in it, origin axes and planes are skipped, and
+a PartDesign Body counts as one solid (FreeCAD hides the operands a feature consumes, so visible means
+"the finished parts"). .ifc hands the root objects to FreeCAD's IFC
 exporter, which walks site/building/storey groups itself.
 """
 import os
@@ -43,10 +45,23 @@ def main():
         shutil.rmtree(tmp)
 
 
+def visible_shapes(objs, seen):
+    """Each visible shape once, top-down: a child's own Visibility flag stays True when its container is hidden."""
+    for o in objs:
+        if o.Name in seen or not o.Visibility or o.isDerivedFrom("App::Origin"):
+            continue
+        seen.add(o.Name)
+        if o.hasExtension("App::GroupExtension") and not o.isDerivedFrom("PartDesign::Body"):
+            yield from visible_shapes(o.Group, seen)  # App::Part and groups: their Shape repeats the children's
+        elif hasattr(o, "Shape") and not o.Shape.isNull():
+            yield o
+
+
 def export(doc, ext, staged, final):
     if ext == ".obj":
         import Mesh
-        objs = [o for o in doc.Objects if o.Visibility and hasattr(o, "Shape") and not o.Shape.isNull()]
+        tops = [o for o in doc.Objects if not o.getParentGroup() and not o.getParentGeoFeatureGroup()]
+        objs = list(visible_shapes(tops, set()))
         if not objs:
             fail("no visible objects with a shape")
         Mesh.export(objs, staged)

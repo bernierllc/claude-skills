@@ -13,6 +13,8 @@ linear between the nearest and farthest geometry), and out/camera.json (the came
 import argparse
 import json
 import math
+import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -267,7 +269,6 @@ def render_depth(scene, path):
     scene.render.film_transparent = False
     scene.render.engine = "BLENDER_WORKBENCH"
     img.file_format, img.color_mode, img.color_depth = "PNG", "RGB", "8"
-    scene.render.filepath = str(path.with_name("clay.png"))
     px = px.reshape(h, w, 4)
     alpha = px[..., 3]
     hit = alpha > 0  # any coverage: a wall thinner than half a pixel still shows in clay
@@ -314,10 +315,20 @@ def main():
     add_camera(cam)
     a.out.mkdir(parents=True, exist_ok=True)
     out = a.out.resolve()
-    render_clay(scene, out / "clay.png")
-    near, far = render_depth(scene, out / "depth.png")
-    (out / "camera.json").write_text(json.dumps(dict(cam, depth_near=round(near, 4), depth_far=round(far, 4),
-                                                       blender=bpy.app.version_string), indent=2) + "\n")
+    names = ("clay.png", "depth.png", "camera.json")
+    # Render into a private directory and publish the three together, so a failed rerun cannot leave
+    # a new clay.png beside the previous camera's depth.png and camera.json.
+    stage = Path(tempfile.mkdtemp(prefix=".archviz-", dir=out))
+    try:
+        render_clay(scene, stage / "clay.png")
+        near, far = render_depth(scene, stage / "depth.png")
+        (stage / "camera.json").write_text(json.dumps(dict(cam, depth_near=round(near, 4), depth_far=round(far, 4),
+                                                             blender=bpy.app.version_string), indent=2) + "\n")
+        for n in names:
+            os.replace(stage / n, out / n)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)  # best-effort: only our staging copies remain in it
+    scene.render.filepath = str(out / "clay.png")  # what --save keeps
     if a.save:
         bpy.ops.wm.save_as_mainfile(filepath=str(a.save.resolve()))
     print(f"wrote {out / 'clay.png'}, {out / 'depth.png'}, {out / 'camera.json'}")

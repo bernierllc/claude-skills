@@ -138,7 +138,11 @@ def main(argv=None):
     # The open handles are what get written, so permissions cannot change between reservation and write.
     out_fh = rec_fh = None
     rc = 1
-    stop = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # a cancelled run unwinds through the cleanup below
+    # A cancel is held while a file is created but not yet tracked, and during cleanup; otherwise it unwinds
+    # through the cleanup below.
+    pending = []
+    hold = lambda *_: pending.append(143)  # noqa: E731
+    prev = signal.signal(signal.SIGTERM, hold)
     try:
         try:
             a.out.parent.mkdir(parents=True, exist_ok=True)
@@ -147,14 +151,20 @@ def main(argv=None):
         except OSError as e:
             print(f"gemini_render: cannot create {a.out} and {record} as new files ({e}); write each pass to a new path", file=sys.stderr)
             return 1
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+        if pending:
+            sys.exit(143)
         rc = publish(a, body, key, hashes, text, out_fh, rec_fh)
     finally:
-        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGTERM, hold)
         for path, fh in ((a.out, out_fh), (record, rec_fh)):
             if fh:
                 fh.close()
                 if rc:  # leave no empty or half-written pair behind; only files this run created
                     path.unlink(missing_ok=True)
+        signal.signal(signal.SIGTERM, prev)
+        if pending:
+            sys.exit(143)
     return rc
 
 

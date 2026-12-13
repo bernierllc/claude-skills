@@ -10,6 +10,10 @@ def is_high_bit(img):
     # Pillow reads 16-bit colour (PNG, TIFF, PPM) as 8-bit RGB; only the not-yet-loaded tile still says so,
     # as a ";16" raw mode or, for PPM, a maximum sample value above 255.
     tiles = getattr(img, "tile", ())
+    if img.format == "TIFF":  # a planar (one plane per channel) 16-bit TIFF loads as plain RGB tiles
+        bits = img.tag_v2.get(258, 8)  # BitsPerSample
+        if max(bits if isinstance(bits, tuple) else (bits,)) > 8:
+            return True
     return (img.mode.startswith("I") or img.mode == "F" or any(";16" in str(t.args) for t in tiles)
             or (img.format == "PPM" and any(isinstance(v, int) and v > 255 for t in tiles for v in t.args[1:])))
 
