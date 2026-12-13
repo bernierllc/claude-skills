@@ -741,6 +741,20 @@ class TestParsing(Repo):
         self.assertEqual(r.returncode, 0)
         self.assertIn("Gemini CLI", r.stderr)
 
+    def test_gemini_directory_above_the_base_is_out_of_scope(self):
+        # run from ~/.gemini/agents outside git, or in a repository whose root is a .gemini directory
+        with tempfile.TemporaryDirectory() as tmp:
+            agents = Path(tmp) / ".gemini" / "agents"
+            agents.mkdir(parents=True)
+            for cwd in (agents, agents.parent):
+                if cwd == agents.parent:
+                    subprocess.run(["git", "init", "-q", str(cwd)], check=True)
+                p = cwd / "reviewer.md"
+                p.write_text(AGENT)
+                self.assertEqual(self.run_tool("stamp", "reviewer.md", cwd=cwd).returncode, 2)
+                self.assertEqual(p.read_text(), AGENT)
+                self.assertIn("Gemini CLI", self.run_tool("check", "reviewer.md", cwd=cwd).stderr)
+
     def test_stamp_leaves_a_stamp_key_line_inside_a_quoted_value_alone(self):
         text = AGENT.replace("description: >\n  Reviews code changes", 'description: "Reviews  \nreviewed_against: code  \n  changes"\nx: >\n  y')
         p = self.write("eng/reviewer.md", text)

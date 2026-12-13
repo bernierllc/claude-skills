@@ -355,7 +355,11 @@ def decode(data):
 
 
 def in_gemini(rel):
-    return any(part.lower() == ".gemini" for part in Path(rel).parts)
+    """Under a `.gemini` directory, in the path or in the directory it is relative to: the repository root, or the
+    working directory outside git (a checkout of `~/.gemini`, or `~/.gemini/agents` itself)."""
+    here = GIT_CWD or os.getcwd()
+    return any(part.lower() == ".gemini"
+               for part in Path(rel).parts + Path(here).parts + Path(os.path.realpath(here)).parts)
 
 
 def excluded(rel, patterns):
