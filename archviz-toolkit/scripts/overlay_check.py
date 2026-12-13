@@ -23,7 +23,7 @@ from PIL import Image, ImageChops, ImageFilter, ImageOps
 
 def flatten(img):
     """Composite transparency onto white; a CAD export's transparent background would otherwise read as black."""
-    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+    if img.mode in ("RGBA", "LA") or "transparency" in img.info:  # alpha, palette or PNG colour-key transparency
         img = img.convert("RGBA")
         return Image.alpha_composite(Image.new("RGBA", img.size, "white"), img).convert("RGB")
     return img
@@ -35,6 +35,8 @@ def edges(img, blur=1.0, level=40):
         g = g.filter(ImageFilter.GaussianBlur(blur))
     e = g.filter(ImageFilter.FIND_EDGES).point(lambda p: 255 if p > level else 0)
     # FIND_EDGES marks the image border; blank it so the frame never counts as structure.
+    if e.width < 3 or e.height < 3:
+        return Image.new("L", e.size, 0)  # all border, no interior to score
     return ImageOps.expand(e.crop((1, 1, e.width - 1, e.height - 1)), 1, 0)
 
 

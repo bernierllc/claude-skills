@@ -37,7 +37,7 @@ uv run "$S/prep_drawing.py" elevation.png work/linework.png \
 ```
 
 - `--crop` keeps one view; `--mask` (repeatable, source coordinates) blanks title blocks, dimension strings and legends the model would otherwise render as objects.
-- `work/linework.png` is black lines on white (reference image, lineart control). `work/edges.png` is white on black (Canny/lineart control convention).
+- `work/linework.png` is black lines on white: the reference image, and the input to a control model's own Canny or lineart preprocessor. `work/edges.png` is a thresholded edge map, white on black, for a quick look; condition a control pipeline on its own preprocessor's output, not on this file.
 - Raise `--threshold` (default 200) for faint pencil scans; lower it when hatching survives as grey mush.
 - `--despeckle N` removes every dark mark thinner than N px, rounded up to odd, and that includes thin lines. Use it only on scans whose lines are thicker than N; open the linework afterwards.
 
@@ -55,7 +55,7 @@ blender -b --python-exit-code 1 -P "$S/blender_clay_depth.py" -- \
 ```
 
 Writes `clay.png` (grey clay, studio light, shadows and cavity), `depth.png` (white near, black far,
-linear between the nearest and farthest geometry), and `camera.json` (the camera used, plus the depth
+linear between the nearest and farthest surface the render shows; background is black), and `camera.json` (the camera used, plus the depth
 range and Blender version). `--save` keeps the scene so the user can adjust it in Blender.
 
 **Massing spec** (from a plan, when no 3D model exists). Metres; footprint points in plan order;
@@ -86,7 +86,7 @@ handover (agent rule 6).
 
 Keep `location` and `target` at the same height and use `shift_y` to frame the building: that keeps
 verticals vertical (two-point perspective). `"type": "ORTHO"` with `ortho_scale` gives a straight-on
-elevation view. The script fails when no geometry is in front of the camera.
+elevation view. The script fails when the render shows no geometry (camera facing away, model outside the frame or hidden from render).
 
 Install: `brew install --cask blender` (or blender.org). Bonsai, for IFC:
 `blender --online-mode -c extension install --sync --enable bonsai`.
@@ -155,5 +155,5 @@ Blender, Bonsai and FreeCAD tests skip when those are not installed; CI runs the
 ## Not in this version
 
 - Pitched roofs, balconies and setbacks in the massing spec (model them in Blender, FreeCAD or SketchUp and pass `--model`).
-- ControlNet/Flux runners: those run in the user's ComfyUI or diffusers setup, conditioned on `edges.png` or `depth.png`.
+- ControlNet/Flux runners: those run in the user's ComfyUI or diffusers setup, conditioned on `depth.png` or on `linework.png` through the control model's own preprocessor.
 - Multi-turn Gemini sessions (`previous_interaction_id`); each call is one request with labeled images.

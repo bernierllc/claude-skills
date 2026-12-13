@@ -26,7 +26,7 @@ def box(text):
 
 def flatten(img):
     """Composite transparency onto white; a CAD export's transparent background would otherwise read as black."""
-    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+    if img.mode in ("RGBA", "LA") or "transparency" in img.info:  # alpha, palette or PNG colour-key transparency
         img = img.convert("RGBA")
         return Image.alpha_composite(Image.new("RGBA", img.size, "white"), img).convert("RGB")
     return img

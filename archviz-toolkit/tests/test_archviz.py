@@ -3,6 +3,7 @@
   uv run --with pillow python -B -m unittest discover -s archviz-toolkit/tests -v
 """
 import base64
+import hashlib
 import io
 import json
 import os
@@ -80,6 +81,16 @@ class PrepDrawing(unittest.TestCase):
         self.assertEqual(line.getpixel((5, 5)), 255)
         self.assertEqual(line.getpixel((30, 20)), 0)
 
+    def test_colour_key_transparency_reads_as_white(self):
+        img = Image.new("RGB", (60, 40), (0, 0, 0))
+        ImageDraw.Draw(img).line((5, 20, 55, 20), fill=(30, 30, 30), width=3)
+        buf = io.BytesIO()
+        img.save(buf, "PNG", transparency=(0, 0, 0))  # black is the transparent colour key
+        buf.seek(0)
+        line, _ = prep_drawing.prep(Image.open(buf))
+        self.assertEqual(line.getpixel((5, 5)), 255)
+        self.assertEqual(line.getpixel((30, 20)), 0)
+
     def test_despeckle_keeps_lines_thicker_than_n_and_drops_dots(self):
         img = Image.new("L", (80, 40), 255)
         d = ImageDraw.Draw(img)
@@ -133,14 +144,15 @@ class OverlayCheck(unittest.TestCase):
 
 
     def test_edgeless_reference_is_unscorable(self):
-        with tempfile.TemporaryDirectory() as t:
-            Image.new("RGB", (200, 100), "white").save(f"{t}/ref.png")
-            facade([70]).save(f"{t}/ren.png")
-            err = io.StringIO()
-            with redirect_stderr(err), redirect_stdout(io.StringIO()):
-                rc = overlay_check.main([f"{t}/ref.png", f"{t}/ren.png", f"{t}/chk", "--min-coverage", "1"])
-            self.assertEqual(rc, 1)
-            self.assertIn("no edges", err.getvalue())
+        for size in ((200, 100), (1, 100)):  # blank, and too thin to have an interior
+            with tempfile.TemporaryDirectory() as t:
+                Image.new("RGB", size, "white").save(f"{t}/ref.png")
+                facade([70]).save(f"{t}/ren.png")
+                err = io.StringIO()
+                with redirect_stderr(err), redirect_stdout(io.StringIO()):
+                    rc = overlay_check.main([f"{t}/ref.png", f"{t}/ren.png", f"{t}/chk", "--min-coverage", "1"])
+                self.assertEqual(rc, 1, size)
+                self.assertIn("no edges", err.getvalue())
 
 # Response shape from the Interactions API docs (https://aistudio.google.com/docs/image-generation,
 # read 2026-12-13). Not yet validated against a live call: no key in CI. Re-check on a docs change.
@@ -159,7 +171,8 @@ class GeminiRender(unittest.TestCase):
         shutil.rmtree(self.t)
 
     def test_request_labels_every_image_in_order(self):
-        body, text = gemini_render.build_request("m", [(self.img, "clay render: keep geometry"), (self.img, "mood only")],
+        data = self.img.read_bytes()
+        body, text = gemini_render.build_request("m", [(self.img, "clay render: keep geometry", data), (self.img, "mood only", data)],
                                                  "Render it.", "16:9", "2K")
         self.assertTrue(text.startswith("Image 1: clay render: keep geometry.\nImage 2: mood only.\n\nRender it."))
         self.assertEqual([i["type"] for i in body["input"]], ["image", "image", "text"])
@@ -247,6 +260,34 @@ class GeminiRender(unittest.TestCase):
             rc = gemini_render.main([str(img), "--image", f"{img}=previous pass", "--prompt", "p"])
         self.assertEqual(rc, 1)
         call.assert_not_called()
+
+    def test_refuses_to_overwrite_an_input_through_a_hard_link(self):
+        img = Path(self.t) / "pass1.png"
+        Image.new("RGB", (4, 4)).save(img)
+        out = Path(self.t) / "pass2.png"
+        os.link(img, out)
+        with mock.patch.object(gemini_render, "call") as call, redirect_stderr(io.StringIO()):
+            rc = gemini_render.main([str(out), "--image", f"{img}=previous pass", "--prompt", "p"])
+        self.assertEqual(rc, 1)
+        call.assert_not_called()
+
+    def test_record_hashes_the_bytes_that_were_sent(self):
+        out = Path(self.t) / "pass.png"
+        real = gemini_render.build_request
+        sent = []
+
+        def build_then_swap(*args):
+            body, text = real(*args)
+            sent.append(base64.b64decode(body["input"][0]["data"]))
+            Image.new("RGB", (9, 9), "red").save(self.img)  # the file changes after it was read
+            return body, text
+
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k"}), mock.patch.object(gemini_render, "build_request", build_then_swap), \
+                mock.patch.object(gemini_render, "call", return_value=DOC_RESPONSE), redirect_stdout(io.StringIO()):
+            rc = gemini_render.main([str(out), "--image", f"{self.img}=clay", "--prompt", "p"])
+        self.assertEqual(rc, 0)
+        record = json.loads(Path(f"{out}.json").read_text())
+        self.assertEqual(record["images"][0]["sha256"], hashlib.sha256(sent[0]).hexdigest())
 
     def test_refuses_to_overwrite_the_prompt_file(self):
         out = Path(self.t, "pass.png")
@@ -351,7 +392,38 @@ class BlenderClayDepth(unittest.TestCase):
         path = self.blend_with("hidden", "[setattr(o, 'hide_render', True) for o in bpy.data.objects if o.type == 'MESH']")
         r = run_blender("--model", str(path), "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / "hidden"))
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("no geometry in front of the camera", r.stderr + r.stdout)
+        self.assertIn("depth pass is empty", r.stderr + r.stdout)
+
+    def pixels(self, path):
+        with Image.open(path) as im:
+            return im.convert("RGB").tobytes()
+
+    def test_saved_scene_settings_do_not_change_the_passes(self):
+        path = self.blend_with("settings", "s = bpy.context.scene; s.view_settings.exposure = -12; "
+                                           "s.render.use_multiview = True; s.render.views_format = 'STEREO_3D'")
+        r = run_blender("--model", str(path), "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / "settings"))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        for name in ("clay.png", "depth.png"):
+            self.assertEqual(self.pixels(self.t / "settings" / name), self.pixels(self.t / "full" / name), name)
+
+    def test_depth_range_ignores_occluded_geometry(self):
+        # A cube hidden behind the building: it must not stretch the depth range.
+        path = self.blend_with("occluded", "bpy.ops.mesh.primitive_cube_add(size=1, location=(-2, 15, 1.5))")
+        r = run_blender("--model", str(path), "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / "occluded"))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        base, got = (json.loads((self.t / d / "camera.json").read_text()) for d in ("full", "occluded"))
+        self.assertEqual((got["depth_near"], got["depth_far"]), (base["depth_near"], base["depth_far"]))
+        self.assertEqual(self.pixels(self.t / "occluded/depth.png"), self.pixels(self.t / "full/depth.png"))
+
+    def test_off_frame_model_fails_despite_world_shading(self):
+        path = self.blend_with("world", "w = bpy.context.scene.world; w.use_nodes = True; "
+                                        "bg = w.node_tree.nodes['Background']; bg.name = 'Sky'; "
+                                        "bg.inputs['Color'].default_value = (0.5, 0.5, 0.5, 1)")
+        cam = dict(json.loads((FIXTURES / "camera.json").read_text()), target=[22, 10, 1.6], lens_mm=100, shift_y=0)
+        Path(self.t / "aside2.json").write_text(json.dumps(cam))
+        r = run_blender("--model", str(path), "--camera", str(self.t / "aside2.json"), "--out", str(self.t / "world"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("depth pass is empty", r.stderr + r.stdout)
 
     def test_geometry_outside_the_frame_fails(self):
         # In front of the camera (positive depth) but outside a narrow 100 mm frame.
@@ -378,7 +450,7 @@ class BlenderClayDepth(unittest.TestCase):
         Path(self.t / "away.json").write_text(json.dumps(cam))
         r = run_blender("--massing", str(FIXTURES / "massing.json"), "--camera", str(self.t / "away.json"), "--out", str(self.t / "away"))
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("no geometry in front of the camera", r.stderr + r.stdout)
+        self.assertIn("depth pass is empty", r.stderr + r.stdout)
 
 
 MAKE_FCSTD = """
@@ -410,6 +482,14 @@ class FreecadExport(unittest.TestCase):
     def export(self, out):
         return subprocess.run([FREECAD, str(SCRIPTS / "freecad_export.py")], capture_output=True, text=True, timeout=300,
                               env=dict(os.environ, ARCHVIZ_IN=str(self.fcstd), ARCHVIZ_OUT=str(out)))
+
+    def test_export_leaves_neighbouring_files_alone(self):
+        neighbour = self.t / "house.obj.partial.obj"  # the old fixed staging name; any user file must survive
+        neighbour.write_text("keep me")
+        r = self.export(self.t / "house.obj")
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        self.assertEqual(neighbour.read_text(), "keep me")
+        self.assertEqual(sorted(p.name for p in self.t.iterdir() if p.name.startswith(".")), [], "staging dir removed")
 
     def test_obj_export_renders_in_blender(self):
         r = self.export(self.t / "house.obj")

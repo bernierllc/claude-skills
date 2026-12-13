@@ -44,15 +44,15 @@ MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp
 
 
 def build_request(model, images, prompt, aspect=None, size=None):
-    """Return (body, labeled_prompt). images is [(path, role)]."""
-    labels = "\n".join(f"Image {i}: {role}." for i, (_, role) in enumerate(images, 1))
+    """Return (body, labeled_prompt). images is [(path, role, data)]; data is the bytes to send."""
+    labels = "\n".join(f"Image {i}: {role}." for i, (_, role, _) in enumerate(images, 1))
     text = f"{labels}\n\n{prompt}" if labels else prompt
     inputs = []
-    for path, _ in images:
+    for path, _, data in images:
         mime = MIME.get(path.suffix.lower())
         if not mime:
             raise ValueError(f"{path}: use PNG, JPEG or WebP")
-        inputs.append({"type": "image", "mime_type": mime, "data": base64.b64encode(path.read_bytes()).decode()})
+        inputs.append({"type": "image", "mime_type": mime, "data": base64.b64encode(data).decode()})
     inputs.append({"type": "text", "text": text})
     fmt = {"type": "image", "mime_type": "image/png"}
     if aspect:
@@ -106,18 +106,20 @@ def main(argv=None):
         if not path.is_file():
             print(f"gemini_render: no such file: {path}", file=sys.stderr)
             return 1
-    inputs = {p.resolve() for p, _ in a.image} | ({a.prompt_file.resolve()} if a.prompt_file else set())
-    if {a.out.resolve(), Path(f"{a.out}.json").resolve()} & inputs:
+    inputs = [p for p, _ in a.image] + ([a.prompt_file] if a.prompt_file else [])
+    # samefile compares file identity, so hard links, symlinks and case-insensitive aliases all count.
+    if any(o.exists() and o.samefile(i) for o in (a.out, Path(f"{a.out}.json")) for i in inputs):
         print(f"gemini_render: {a.out} or its .json record is also an input; write each pass to a new file", file=sys.stderr)
         return 1
     prompt = a.prompt if a.prompt is not None else a.prompt_file.read_text()
+    # Read each image once: the bytes sent and the bytes hashed for the record are the same bytes.
+    images = [(p, r, p.read_bytes()) for p, r in a.image]
     try:
-        body, text = build_request(a.model, a.image, prompt, a.aspect, a.size)
+        body, text = build_request(a.model, images, prompt, a.aspect, a.size)
     except ValueError as e:
         print(f"gemini_render: {e}", file=sys.stderr)
         return 1
-    # Hash what is sent now, so the record describes the inputs even if a file changes later.
-    hashes = [hashlib.sha256(p.read_bytes()).hexdigest() for p, _ in a.image]
+    hashes = [hashlib.sha256(data).hexdigest() for _, _, data in images]
 
     if a.dry_run:
         shown = dict(body, input=[dict(i, data=f"<{len(i['data'])} base64 chars>") if i["type"] == "image" else i for i in body["input"]])

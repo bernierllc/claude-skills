@@ -9,7 +9,9 @@ consumes, so visible means "the finished parts"). .ifc hands the root objects to
 exporter, which walks site/building/storey groups itself.
 """
 import os
+import shutil
 import sys
+import tempfile
 
 import FreeCAD
 
@@ -30,29 +32,34 @@ def main():
     out = os.path.abspath(out)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     ext = os.path.splitext(out)[1].lower()
-    # Export to a fresh sibling and replace only on success: exporters can return without writing
-    # (IFC without IfcOpenShell), and a stale file at `out` would then pass as new.
-    final, out = out, f"{out}.partial{ext}"
-    if os.path.exists(out):
-        os.remove(out)
+    if ext not in (".obj", ".ifc"):
+        fail(f"unsupported output {ext}; use .obj or .ifc")
+    # Export into a private directory beside the target and replace only on success: exporters can
+    # return without writing (IFC without IfcOpenShell), and a stale file would then pass as new.
+    tmp = tempfile.mkdtemp(prefix=".freecad_export-", dir=os.path.dirname(out))
+    try:
+        export(doc, ext, os.path.join(tmp, os.path.basename(out)), out)
+    finally:
+        shutil.rmtree(tmp)
+
+
+def export(doc, ext, staged, final):
     if ext == ".obj":
         import Mesh
         objs = [o for o in doc.Objects if o.Visibility and hasattr(o, "Shape") and not o.Shape.isNull()]
         if not objs:
             fail("no visible objects with a shape")
-        Mesh.export(objs, out)
+        Mesh.export(objs, staged)
     elif ext == ".ifc":
         try:
             from importers import exportIFC  # FreeCAD 1.0+
         except ImportError:
             import exportIFC  # FreeCAD 0.21
         roots = [o for o in doc.Objects if not o.InList]
-        exportIFC.export(roots, out)
-    else:
-        fail(f"unsupported output {ext}; use .obj or .ifc")
-    if not os.path.isfile(out) or not os.path.getsize(out):
+        exportIFC.export(roots, staged)
+    if not os.path.isfile(staged) or not os.path.getsize(staged):
         fail(f"export wrote nothing to {final} (for IFC, check that IfcOpenShell is available in FreeCAD)")
-    os.replace(out, final)
+    os.replace(staged, final)
     print(f"wrote {final}")
 
 

@@ -11,14 +11,14 @@ linear between the nearest and farthest geometry), and out/camera.json (the came
 .ifc needs the Bonsai extension enabled in Blender. See SKILL.md for the spec and camera formats.
 """
 import argparse
-from array import array
 import json
 import math
 import sys
+import tempfile
 from pathlib import Path
 
 import bpy
-from bpy_extras.object_utils import world_to_camera_view
+import numpy as np  # bundled with Blender
 from mathutils import Vector
 
 # OBJ and STL carry no axis or unit, so --up and --scale apply to them; glTF and FBX record their own.
@@ -138,29 +138,22 @@ def add_camera(cam):
     scene.camera = obj
     scene.render.resolution_x, scene.render.resolution_y = cam.get("resolution", [1920, 1080])
     scene.render.resolution_percentage = 100
-    # A loaded .blend can carry a render region or pixel aspect that would change the framing camera.json records.
-    scene.render.use_border, scene.render.use_crop_to_border = False, False
-    scene.render.pixel_aspect_x = scene.render.pixel_aspect_y = 1.0
-    scene.render.dither_intensity = 0  # dither noise would shift depth values and fake geometry in an empty frame
-    # A loaded .blend keeps its own output format; the passes are documented as 8-bit RGB PNGs.
-    img = scene.render.image_settings
-    img.file_format, img.color_mode, img.color_depth = "PNG", "RGB", "8"
     return obj
 
 
-def depth_range(cam_obj):
-    scene = bpy.context.scene
-    pts = [world_to_camera_view(scene, cam_obj, o.matrix_world @ Vector(c))
-           for o in scene.objects if o.type == "MESH" and o.visible_get() and not o.hide_render for c in o.bound_box]
-    front = [p for p in pts if p.z > 0]
-    if not front:
-        fail("no geometry in front of the camera; check camera location and target")
-    # Prefer corners inside the frame; a mesh that spans the frame can have every corner outside it.
-    framed = [p for p in front if 0 <= p.x <= 1 and 0 <= p.y <= 1] or front
-    ds = [p.z for p in framed]
-    near, far = min(ds), max(ds)
-    pad = (far - near) * 0.02 or 0.1
-    return max(near - pad, 0.0), far + pad
+def control_output(scene):
+    """Override the saved settings of a loaded .blend that would change framing, pixels or which file is written."""
+    r = scene.render
+    r.use_border, r.use_crop_to_border = False, False
+    r.pixel_aspect_x = r.pixel_aspect_y = 1.0
+    r.dither_intensity = 0
+    r.use_multiview = False  # stereo would write clay_L.png/clay_R.png instead of the documented files
+    r.use_compositing = r.use_sequencer = False
+    r.use_single_layer = True
+    vs = scene.view_settings
+    vs.exposure, vs.gamma, vs.use_curve_mapping = 0.0, 1.0, False
+    set_view_transform(scene, ["Standard"])
+    vs.look = "None"
 
 
 def set_view_transform(scene, names):
@@ -173,6 +166,8 @@ def set_view_transform(scene, names):
 
 
 def render_clay(scene, path):
+    img = scene.render.image_settings
+    img.file_format, img.color_mode, img.color_depth = "PNG", "RGB", "8"
     scene.render.engine = "BLENDER_WORKBENCH"
     sh = scene.display.shading
     sh.light, sh.color_type, sh.single_color = "STUDIO", "SINGLE", (0.8, 0.8, 0.8)
@@ -181,44 +176,58 @@ def render_clay(scene, path):
     if scene.world is None:
         scene.world = bpy.data.worlds.new("world")
     scene.world.color = (1, 1, 1)
-    set_view_transform(scene, ["Standard"])
-    scene.view_layers[0].material_override = None
+    bpy.context.view_layer.material_override = None
     scene.render.filepath = str(path)
     bpy.ops.render.render(write_still=True)
 
 
-def render_depth(scene, cam_obj, path):
-    near, far = depth_range(cam_obj)
+def render_depth(scene, path):
+    """Render camera-space distance (metres) to a float EXR, then map the rendered range into an 8-bit PNG.
+
+    Range and coverage come from the render itself, so occluded, hidden or off-frame geometry and the
+    saved world shading cannot change them.
+    """
     mat = bpy.data.materials.new("depth")
     mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
-    camdata, maprange = nt.nodes.new("ShaderNodeCameraData"), nt.nodes.new("ShaderNodeMapRange")
-    emit, out = nt.nodes.new("ShaderNodeEmission"), nt.nodes.new("ShaderNodeOutputMaterial")
-    maprange.inputs["From Min"].default_value, maprange.inputs["From Max"].default_value = near, far
-    maprange.inputs["To Min"].default_value, maprange.inputs["To Max"].default_value = 1.0, 0.0
-    nt.links.new(camdata.outputs["View Z Depth"], maprange.inputs["Value"])
-    nt.links.new(maprange.outputs["Result"], emit.inputs["Color"])
+    camdata, emit, out = (nt.nodes.new(t) for t in ("ShaderNodeCameraData", "ShaderNodeEmission", "ShaderNodeOutputMaterial"))
+    nt.links.new(camdata.outputs["View Z Depth"], emit.inputs["Color"])
     nt.links.new(emit.outputs["Emission"], out.inputs["Surface"])
-    scene.view_layers[0].material_override = mat
-    scene.world.color = (0, 0, 0)
-    if scene.world.use_nodes and scene.world.node_tree:
-        bg = scene.world.node_tree.nodes.get("Background")
-        if bg:
-            bg.inputs["Color"].default_value = (0, 0, 0, 1)
+    layer = bpy.context.view_layer
+    layer.material_override = mat
+    scene.render.film_transparent = True  # coverage is alpha, not brightness
     scene.render.engine = "CYCLES"
-    scene.cycles.device, scene.cycles.samples = "CPU", 4
-    scene.cycles.use_denoising = False
-    set_view_transform(scene, ["Raw", "Standard"])
-    scene.render.filepath = str(path)
-    bpy.ops.render.render(write_still=True)
-    scene.view_layers[0].material_override = None
-    img = bpy.data.images.load(str(path), check_existing=False)
-    px = array("f", [0.0]) * len(img.pixels)
-    img.pixels.foreach_get(px)
-    bpy.data.images.remove(img)
-    if max(px[0::4]) < 2 / 255:
-        fail("depth pass is empty: no rendered geometry in the frame; check camera target and object visibility")
+    c = scene.cycles
+    c.device, c.samples, c.use_denoising = "CPU", 4, False
+    c.sample_clamp_direct = c.sample_clamp_indirect = 0.0
+    img = scene.render.image_settings
+    img.file_format, img.color_mode, img.color_depth = "OPEN_EXR", "RGBA", "32"
+    with tempfile.TemporaryDirectory() as tmp:
+        scene.render.filepath = str(Path(tmp) / "depth.exr")
+        bpy.ops.render.render(write_still=True)
+        exr = bpy.data.images.load(scene.render.filepath, check_existing=False)
+        w, h = exr.size
+        px = np.empty(w * h * 4, dtype=np.float32)
+        exr.pixels.foreach_get(px)
+        bpy.data.images.remove(exr)
+    layer.material_override = None
+    px = px.reshape(h, w, 4)
+    alpha = px[..., 3]
+    hit = alpha > 0.5
+    if not hit.any():
+        fail("depth pass is empty: no rendered geometry in the frame; check camera location, target and object visibility")
+    z = px[..., 0] / np.where(hit, alpha, 1.0)  # Blender stores premultiplied colour; edge pixels are partly background
+    near, far = float(z[hit].min()), float(z[hit].max())
+    pad = (far - near) * 0.02 or 0.1
+    near, far = max(near - pad, 0.0), far + pad
+    d = np.where(hit, (far - z) / (far - near), 0.0)
+    png = bpy.data.images.new("depth_png", w, h, alpha=False)
+    png.colorspace_settings.name = "Non-Color"  # store the values as-is, no display transform
+    png.pixels.foreach_set(np.dstack([d, d, d, np.ones_like(d)]).astype(np.float32).ravel())
+    png.filepath_raw, png.file_format = str(path), "PNG"
+    png.save()
+    bpy.data.images.remove(png)
     return near, far
 
 
@@ -244,11 +253,12 @@ def main():
     else:
         load_model(a.model, a.up, a.scale)
     scene = bpy.context.scene
-    cam_obj = add_camera(cam)
+    add_camera(cam)
+    control_output(scene)
     a.out.mkdir(parents=True, exist_ok=True)
     out = a.out.resolve()
     render_clay(scene, out / "clay.png")
-    near, far = render_depth(scene, cam_obj, out / "depth.png")
+    near, far = render_depth(scene, out / "depth.png")
     (out / "camera.json").write_text(json.dumps(dict(cam, depth_near=round(near, 3), depth_far=round(far, 3),
                                                        blender=bpy.app.version_string), indent=2) + "\n")
     if a.save:
