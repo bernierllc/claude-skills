@@ -12,12 +12,15 @@ material schedule, approving geometry) belongs to the **Architectural Visualizat
 agent in bernierllc/agency-agents (`design/design-architectural-visualization.md`). The agent checks
 for this skill and asks for `aec install skill archviz-toolkit` when it is missing.
 
-Resolve the scripts directory once per session:
+Resolve the scripts directory once per session: the folder holding the `SKILL.md` you loaded. For an aec install that is:
 
 ```bash
-d=.claude/skills/archviz-toolkit; [ -d "$d" ] || d="$HOME/.claude/skills/archviz-toolkit"   # project install, else global
+d="$(git rev-parse --show-toplevel 2>/dev/null)/.claude/skills/archviz-toolkit"
+[ -f "$d/SKILL.md" ] || d="$HOME/.claude/skills/archviz-toolkit"   # project install, else global
 S="$d/scripts"
 ```
+
+When your harness loaded this file from somewhere else, set `d` to that folder instead, so the instructions and the scripts are one copy.
 
 | Agent step | Script | Needs |
 |---|---|---|
