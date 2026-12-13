@@ -12,17 +12,17 @@ material schedule, approving geometry) belongs to the **Architectural Visualizat
 agent in bernierllc/agency-agents (`design/design-architectural-visualization.md`). The agent checks
 for this skill and asks for `aec install skill archviz-toolkit` when it is missing.
 
-Resolve the scripts directory once per session: `d` is the folder holding the `SKILL.md` you loaded, so the instructions and the scripts are one copy. When your harness shows that file's path, set `d` to its folder, even if another install exists. Only when it does not, find the aec install (a project install wins over the global one):
+Resolve the skill folder once per session: `d` is the folder holding the `SKILL.md` you loaded, so the instructions and the scripts are one copy. When your harness shows that file's path, replace the first four lines below with `d=` and that folder, quoted, even if another install exists. Only when it does not, those lines find the aec install (a project install wins over the global one):
 
 ```bash
 d="$HOME/.claude/skills/archviz-toolkit"   # global install
 if top="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -f "$top/.claude/skills/archviz-toolkit/SKILL.md" ]; then
   d="$top/.claude/skills/archviz-toolkit"   # project install
 fi
-S="$d/scripts"
+printf 'd=%q; S="$d/scripts"\n' "$d"   # prints a shell-escaped assignment
 ```
 
-Either way, set `d` and `S` in the same shell call and echo them once. A harness may run each call in a fresh shell, so every later example that uses `$d` or `$S` starts its call with `d='<absolute skill folder>'; S="$d/scripts"` (the values you echoed), or with this block again.
+A harness may run each call in a fresh shell, so start every later call that uses `$d` or `$S` with the line this printed. Never rerun the discovery lines: the printed line keeps the copy you chose.
 
 | Agent step | Script | Needs |
 |---|---|---|
