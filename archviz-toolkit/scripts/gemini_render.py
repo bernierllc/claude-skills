@@ -106,6 +106,11 @@ def main(argv=None):
         if not path.is_file():
             print(f"gemini_render: no such file: {path}", file=sys.stderr)
             return 1
+    record = Path(f"{a.out}.json")
+    # A link would make the record write land on the image (or anywhere else); refuse before the paid call.
+    if a.out.is_symlink() or record.is_symlink() or (a.out.exists() and record.exists() and a.out.samefile(record)):
+        print(f"gemini_render: {a.out} or {record} is a link; write to plain new files", file=sys.stderr)
+        return 1
     inputs = [p for p, _ in a.image] + ([a.prompt_file] if a.prompt_file else [])
     # samefile compares file identity, so hard links, symlinks and case-insensitive aliases all count.
     if any(o.exists() and o.samefile(i) for o in (a.out, Path(f"{a.out}.json")) for i in inputs):

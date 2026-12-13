@@ -271,9 +271,11 @@ def render_depth(scene, path):
         fail("depth pass is empty: no rendered geometry in the frame; check camera location, target and object visibility")
     z = px[..., 0] / np.where(hit, alpha, 1.0)  # Blender stores premultiplied colour; edge pixels are partly background
     near, far = float(z[hit].min()), float(z[hit].max())
-    pad = max((far - near) * 0.02, 0.05)  # a flat facade has float-noise spread; the floor keeps it flat
+    span = far - near
+    pad = max(span * 0.02, 1e-4)  # 2% keeps the farthest surface above the black background
     near, far = max(near - pad, 0.0), far + pad
-    d = np.where(hit, (far - z) / (far - near), 0.0)
+    flat = span < 1e-3  # under a millimetre is float noise on a surface square to the camera: one depth, white
+    d = np.where(hit, 1.0 if flat else (far - z) / (far - near), 0.0)
     png = bpy.data.images.new("depth_png", w, h, alpha=False)
     png.colorspace_settings.name = "Non-Color"  # store the values as-is, no display transform
     png.pixels.foreach_set(np.dstack([d, d, d, np.ones_like(d)]).astype(np.float32).ravel())
@@ -310,7 +312,7 @@ def main():
     out = a.out.resolve()
     render_clay(scene, out / "clay.png")
     near, far = render_depth(scene, out / "depth.png")
-    (out / "camera.json").write_text(json.dumps(dict(cam, depth_near=round(near, 3), depth_far=round(far, 3),
+    (out / "camera.json").write_text(json.dumps(dict(cam, depth_near=round(near, 4), depth_far=round(far, 4),
                                                        blender=bpy.app.version_string), indent=2) + "\n")
     if a.save:
         bpy.ops.wm.save_as_mainfile(filepath=str(a.save.resolve()))

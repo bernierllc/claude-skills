@@ -23,8 +23,15 @@ from PIL import Image, ImageChops, ImageFilter, ImageOps
 
 def flatten(img):
     """Composite transparency onto white; a CAD export's transparent background would otherwise read as black."""
-    if img.mode.startswith("I"):  # 16-bit greyscale: Pillow's own conversion to 8 bits clips everything above 255 to white
-        img = img.convert("I").point(lambda v: v * (1 / 257)).convert("L")
+    if img.mode.startswith("I") or img.mode == "F":  # high-bit greyscale: Pillow's own 8-bit conversion clips above 255
+        if "transparency" in img.info:  # the key is a high-bit value, so it cannot survive the rescale
+            raise ValueError("a 16-bit image with a transparent colour key; export it with an alpha channel or at 8 bits")
+        img = img.convert("F")
+        lo, hi = img.getextrema()  # stretch the image's own range: a faint scan may use a sliver of 0-65535
+        if hi <= lo:
+            return Image.new("L", img.size, 255)
+        s = 255 / (hi - lo)
+        img = img.point(lambda v: v * s - lo * s).convert("L")
     if img.mode in ("RGBA", "LA") or "transparency" in img.info:  # alpha, palette or PNG colour-key transparency
         img = img.convert("RGBA")
         return Image.alpha_composite(Image.new("RGBA", img.size, "white"), img).convert("RGB")
@@ -87,13 +94,17 @@ def main(argv=None):
         if not p.is_file():
             print(f"overlay_check: no such file: {p}", file=sys.stderr)
             return 1
-    with Image.open(a.reference) as ref:
-        ref.load()
-    if not edges(flatten(ref).convert("RGB")).histogram()[255]:
-        print("overlay_check: the reference has no edges, so there is nothing to score; check the file and crop", file=sys.stderr)
+    try:
+        with Image.open(a.reference) as ref:
+            ref.load()
+        if not edges(flatten(ref).convert("RGB")).histogram()[255]:
+            print("overlay_check: the reference has no edges, so there is nothing to score; check the file and crop", file=sys.stderr)
+            return 1
+        with Image.open(a.render) as render:
+            overlay, diff, coverage, precision = check(ref, render, a.tolerance, a.opacity)
+    except ValueError as e:
+        print(f"overlay_check: {e}", file=sys.stderr)
         return 1
-    with Image.open(a.render) as render:
-        overlay, diff, coverage, precision = check(ref, render, a.tolerance, a.opacity)
     a.out_dir.mkdir(parents=True, exist_ok=True)
     overlay.save(a.out_dir / "overlay.png")
     diff.save(a.out_dir / "diff.png")

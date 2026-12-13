@@ -38,6 +38,7 @@ uv run "$S/prep_drawing.py" elevation.png work/linework.png \
 
 - `--crop` keeps one view; `--mask` (repeatable, source coordinates) blanks title blocks, dimension strings and legends the model would otherwise render as objects.
 - `work/linework.png` is black lines on white: the reference image, and the input to a control model's own Canny or lineart preprocessor. `work/edges.png` is a thresholded edge map, white on black, for a quick look; condition a control pipeline on its own preprocessor's output, not on this file.
+- 16-bit and float greyscale drawings are stretched from their own darkest to lightest value; 16-bit colour is read at 8 bits. A 16-bit image with a transparent colour key is refused: export it with an alpha channel or at 8 bits.
 - Raise `--threshold` (default 200) for faint pencil scans; lower it when hatching survives as grey mush.
 - `--despeckle N` removes every dark mark thinner than N px, rounded up to odd, and that includes thin lines. Use it only on scans whose lines are thicker than N; open the linework afterwards.
 
@@ -55,7 +56,7 @@ blender -b --python-exit-code 1 -P "$S/blender_clay_depth.py" -- \
 ```
 
 Writes `clay.png` (grey clay on white, studio light, shadows and cavity), `depth.png` (white near, black far,
-linear between the nearest and farthest surface the render shows; background is black), and `camera.json` (the camera used, plus the depth
+linear between the nearest and farthest surface the render shows, with a 2% margin so the farthest surface stays above the black background; a view with under a millimetre of relief is all white), and `camera.json` (the camera used, plus the depth
 range and Blender version). `--save` keeps the scene so the user can adjust it in Blender.
 
 **Massing spec** (from a plan, when no 3D model exists). Metres; footprint points in plan order;
@@ -94,6 +95,7 @@ From a `.blend`, both passes show the geometry the first render-enabled view lay
 - A holdout is left out, not cut through what stands behind it.
 - Drivers that read properties of the saved scene, and members of an instanced collection hidden from the camera, are not followed; the render may then differ from the saved scene's own.
 - Background scenes are refused; link their collections into the main scene.
+- Cycles distance culling (Simplify) is not applied: Workbench cannot follow it, so both passes show the culled objects.
 - Clay (Workbench) and depth (Cycles) sample pixels separately, so geometry thinner than a pixel can show in one pass and not the other. The empty-frame check uses the depth pass.
 
 Install: `brew install --cask blender` (or blender.org). Bonsai, for IFC:

@@ -112,6 +112,30 @@ class PrepDrawing(unittest.TestCase):
         self.assertEqual(line.getpixel((50, 10)), 255)
         self.assertEqual(overlay_check.check(src, src.copy())[2], 1.0)
 
+    def test_low_contrast_high_bit_drawings_keep_their_lines(self):
+        for mode, bg, ink in (("I", 4010, 3900), ("F", 0.9, 0.2)):
+            with self.subTest(mode=mode):
+                src = Image.new(mode, (100, 100), bg)
+                ImageDraw.Draw(src).line((10, 50, 90, 50), fill=ink, width=3)
+                line, _ = prep_drawing.prep(src)
+                self.assertEqual(line.getpixel((50, 50)), 0, "the line survives")
+                self.assertEqual(line.getpixel((50, 10)), 255)
+                self.assertEqual(overlay_check.check(src, src.copy())[2], 1.0)
+
+    def test_sixteen_bit_colour_key_is_refused(self):
+        img = Image.new("I", (100, 100), 60000)
+        ImageDraw.Draw(img).line((10, 50, 90, 50), fill=1000, width=3)
+        buf = io.BytesIO()
+        img.save(buf, "PNG", transparency=60000)
+        src = Path(tempfile.mkdtemp()) / "keyed.png"
+        src.write_bytes(buf.getvalue())
+        self.assertIn("transparency", Image.open(src).info)
+        err = io.StringIO()
+        with redirect_stderr(err), redirect_stdout(io.StringIO()):
+            self.assertEqual(prep_drawing.main([str(src), str(src.with_name("out.png"))]), 1)
+            self.assertEqual(overlay_check.main([str(src), str(src), str(src.parent / "ov")]), 1)
+        self.assertIn("transparent colour key", err.getvalue())
+
     def test_missing_source(self):
         self.assertEqual(quiet(prep_drawing.main, ["/nonexistent.png", "/tmp/x.png"]), 1)
 
@@ -282,6 +306,21 @@ class GeminiRender(unittest.TestCase):
             rc = gemini_render.main([str(out), "--image", f"{img}=previous pass", "--prompt", "p"])
         self.assertEqual(rc, 1)
         call.assert_not_called()
+
+    def test_refuses_a_linked_record(self):
+        out = Path(self.t) / "pass.png"
+        Image.new("RGB", (4, 4)).save(out)
+        for name, link in (("dangling", lambda r: r.symlink_to(Path(self.t) / "new.png")),
+                           ("symlink", lambda r: r.symlink_to(out)), ("hardlink", lambda r: os.link(out, r))):
+            with self.subTest(name):
+                rec = Path(f"{out}.json")
+                link(rec)
+                with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k"}), \
+                        mock.patch.object(gemini_render, "call") as call, redirect_stderr(io.StringIO()):
+                    rc = gemini_render.main([str(out), "--prompt", "p"])
+                rec.unlink()
+                self.assertEqual(rc, 1)
+                call.assert_not_called()
 
     def test_record_hashes_the_bytes_that_were_sent(self):
         out = Path(self.t) / "pass.png"
@@ -458,6 +497,26 @@ class BlenderClayDepth(unittest.TestCase):
         self.assertLessEqual(hi - lo, 2, "a plane square to the camera is one depth")
         rec = json.loads((self.t / "flat/camera.json").read_text())
         self.assertLess(rec["depth_near"], rec["depth_far"])
+
+    def test_shallow_relief_spans_the_depth_range(self):
+        spec = {"floor_height": 3.0, "storeys": 3, "footprint": [[0, 0], [12, 0], [12, 8], [0, 8]]}
+        Path(self.t / "relief.json").write_text(json.dumps(spec))
+        cam = {"location": [6, -25, 4.5], "target": [6, 0, 4.5], "lens_mm": 100, "resolution": [320, 180]}
+        Path(self.t / "reliefcam.json").write_text(json.dumps(cam))
+        r = run_blender("--massing", str(self.t / "relief.json"), "--camera", str(self.t / "reliefcam.json"),
+                        "--out", str(self.t / "relief0"), "--save", str(self.t / "relief0.blend"))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        path = self.t / "relief.blend"
+        subprocess.run([BLENDER, "-b", str(self.t / "relief0.blend"), "--python-expr",
+                        "import bpy; bpy.ops.mesh.primitive_cube_add(size=1, location=(6, -0.01, 4.5)); "
+                        "bpy.context.object.scale = (4, 0.02, 4); "
+                        f"bpy.ops.wm.save_as_mainfile(filepath={str(path)!r})"], capture_output=True, timeout=300, check=True)
+        r = run_blender("--model", str(path), "--camera", str(self.t / "reliefcam.json"), "--out", str(self.t / "relief"))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        with Image.open(self.t / "relief/depth.png") as im:
+            g = im.convert("L")
+            self.assertGreaterEqual(g.getpixel((160, 90)), 240, "the 2 cm panel is near white")
+            self.assertLessEqual(g.getpixel((20, 90)), 15, "the wall behind it is near black")
 
     def test_saved_scene_keeps_clay_settings(self):
         again = self.t / "again.png"
