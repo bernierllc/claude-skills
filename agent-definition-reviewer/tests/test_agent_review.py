@@ -949,6 +949,28 @@ class TestHook(Repo):
         self.git("add", "eng/reviewer.md")
         self.assertEqual(self.run_tool("check", "--staged").returncode, 0)
 
+    @unittest.skipUnless(sys.platform == "darwin", "git precomposes Unicode names only on macOS")
+    def test_a_merge_that_respells_a_parent_file_in_nfc_passes_when_identical(self):
+        import unicodedata
+        nfc = "eng/caf\u00e9.md"
+        nfd = unicodedata.normalize("NFD", nfc)
+        self.git("config", "core.precomposeUnicode", "false")
+        self.git("checkout", "-qb", "side")
+        self.write(nfd, AGENT)  # unreviewed on the side branch
+        self.git("add", "-A")
+        self.git("commit", "-qnm", "side adds a decomposed name")  # unreviewed: past the hook
+        self.git("checkout", "-q", "main")
+        self.write("other.txt", "x\n")
+        self.git("add", "-A")
+        self.git("commit", "-qnm", "main moves on")
+        self.git("merge", "--no-ff", "--no-commit", "side")
+        self.git("mv", nfd, "eng/tmp.md")  # renamed to NFC through a temporary name, then precomposition enabled
+        self.git("mv", "eng/tmp.md", nfc)
+        self.git("config", "core.precomposeUnicode", "true")
+        self.assertIn(nfc, self.git("ls-files", "-z", "eng").stdout.split("\0"))
+        r = self.run_tool("check", "--staged")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_moving_a_gemini_definition_out_needs_a_review(self):
         self.commit_unreviewed(".gemini/agents/x.md")
         (self.root / ".claude/agents").mkdir(parents=True)
