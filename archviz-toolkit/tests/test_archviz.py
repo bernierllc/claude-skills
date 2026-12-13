@@ -100,6 +100,18 @@ class PrepDrawing(unittest.TestCase):
         self.assertEqual(line.getpixel((40, 19)), 0)
         self.assertEqual(line.getpixel((40, 5)), 255)
 
+    def test_sixteen_bit_greyscale_keeps_its_lines(self):
+        img = Image.new("I", (100, 100), 60000)
+        ImageDraw.Draw(img).line((10, 50, 90, 50), fill=1000, width=3)
+        buf = io.BytesIO()
+        img.save(buf, "PNG")
+        src = Image.open(io.BytesIO(buf.getvalue()))
+        self.assertTrue(src.mode.startswith("I"), src.mode)
+        line, _ = prep_drawing.prep(src)
+        self.assertEqual(line.getpixel((50, 50)), 0, "the line survives")
+        self.assertEqual(line.getpixel((50, 10)), 255)
+        self.assertEqual(overlay_check.check(src, src.copy())[2], 1.0)
+
     def test_missing_source(self):
         self.assertEqual(quiet(prep_drawing.main, ["/nonexistent.png", "/tmp/x.png"]), 1)
 
@@ -515,15 +527,15 @@ class BlenderClayDepth(unittest.TestCase):
         # Simplify at level 0 keeps a level-3 subdivision from rounding the building; fps reaches time-driven geometry.
         path = self.blend_with("simplify", "s = bpy.context.scene; "
                                            "[o.modifiers.new('sub', 'SUBSURF').__setattr__('render_levels', 3) for o in s.objects if o.type == 'MESH']; "
-                                           "s.render.use_simplify = True; s.render.simplify_subdivision_render = 0; s.render.fps = 60")
+                                           "s.render.use_simplify = True; s.render.simplify_subdivision_render = 0; s.render.fps = 60; s.render.fps_base = 1.001")
         r = run_blender("--model", str(path), "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / "simplify"),
                         "--save", str(self.t / "simplify-out.blend"))
         self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
         for name in ("clay.png", "depth.png"):
             self.assertEqual(self.pixels(self.t / "simplify" / name), self.pixels(self.t / "full" / name), name)
         r = subprocess.run([BLENDER, "-b", str(self.t / "simplify-out.blend"), "--python-expr",
-                            "import bpy; print('FPS', bpy.context.scene.render.fps)"], capture_output=True, text=True, timeout=300)
-        self.assertIn("FPS 60", r.stdout)
+                            "import bpy; r = bpy.context.scene.render; print('FPS', r.fps, r.fps_base)"], capture_output=True, text=True, timeout=300)
+        self.assertIn("FPS 60 1.00", r.stdout)
 
     def test_wall_thinner_than_half_a_pixel_has_depth(self):
         spec = {"floor_height": 3.0, "storeys": 1, "footprint": [[0, 0], [0.012, 0], [0.012, 1], [0, 1]]}

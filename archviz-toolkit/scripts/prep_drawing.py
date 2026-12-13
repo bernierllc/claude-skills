@@ -26,6 +26,8 @@ def box(text):
 
 def flatten(img):
     """Composite transparency onto white; a CAD export's transparent background would otherwise read as black."""
+    if img.mode.startswith("I"):  # 16-bit greyscale: Pillow's own conversion to 8 bits clips everything above 255 to white
+        img = img.convert("I").point(lambda v: v * (1 / 257)).convert("L")
     if img.mode in ("RGBA", "LA") or "transparency" in img.info:  # alpha, palette or PNG colour-key transparency
         img = img.convert("RGBA")
         return Image.alpha_composite(Image.new("RGBA", img.size, "white"), img).convert("RGB")

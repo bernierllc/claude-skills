@@ -94,6 +94,7 @@ From a `.blend`, both passes show the geometry the first render-enabled view lay
 - A holdout is left out, not cut through what stands behind it.
 - Drivers that read properties of the saved scene, and members of an instanced collection hidden from the camera, are not followed; the render may then differ from the saved scene's own.
 - Background scenes are refused; link their collections into the main scene.
+- Clay (Workbench) and depth (Cycles) sample pixels separately, so geometry thinner than a pixel can show in one pass and not the other. The empty-frame check uses the depth pass.
 
 Install: `brew install --cask blender` (or blender.org). Bonsai, for IFC:
 `blender --online-mode -c extension install --sync --enable bonsai`.
