@@ -25,7 +25,7 @@ reviewed_against: agent-guidance/2026-12-13   # the cache version it was reviewe
 reviewed_hash: sha256:3f9c0a1b2c3d4e5f        # hash of the content that was reviewed
 ```
 
-The hash covers the body and every frontmatter field except the stamp itself and bookkeeping fields (`version`, `author`, `contributors`, `source`, `division`, `color`, `emoji`, `vibe`). Values are read as YAML (quoted keys, quoted scalars, block scalars and block lists, by `scripts/frontmatter.py`, a copy of claude-skills' shared reader) and compared with whitespace collapsed: re-quoting or re-wrapping a value is not a change, but a quote inside a value is content. So writing the stamp, bumping `version`, or a metadata script re-wrapping the description does not mark the file as changed; editing the description, tools or body does.
+The hash covers the body and every frontmatter field except the stamp itself and bookkeeping fields (`version`, `author`, `contributors`, `source`, `division`, `color`, `emoji`, `vibe`). `name` and `description` are read as YAML scalars (by `scripts/frontmatter.py`, a copy of claude-skills' shared reader) and compared with whitespace collapsed, so re-quoting or re-folding them is not a change, but a quote inside the value is content. Every other field is compared as written: its lines with trailing spaces and blank lines dropped, indentation and comments kept, so any edit to `tools`, `mcpServers` or another structured field counts. So writing the stamp, bumping `version`, or a metadata script re-wrapping the description does not mark the file as changed; editing the description, tools or body does.
 
 `check` reports one status per definition:
 
@@ -35,7 +35,7 @@ The hash covers the body and every frontmatter field except the stamp itself and
 | `unreviewed` | no stamp | yes, when the commit changes its content |
 | `changed` | content differs from what was stamped | yes, when the commit changes its content |
 | `outdated` | unchanged, but stamped against an older cache version | no (shows in bulk checks) |
-| `malformed` | was an agent definition before this change and no longer parses as one (lost a `---` delimiter, `name` or `description`, or has an escape YAML rejects) | yes (`--staged`, `--since`) |
+| `malformed` | has `name` and `description` keys but they are not valid YAML scalars (unterminated quote, an escape YAML rejects, a list) or a key is repeated; or was an agent definition before this change and no longer reads as one (lost a `---` delimiter, `name` or `description`, or is no longer UTF-8) | yes (every mode) |
 
 Frontmatter delimiters are `---` at column zero; a BOM and CRLF line endings are fine, and `stamp` keeps both. `stamp` re-reads the file it would write and refuses to write one that would parse differently.
 

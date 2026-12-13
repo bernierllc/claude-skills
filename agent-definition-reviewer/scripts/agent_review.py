@@ -74,18 +74,9 @@ def key_of(m):
     return m.group(3)
 
 
-def value_of(value, body, source):
-    """A key's value: a block list as a list of scalars, any other value through the vendored YAML scalar reader."""
-    items = [line.strip() for line in body if line.strip() and not line.strip().startswith("#")]
-    if not value and items:
-        if all(item == "-" or item.startswith("- ") for item in items):
-            return [fm._scalar(item[1:]) for item in items]
-        return "\n".join(items)  # nested mapping: not read, but kept as text so an edit to it is a change
-    return fm.parse_frontmatter_text("---\nv: " + value + "\n" + "\n".join(body) + "\n---\n", source).get("v", "")
-
-
-def parse_fields(fm_lines, source=None):
-    """Top-level keys only; indented lines (and column-zero `- ` items under an empty key) belong to the key above."""
+def parse_fields(fm_lines):
+    """Top-level keys only, each as its raw lines: the text after `key:`, then the indented lines (and column-zero
+    `- ` items under an empty key) that belong to it. Values are interpreted only where needed (`scalar`)."""
     fields, i = {}, 0
     while i < len(fm_lines):
         m = KEY_RE.match(fm_lines[i])
@@ -97,29 +88,58 @@ def parse_fields(fm_lines, source=None):
                                      or (not value and fm_lines[i].startswith("- "))):
             body.append(fm_lines[i])
             i += 1
-        fields[key_of(m)] = value_of(value, body, source)
+        key = key_of(m)
+        # YAML rejects a repeated key; recorded rather than raised so a non-agent file with one is just not an agent
+        fields.setdefault("\0duplicates", []).append(key) if key in fields else None
+        fields[key] = [value, *body]
     return fields
 
 
-def norm(value):
-    """Whitespace is collapsed, so re-wrapping a value is not a change; quotes and every other character count."""
-    return [norm(v) for v in value] if isinstance(value, list) else " ".join(value.split())
+def scalar(fields, key, source=None):
+    """The YAML scalar value of `key`, whitespace collapsed ("" when absent). Strict: raises fm.FrontmatterError for
+    an unterminated quote, an escape YAML rejects, or a list or mapping where a scalar belongs."""
+    if key not in fields:
+        return ""
+    value, *body = fields[key]
+    where = f"{source + ': ' if source else ''}frontmatter key {key!r}"
+    if not value and any(line.strip() and not line.strip().startswith("#") for line in body):
+        raise fm.FrontmatterError(f"{where}: expected a single value, found a list or mapping")
+    joined = " ".join(line.strip() for line in [value, *body] if line.strip())
+    if joined[:1] in "\"'" and not (fm._SINGLE.match(joined) or fm._DOUBLE.match(joined)):
+        raise fm.FrontmatterError(f"{where}: unterminated or malformed quoted value")
+    try:
+        parsed = fm.parse_frontmatter_text("---\nv: " + value + "\n" + "\n".join(body) + "\n---\n").get("v", "")
+    except fm.FrontmatterError as exc:
+        raise fm.FrontmatterError(f"{where}: {str(exc).split(': ', 1)[-1]}") from None
+    return " ".join(parsed.split())
 
 
-def scalar(fields, key):
-    value = fields.get(key, "")
-    return norm(value) if isinstance(value, str) else ""
+def scalar_or_empty(fields, key):
+    try:
+        return scalar(fields, key)
+    except fm.FrontmatterError:
+        return ""
+
+
+def raw(lines):
+    """A structured or plain value as written, indentation and comments included; only trailing spaces, blank
+    lines and the space after `key:` are ignored (agency-agents add-metadata.py rewrites those)."""
+    return "\n".join(line.rstrip() for line in lines if line.strip())
 
 
 def read_agent(text, source=None):
-    """Return (fields, body) when text is an agent definition, else None. Raises fm.FrontmatterError for a value
-    YAML would reject."""
+    """Return (fields, body) when text is an agent definition (frontmatter with `name` and `description` keys),
+    else None. Raises fm.FrontmatterError when it has both keys but they, or the frontmatter, are not valid YAML."""
     parts = split_frontmatter(text)
     if parts is None:
         return None
-    fields = parse_fields(parts[0], source)
-    if not scalar(fields, "name") or not scalar(fields, "description"):
+    fields = parse_fields(parts[0])
+    if "name" not in fields or "description" not in fields:
         return None
+    if "\0duplicates" in fields:
+        raise fm.FrontmatterError(f"{source + ': ' if source else ''}repeated frontmatter key(s): {', '.join(fields['\0duplicates'])}")
+    if not scalar(fields, "name", source) or not scalar(fields, "description", source):
+        raise fm.FrontmatterError(f"{source + ': ' if source else ''}`name` and `description` must not be empty")
     return fields, parts[1]
 
 
@@ -130,8 +150,12 @@ def read_agent_or_none(text):
         return None
 
 
+SCALAR_FIELDS = ("name", "description")  # compared by YAML value: add-metadata.py re-quotes and re-folds these
+
+
 def content_hash(fields, body):
-    content = {k: norm(v) for k, v in fields.items() if k not in BOOKKEEPING}
+    content = {k: scalar(fields, k) if k in SCALAR_FIELDS else raw(v)
+               for k, v in fields.items() if k not in BOOKKEEPING and not k.startswith("\0")}
     body = "\n".join(line.rstrip() for line in body.strip().split("\n"))
     digest = hashlib.sha256(json.dumps([sorted(content.items()), body], ensure_ascii=False).encode()).hexdigest()
     return "sha256:" + digest[:16]
@@ -157,9 +181,9 @@ def load_cache():
         die(f"no guidance cache at {CACHE}")
     parts = split_frontmatter(CACHE.read_text(encoding="utf-8"))
     fields = parse_fields(parts[0]) if parts else {}
-    version = parse_version(scalar(fields, "version"))
+    version = parse_version(scalar_or_empty(fields, "version"))
     try:
-        checked = datetime.date.fromisoformat(scalar(fields, "checked"))
+        checked = datetime.date.fromisoformat(scalar_or_empty(fields, "checked"))
     except ValueError:
         checked = None
     if version is None or checked is None:
@@ -173,7 +197,7 @@ def stamp_value(cache):
 
 
 def status_of(fields, body, cache):
-    against, recorded = scalar(fields, "reviewed_against"), scalar(fields, "reviewed_hash")
+    against, recorded = scalar_or_empty(fields, "reviewed_against"), scalar_or_empty(fields, "reviewed_hash")
     if not against.startswith(STAMP_PREFIX) or not recorded:
         return "unreviewed"
     if recorded != content_hash(fields, body):
@@ -202,9 +226,19 @@ def repo_root():
 
 
 def blob(rev, path):
-    """The file at `rev` ("" is the index), or None when it is not there."""
-    r = subprocess.run(["git", "show", f"{rev}:{path}"], capture_output=True, text=True, encoding="utf-8")
+    """The file's bytes at `rev` ("" is the index), or None when it is not there."""
+    r = subprocess.run(["git", "show", f"{rev}:{path}"], capture_output=True)
     return r.stdout if r.returncode == 0 else None
+
+
+def decode(data):
+    """Text, or None for bytes that are not UTF-8 (such a file cannot be an agent definition)."""
+    if data is None:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
 
 
 def merge_heads():
@@ -215,7 +249,8 @@ def merge_heads():
 def diffed_files(diff_args, rev, base, parents=()):
     """(path, text at rev, [prior texts]) for each added, copied, modified or renamed .md file in `git diff diff_args`.
     Priors are the file at base (None when added or there is no base) and in each extra merge parent."""
-    toks = git("diff", "--name-status", "-M", "-z", "--diff-filter=ACMR", *diff_args).split("\0")
+    # T: a symlink or submodule replaced by a regular file (or back) is a content change too
+    toks = git("diff", "--name-status", "-M", "-z", "--diff-filter=ACMRT", *diff_args).split("\0")
     out, i = [], 0
     while i < len(toks) - 1:
         status = toks[i]
@@ -228,7 +263,7 @@ def diffed_files(diff_args, rev, base, parents=()):
             text = blob(rev, new)
             if text is None:
                 die(f"cannot read {new} at {rev or 'the index'}")
-            priors = [None if status[0] == "A" or base is None else blob(base, old)] + [blob(p, new) for p in parents]
+            priors = [None if status[0] == "A" or base is None else decode(blob(base, old))] + [decode(blob(p, new)) for p in parents]
             out.append((new, text, priors))
     return out
 
@@ -251,7 +286,7 @@ def tree_files(paths, all_files, root):
         else:
             die(f"no such file or directory: {p}")
     # a tracked file deleted in the working tree is still listed by ls-files: there is nothing to check
-    return [(str(p), p.read_text(encoding="utf-8"), []) for p in found if p.is_file()]
+    return [(str(p), p.read_bytes(), []) for p in found if p.is_file()]
 
 
 def parse_ignores(text):
@@ -274,11 +309,11 @@ def cmd_check(args):
         # During a merge, a file identical to its version in any parent was reviewed (or not) there; a
         # conflict resolution matches no parent and is checked.
         files = diffed_files(["--cached", *(["HEAD"] if has_head else [])], "", "HEAD" if has_head else None, merge_heads())
-        ignores = blob("", IGNORE_FILE)
+        ignores = decode(blob("", IGNORE_FILE))
     elif args.since:
         base = git("merge-base", args.since, "HEAD").strip()
         files = diffed_files([base, "HEAD"], "HEAD", base)
-        ignores = blob("HEAD", IGNORE_FILE)
+        ignores = decode(blob("HEAD", IGNORE_FILE))
     elif args.paths or args.all:
         files = tree_files(args.paths, args.all, root)
         f = (root or Path(".")) / IGNORE_FILE
@@ -292,16 +327,20 @@ def cmd_check(args):
         if Path(path).name == "SKILL.md" or ignored(rel, patterns):
             continue
         prior_agents = [a for a in map(read_agent_or_none, priors) if a]
+        content, problem, broken = decode(text), None, False
         try:
-            agent, problem = read_agent(text, path), "it no longer parses as an agent definition (frontmatter delimiters, name, description)"
-        except fm.FrontmatterError as exc:
-            agent, problem = None, str(exc)
+            agent = read_agent(content, path) if content is not None else None
+        except fm.FrontmatterError as exc:  # it has `name` and `description` keys, so it is meant to be an agent
+            agent, problem, broken = None, str(exc), True
         if not agent:
-            if prior_agents:  # it was an agent before this change: a broken file must not slip through as "not an agent"
-                print(f"agent-definition-reviewer: {path}: {problem}", file=sys.stderr)
+            if prior_agents and not broken:  # was an agent before this change: must not slip through as "not one"
+                broken, problem = True, f"{path}: " + ("not UTF-8" if content is None else
+                                                       "no longer parses as an agent definition (frontmatter delimiters, name, description)")
+            if broken:
+                print(f"agent-definition-reviewer: {problem}", file=sys.stderr)
                 rows.append((path, "malformed"))
-            elif problem.startswith(path):
-                print(f"agent-definition-reviewer: skipped {problem}", file=sys.stderr)
+            elif content is None:
+                print(f"agent-definition-reviewer: skipped {path}: not UTF-8, so not read as an agent definition", file=sys.stderr)
             continue
         status = status_of(*agent, cache)
         if status in NEEDS_REVIEW_AT_COMMIT and any(content_hash(*p) == content_hash(*agent) for p in prior_agents):
@@ -340,8 +379,8 @@ def set_stamp(raw, value, digest):
         m = KEY_RE.match(bare)
         if m:
             skipping = key_of(m) in STAMP_KEYS
-        elif skipping and bare.strip() and bare[:1] not in " \t":
-            skipping = False
+        elif skipping and (not bare.strip() or bare[:1] not in " \t" or bare.strip().startswith("#")):
+            skipping = False  # blank lines and comments after a stamp line are not part of its value
         if not skipping:
             keep.append(line)
     return bom + "\n".join([lines[0], *keep, f"reviewed_against: {value}{cr}", f"reviewed_hash: {digest}{cr}", *lines[end:]])
@@ -367,7 +406,7 @@ def cmd_stamp(args):
         stamped = set_stamp(raw, value, digest)
         after = read_agent_or_none(stamped)
         # never write a file the next check would read differently
-        if not after or content_hash(*after) != digest or scalar(after[0], "reviewed_against") != value or scalar(after[0], "reviewed_hash") != digest:
+        if not after or content_hash(*after) != digest or scalar_or_empty(after[0], "reviewed_against") != value or scalar_or_empty(after[0], "reviewed_hash") != digest:
             die(f"{p}: stamping would change how the file parses; not written")
         p.write_bytes(stamped.encode("utf-8"))
         print(f"stamped    {p} ({value}, {digest})")
@@ -384,7 +423,8 @@ def cmd_cache(args):
         new = {"checked": today().isoformat()}
         if args.changed:
             day, n = cache["version"]
-            new["version"] = format_version((today(), n + 1 if day == today() else 0))
+            base = max(day, today())  # a version dated ahead of the clock must still move forward
+            new["version"] = format_version((base, n + 1 if day == base else 0))
         for key, val in new.items():
             text, n = re.subn(rf"^{key}:.*$", f"{key}: {val}", text, count=1, flags=re.M)
             if n != 1:

@@ -228,7 +228,52 @@ class TestParsing(Repo):
     def test_re_quoting_a_value_is_not_a_change(self):
         p = self.write("eng/reviewer.md", AGENT)
         self.run_tool("stamp", "eng/reviewer.md")
-        p.write_text(p.read_text().replace("tools: Read, Grep", "tools: 'Read, Grep'").replace("name: Code Reviewer", 'name: "Code Reviewer"'))
+        # add-metadata.py re-quotes only name and description; every other key is compared as written
+        p.write_text(p.read_text().replace("name: Code Reviewer", 'name: "Code Reviewer"').replace(
+            "description: >\n  Reviews", "description: >-\n  Reviews"))
+        self.assertEqual(self.status("eng/reviewer.md"), "ok")
+
+    def test_add_metadata_escaped_quote_rewrite_is_not_a_change(self):
+        p = self.write("eng/reviewer.md", AGENT.replace("description: >\n  Reviews code changes for correctness.",
+                                                         'description: Reviews "risky" code changes.'))
+        self.run_tool("stamp", "eng/reviewer.md")
+        p.write_text(p.read_text().replace('description: Reviews "risky" code changes. Use after code is written.',
+                                           'description: "Reviews \\"risky\\" code changes. Use after code is written."'))
+        self.assertIn('\\"risky\\"', p.read_text())
+        self.assertEqual(self.status("eng/reviewer.md"), "ok")
+
+    def test_structured_fields_keep_their_structure(self):
+        base = AGENT.replace("tools: Read, Grep\n", "tools: # read-only\n  - Read\n  - Grep\nmcpServers:\n  github:\n    command: gh\n")
+        cases = {
+            "block list item": base.replace("  - Grep\n", "  - Grep\n  - Bash\n"),
+            "comment": base.replace("# read-only", "# read-write"),
+            "nesting": base.replace("    command: gh\n", "  command: gh\n"),
+        }
+        for label, edited in cases.items():
+            with self.subTest(label):
+                p = self.write("eng/reviewer.md", base)
+                self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 0)
+                p.write_text(p.read_text().replace(base.split("\n---\n")[0], edited.split("\n---\n")[0]))
+                self.assertEqual(self.status("eng/reviewer.md"), "changed")
+
+    def test_invalid_name_or_description_is_malformed_and_names_the_key(self):
+        for label, text in {
+            "unterminated quote": AGENT.replace("description: >\n  Reviews", 'description: "Reviews'),
+            "bad escape": AGENT.replace("description: >\n  Reviews", 'description: "Reviews \\q'),
+        }.items():
+            with self.subTest(label):
+                self.write("eng/reviewer.md", text)
+                r = self.run_tool("check", "eng/reviewer.md")
+                self.assertEqual((r.returncode, r.stdout.split()[0]), (1, "malformed"))
+                self.assertIn("'description'", r.stderr)
+                self.assertNotIn("'v'", r.stderr)
+
+    def test_restamp_keeps_comments_and_blank_lines(self):
+        p = self.write("eng/reviewer.md", AGENT)
+        self.run_tool("stamp", "eng/reviewer.md")
+        p.write_text(p.read_text().replace("\n---\n\n#", "\n\n# keep me\n---\n\n#").replace("Review the diff", "Read the diff"))
+        self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 0)
+        self.assertIn("\n\n# keep me\n", p.read_text())
         self.assertEqual(self.status("eng/reviewer.md"), "ok")
 
     def test_quoted_keys_are_read(self):
@@ -305,6 +350,11 @@ class TestCache(Repo):
         text = (self.skill / "guidance/cache.md").read_text()
         self.assertIn("version: 2027-02-02\n", text)
         self.assertIn("checked: 2027-02-02\n", text)
+
+    def test_changed_never_moves_a_future_version_backwards(self):
+        self.set_cache("2027-03-01", CACHE_DAY)
+        self.run_tool("cache", "--checked", "--changed")
+        self.assertIn("version: 2027-03-01.1\n", (self.skill / "guidance/cache.md").read_text())
 
     def test_a_second_change_on_the_same_day_outdates_that_days_stamps(self):
         self.write("eng/reviewer.md", AGENT)
@@ -399,6 +449,33 @@ class TestHook(Repo):
         self.commit_unreviewed("eng/reviewer.md")
         p = self.root / "eng/reviewer.md"
         p.write_text(p.read_text().replace("tools: Read, Grep\n---", "tools: Read, Grep\n"))
+        self.git("add", "eng/reviewer.md")
+        r = self.commit()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("malformed", r.stderr)
+
+    def test_symlink_replaced_by_an_agent_is_checked(self):
+        (self.root / "eng").mkdir()
+        os.symlink("../README.md", self.root / "eng/reviewer.md")
+        self.git("add", "-A")
+        self.assertEqual(self.commit("symlink").returncode, 0)
+        (self.root / "eng/reviewer.md").unlink()
+        self.write("eng/reviewer.md", AGENT)
+        self.git("add", "eng/reviewer.md")
+        self.assertIn("T", self.git("diff", "--cached", "--name-status").stdout)
+        r = self.commit()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("unreviewed", r.stderr)
+
+    def test_non_utf8_files(self):
+        self.write("notes/latin1.md", "")
+        (self.root / "notes/latin1.md").write_bytes("---\nname: caf\u00e9\n---\n".encode("latin-1"))
+        self.git("add", "-A")
+        r = self.commit("latin-1 note")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("not UTF-8", r.stderr)
+        self.commit_unreviewed("eng/reviewer.md")
+        (self.root / "eng/reviewer.md").write_bytes(AGENT.replace("Review the diff", "Review the caf\u00e9").encode("latin-1"))
         self.git("add", "eng/reviewer.md")
         r = self.commit()
         self.assertNotEqual(r.returncode, 0)
