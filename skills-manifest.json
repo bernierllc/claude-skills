@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-11T08:54:18.247025+00:00",
+  "generatedAt": "2026-12-13T18:00:16.139186+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.1.0",
@@ -23,6 +23,12 @@
       "version": "1.4.0",
       "description": "Writes verification docs for REST endpoints and MCP tools, one operation per doc, under docs/verification/api/ and docs/verification/mcp/. Inventories surfaces from OpenAPI, an MCP tools/list dump and framework route scans, flags spec/code drift, missing auth declarations and thin MCP tool metadata, and records who may call each operation in access frontmatter. Use when an API route, OpenAPI spec or MCP server changes, when documenting API/MCP behavior for customers or agents, or when the access manifest needs API/MCP entries. Companion to verification-writer (UI) and api-verification (runs the access matrix).",
       "contentDigest": "sha256:254baa447cdac4a0924f3d9db441100771ebd87a4f1162869235a4b0f83616c6"
+    },
+    "archviz-toolkit": {
+      "version": "1.0.0",
+      "description": "Use when producing AI renderings of buildings from architectural drawings (plans, elevations, sections, sketches, 3D models) and mood boards, as the Architectural Visualization Specialist agent does. Scripts that clean drawings into linework and control edge maps, build quick massing and render clay and depth passes from a fixed camera in Blender (IFC through Bonsai), convert FreeCAD models, overlay a render on its reference to catch moved or invented openings, and optionally call the Gemini image API (Nano Banana) with the user's own key, writing a handover record per image.",
+      "author": "Bernier LLC",
+      "contentDigest": "sha256:396b5619ea7c47a2bf624a25180fa25a14871fd4dcd8805a095994d8954dad50"
     },
     "artifacts-builder": {
       "version": "1.2.0",

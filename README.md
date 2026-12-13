@@ -29,6 +29,7 @@ This repository includes a diverse collection of example skills demonstrating di
 
 ## Creative & Design
 - 🅰️ [**algorithmic-art**](algorithmic-art/SKILL.md) - Create generative art using p5.js with seeded randomness, flow fields, and particle systems
+- ![Bernier LLC](assets/bernier-emoji-16.png) [**archviz-toolkit**](archviz-toolkit/SKILL.md) - Prepare architectural drawings, render clay and depth passes in Blender/FreeCAD, overlay-check AI renderings for geometry drift, and optionally call the Gemini image API
 - 🅰️ [**canvas-design**](canvas-design/SKILL.md) - Design beautiful visual art in .png and .pdf formats using design philosophies
 - 🅰️ [**slack-gif-creator**](slack-gif-creator/SKILL.md) - Create animated GIFs optimized for Slack's size constraints
 

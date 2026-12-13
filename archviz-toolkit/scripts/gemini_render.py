@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Generate or edit a rendering with a Gemini image model (Nano Banana family). Stdlib only.
+
+Every reference image carries a role, and the script writes "Image N: <role>" lines ahead of
+your prompt, so no reference reaches the model unlabeled. Next to the output it writes a JSON
+record (model, API revision, full prompt, each image's role and sha256, settings) for the handover.
+
+Paid API: each call spends the user's Gemini quota. Run only with the user's own key in
+GEMINI_API_KEY and after they agreed to use the API for this job.
+
+  GEMINI_API_KEY=... python3 gemini_render.py out/pass1.png \
+      --image "out/clay.png=clay render from the final camera: keep its geometry, camera and framing exactly" \
+      --image "moods/timber.jpg=mood reference: materials and palette only, not its building" \
+      --prompt-file prompts/pass1.txt --aspect 16:9 --size 2K
+
+Checked against https://aistudio.google.com/docs/image-generation (Interactions API) on 2026-12-13.
+"""
+import argparse
+import base64
+import hashlib
+import json
+import mimetypes
+import os
+import sys
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/interactions"
+API_REVISION = "2026-05-20"
+DEFAULT_MODEL = "gemini-nano-banana-3"
+MAX_IMAGES = 14
+
+
+def image_arg(text):
+    path, sep, role = text.partition("=")
+    if not sep or not role.strip():
+        raise argparse.ArgumentTypeError("expected PATH=ROLE, for example 'elev.png=front elevation: follow its geometry'")
+    return Path(path), role.strip()
+
+
+def build_request(model, images, prompt, aspect=None, size=None):
+    """Return (body, labeled_prompt). images is [(path, role)]."""
+    labels = "\n".join(f"Image {i}: {role}." for i, (_, role) in enumerate(images, 1))
+    text = f"{labels}\n\n{prompt}" if labels else prompt
+    inputs = []
+    for path, _ in images:
+        mime = mimetypes.guess_type(path.name)[0] or "image/png"
+        inputs.append({"type": "image", "mime_type": mime, "data": base64.b64encode(path.read_bytes()).decode()})
+    inputs.append({"type": "text", "text": text})
+    fmt = {"type": "image", "mime_type": "image/png"}
+    if aspect:
+        fmt["aspect_ratio"] = aspect
+    if size:
+        fmt["image_size"] = size
+    return {"model": model, "input": inputs, "response_format": fmt}, text
+
+
+def last_image(resp):
+    """Base64 data of the last image the model returned, or None."""
+    found = None
+    for step in resp.get("steps", []):
+        if step.get("type") != "model_output":
+            continue
+        for block in step.get("content", []):
+            if block.get("type") == "image":
+                found = block.get("data")
+    return found
+
+
+def model_text(resp):
+    return " ".join(b.get("text", "") for s in resp.get("steps", []) for b in s.get("content", []) if b.get("type") == "text")
+
+
+def call(body, key, timeout=300):
+    req = urllib.request.Request(ENDPOINT, data=json.dumps(body).encode(), method="POST", headers={
+        "x-goog-api-key": key, "Content-Type": "application/json", "Api-Revision": API_REVISION})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("out", type=Path, help="output PNG; the record goes beside it as <out>.json")
+    ap.add_argument("--image", type=image_arg, action="append", default=[], metavar="PATH=ROLE",
+                    help="reference image and its role, in order; repeatable")
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--prompt")
+    g.add_argument("--prompt-file", type=Path)
+    ap.add_argument("--model", default=DEFAULT_MODEL, help=f"default {DEFAULT_MODEL}; confirm in the docs before relying on it")
+    ap.add_argument("--aspect", help="for example 16:9, 4:3, 1:1")
+    ap.add_argument("--size", help="for example 1K, 2K, 4K (model-dependent)")
+    ap.add_argument("--dry-run", action="store_true", help="print the request (image data elided) and exit; no key, no spend")
+    a = ap.parse_args(argv)
+
+    if len(a.image) > MAX_IMAGES:
+        print(f"gemini_render: {len(a.image)} images; the API takes at most {MAX_IMAGES}", file=sys.stderr)
+        return 1
+    for path, _ in a.image:
+        if not path.is_file():
+            print(f"gemini_render: no such file: {path}", file=sys.stderr)
+            return 1
+    prompt = a.prompt if a.prompt is not None else a.prompt_file.read_text()
+    body, text = build_request(a.model, a.image, prompt, a.aspect, a.size)
+
+    if a.dry_run:
+        shown = dict(body, input=[dict(i, data=f"<{len(i['data'])} base64 chars>") if i["type"] == "image" else i for i in body["input"]])
+        print(json.dumps(shown, indent=2))
+        return 0
+
+    key = os.environ.get("GEMINI_API_KEY")
+    if not key:
+        print("gemini_render: GEMINI_API_KEY is not set. Ask the user for their own key (https://aistudio.google.com/apikey); "
+              "never write it to a file the repo tracks.", file=sys.stderr)
+        return 2
+    try:
+        resp = call(body, key)
+    except urllib.error.HTTPError as e:
+        print(f"gemini_render: HTTP {e.code}: {e.read().decode(errors='replace')[:2000]}", file=sys.stderr)
+        return 1
+    except urllib.error.URLError as e:
+        print(f"gemini_render: request failed: {e.reason}", file=sys.stderr)
+        return 1
+
+    data = last_image(resp)
+    if not data:
+        print(f"gemini_render: no image in the response. Model said: {model_text(resp)[:1000] or '(nothing)'}", file=sys.stderr)
+        return 1
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    a.out.write_bytes(base64.b64decode(data))
+    record = {
+        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "output": str(a.out), "model": a.model, "api_revision": API_REVISION, "endpoint": ENDPOINT,
+        "aspect": a.aspect, "size": a.size, "interaction_id": resp.get("id"),
+        "images": [{"index": i, "path": str(p), "role": r, "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
+                   for i, (p, r) in enumerate(a.image, 1)],
+        "prompt": text,
+    }
+    Path(f"{a.out}.json").write_text(json.dumps(record, indent=2) + "\n")
+    print(f"wrote {a.out} and {a.out}.json")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

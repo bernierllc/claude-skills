@@ -132,6 +132,12 @@ jobs:
         # Fixture apps serve on 127.0.0.1 only; nothing leaves the runner.
         run: python3 -I -m unittest discover -s nevar-security-review/tests -p 'test_*.py'
 
+      - name: archviz-toolkit tests
+        # Blender, Bonsai and FreeCAD tests skip here (not installed); image scripts and the Gemini client run.
+        run: |
+          python3 -m pip install --quiet pillow==11.0.0
+          python3 -B -m unittest discover -s archviz-toolkit/tests -p 'test_*.py'
+
       - name: adversarial-review tests
         # Runs the reviewer env line from SKILL.md; probes touch only temp dirs and a stub gh.
         run: python3 -B -m unittest discover -s adversarial-review/tests -p 'test_*.py'
