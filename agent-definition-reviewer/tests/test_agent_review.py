@@ -402,6 +402,40 @@ class TestParsing(Repo):
             self.assertEqual(r.returncode, 0, name + r.stdout + r.stderr)
             self.assertNotIn("git-ignored", r.stderr, name)
         self.assertIn("reviewed_hash", (self.root / nfd).read_text())
+        self.git("add", "-u")
+        r = self.run_tool("check", "--staged")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.git("commit", "-qm", "stamped")
+        r = self.run_tool("check", "--since", "HEAD^")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    @unittest.skipUnless(sys.platform == "darwin", "git precomposes Unicode names only on macOS")
+    def test_a_directory_lists_a_name_committed_decomposed_after_precomposition_is_enabled(self):
+        import unicodedata
+        nfd = unicodedata.normalize("NFD", "caf\u00e9")
+        self.git("config", "core.precomposeUnicode", "false")
+        self.write(f"{nfd}/reviewer.md", AGENT)
+        self.write("real/x.txt", "x\n")
+        os.symlink("real", self.root / f"{nfd}-link")
+        self.write(".gitignore", "*.md\n*-link\n")  # no untracked composed twin: only the decomposed entries list them
+        self.git("add", "-f", "-A")
+        self.git("commit", "-qm", "decomposed")
+        self.git("config", "core.precomposeUnicode", "true")
+        for given in (nfd, unicodedata.normalize("NFC", nfd)):
+            r = self.run_tool("check", given, "--paths-only")
+            self.assertEqual(len(r.stdout.split()), 1, given + r.stdout + r.stderr)
+            r = self.run_tool("check", f"{given}-link/x.md")
+            self.assertNotIn("git-ignored", r.stderr, given)
+
+    def test_names_differing_only_in_unicode_form_stay_distinct_off_macos(self):
+        import unicodedata
+        nfc = "caf\u00e9-reviewer.md"
+        self.git("config", "core.precomposeUnicode", "true")
+        code = ("import sys; sys.platform = 'linux'; sys.path.insert(0, sys.argv[1]); import agent_review as a; "
+                "a.repo_root(); print(a.ignored(sys.argv[2], [sys.argv[3]]), a.git_spelling(sys.argv[2]) == sys.argv[3])")
+        r = subprocess.run([sys.executable, "-I", "-c", code, str(self.skill / "scripts"),
+                            unicodedata.normalize("NFD", nfc), nfc], cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(r.stdout.split(), ["False", "False"], r.stdout + r.stderr)
 
     def test_an_index_path_that_looks_like_a_stage_is_read_as_a_path(self):
         self.write("reviewer.md", AGENT)
