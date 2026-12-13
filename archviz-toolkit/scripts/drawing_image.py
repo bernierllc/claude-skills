@@ -1,7 +1,9 @@
 """Shared by prep_drawing.py and overlay_check.py: open a drawing and flatten its transparency."""
-from PIL import Image
+from PIL import Image, ImageOps
 
 HIGH_BIT = "16-bit and float images are not supported; export the drawing as an 8-bit PNG or JPEG"
+# Formats whose bit depth the checks below can see; others (JPEG 2000, for one) may hide 16-bit samples.
+FORMATS = {"PNG", "JPEG", "MPO", "TIFF", "BMP", "GIF", "WEBP", "PPM"}
 
 
 def is_high_bit(img):
@@ -13,13 +15,15 @@ def is_high_bit(img):
 
 
 def open_drawing(path):
-    """Open and load an 8-bit drawing; ValueError for 16-bit or float input."""
+    """Open an 8-bit drawing upright, as image viewers show it; ValueError for 16-bit, float or other formats."""
     img = Image.open(path)
+    if img.format not in FORMATS:
+        img.close()
+        raise ValueError(f"{path}: {img.format} is not supported; export the drawing as an 8-bit PNG or JPEG")
     if is_high_bit(img):
         img.close()
         raise ValueError(f"{path}: {HIGH_BIT}")
-    img.load()
-    return img
+    return ImageOps.exif_transpose(img)  # a phone or scanner JPEG stores its rotation in EXIF
 
 
 def flatten(img):

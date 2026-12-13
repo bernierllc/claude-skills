@@ -8,6 +8,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,7 @@ sys.path.insert(0, str(SCRIPTS))
 import gemini_render  # noqa: E402
 import overlay_check  # noqa: E402
 import prep_drawing  # noqa: E402
+import drawing_image  # noqa: E402
 
 
 def find_app(names, mac_paths):
@@ -132,6 +134,19 @@ class PrepDrawing(unittest.TestCase):
                     self.assertEqual(overlay_check.main([str(src), str(src), str(d / "ov")]), 1)
                 self.assertEqual(err.getvalue().count("export the drawing as an 8-bit PNG"), 2, err.getvalue())
         self.assertFalse((d / "out.png").exists())
+
+    def test_exif_rotation_and_unverifiable_formats(self):
+        d = Path(tempfile.mkdtemp())
+        img = Image.new("RGB", (60, 40), "white")
+        ImageDraw.Draw(img).line((5, 20, 55, 20), fill="black", width=3)  # horizontal as stored
+        exif = Image.Exif()
+        exif[0x0112] = 6  # viewers rotate it 90 degrees clockwise
+        img.save(d / "rot.jpg", exif=exif.tobytes(), quality=95)
+        upright = drawing_image.open_drawing(d / "rot.jpg")
+        self.assertEqual(upright.size, (40, 60))
+        img.save(d / "draw.tga")  # outside the list, like JPEG 2000, whose 16-bit samples Pillow hides
+        with self.assertRaisesRegex(ValueError, "TGA is not supported"):
+            drawing_image.open_drawing(d / "draw.tga")
 
     def test_missing_source(self):
         self.assertEqual(quiet(prep_drawing.main, ["/nonexistent.png", "/tmp/x.png"]), 1)
@@ -353,6 +368,31 @@ class GeminiRender(unittest.TestCase):
                 self.assertEqual(rc, 1)
                 call.assert_not_called()
                 self.assertFalse(os.path.lexists(long))
+
+    def test_reserved_files_are_written_whatever_the_umask(self):
+        out = Path(self.t) / "pass.png"
+        resp = {"id": "i1", "outputs": [{"type": "image", "data": base64.b64encode(b"PNGDATA").decode()}]}
+        old = os.umask(0o222)
+        try:
+            with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k"}), mock.patch.object(gemini_render, "call", return_value=resp), \
+                    mock.patch.object(gemini_render, "last_image", return_value=resp["outputs"][0]["data"]), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                rc = gemini_render.main([str(out), "--prompt", "p"])
+        finally:
+            os.umask(old)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.read_bytes(), b"PNGDATA")
+        self.assertEqual(json.loads(Path(f"{out}.json").read_text())["interaction_id"], "i1")
+
+    def test_terminated_run_leaves_no_files(self):
+        out = Path(self.t) / "pass.png"
+        before = signal.getsignal(signal.SIGTERM)
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k"}), \
+                mock.patch.object(gemini_render, "call", side_effect=lambda *_: os.kill(os.getpid(), signal.SIGTERM)), \
+                redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            gemini_render.main([str(out), "--prompt", "p"])
+        self.assertFalse(out.exists() or Path(f"{out}.json").exists())
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
 
     def test_failed_call_leaves_no_files(self):
         out = Path(self.t) / "pass.png"
@@ -645,6 +685,12 @@ class BlenderClayDepth(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
         with Image.open(self.t / "thin/depth.png") as im:
             self.assertGreater(im.convert("L").getextrema()[1], 0, "the strip has depth")
+
+    def test_unit_scale_other_than_one_is_refused(self):
+        path = self.blend_with("mm", "bpy.context.scene.unit_settings.scale_length = 0.001")
+        r = run_blender("--model", str(path), "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / "mm"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("unit scale 0.001 is not supported", r.stderr + r.stdout)
 
     def test_background_scene_is_refused(self):
         path = self.blend_with("bgset", "bpy.context.scene.background_set = bpy.data.scenes.new('bg')")

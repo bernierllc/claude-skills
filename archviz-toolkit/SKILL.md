@@ -38,7 +38,7 @@ uv run "$S/prep_drawing.py" elevation.png work/linework.png \
 
 - `--crop` keeps one view; `--mask` (repeatable, source coordinates) blanks title blocks, dimension strings and legends the model would otherwise render as objects.
 - `work/linework.png` is black lines on white: the reference image, and the input to a control model's own Canny or lineart preprocessor. `work/edges.png` is a thresholded edge map, white on black, for a quick look; condition a control pipeline on its own preprocessor's output, not on this file.
-- 16-bit and float images are refused (here and in `overlay_check.py`): export the drawing as an 8-bit PNG or JPEG.
+- Inputs are 8-bit PNG, JPEG, TIFF, BMP, GIF, WebP or PPM; 16-bit, float and other formats are refused (here and in `overlay_check.py`): export the drawing as an 8-bit PNG or JPEG. Images are read upright as viewers show them (EXIF rotation applied), so `--crop` and `--mask` coordinates are as you see the image.
 - Raise `--threshold` (default 200) for faint pencil scans; lower it when hatching survives as grey mush.
 - `--despeckle N` removes every dark mark thinner than N px, rounded up to odd, and that includes thin lines. Use it only on scans whose lines are thicker than N; open the linework afterwards.
 
@@ -95,6 +95,7 @@ From a `.blend`, both passes show the geometry the first render-enabled view lay
 - A holdout is left out, not cut through what stands behind it.
 - Drivers that read properties of the saved scene, and members of an instanced collection hidden from the camera, are not followed; the render may then differ from the saved scene's own.
 - Background scenes are refused; link their collections into the main scene.
+- A unit scale other than 1 is refused: camera and depth are in metres, read as Blender units.
 - Cycles distance culling (Simplify) is not applied: Workbench cannot follow it, so both passes show the culled objects.
 - Clay (Workbench) and depth (Cycles) sample pixels separately, so geometry thinner than a pixel can show in one pass and not the other. The empty-frame check uses the depth pass.
 

@@ -21,6 +21,7 @@ import binascii
 import hashlib
 import json
 import os
+import signal
 import sys
 import urllib.error
 import urllib.request
@@ -134,30 +135,30 @@ def main(argv=None):
         return 2
     # Reserve both files before the paid call: an unusable path fails here, and a run racing for the same name
     # gets this error instead of pairing its image with our record.
-    try:
-        a.out.parent.mkdir(parents=True, exist_ok=True)
-        with open(a.out, "xb"):
-            pass
-        try:
-            with open(record, "x"):
-                pass
-        except OSError:
-            a.out.unlink()
-            raise
-    except OSError as e:
-        print(f"gemini_render: cannot create {a.out} and {record} as new files ({e}); write each pass to a new path", file=sys.stderr)
-        return 1
+    # The open handles are what get written, so permissions cannot change between reservation and write.
+    out_fh = rec_fh = None
     rc = 1
+    stop = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # a cancelled run unwinds through the cleanup below
     try:
-        rc = publish(a, body, key, record, hashes, text)
+        try:
+            a.out.parent.mkdir(parents=True, exist_ok=True)
+            out_fh = open(a.out, "xb")
+            rec_fh = open(record, "x")
+        except OSError as e:
+            print(f"gemini_render: cannot create {a.out} and {record} as new files ({e}); write each pass to a new path", file=sys.stderr)
+            return 1
+        rc = publish(a, body, key, hashes, text, out_fh, rec_fh)
     finally:
-        if rc:  # leave no empty or half-written pair behind
-            a.out.unlink(missing_ok=True)
-            record.unlink(missing_ok=True)
+        signal.signal(signal.SIGTERM, stop)
+        for path, fh in ((a.out, out_fh), (record, rec_fh)):
+            if fh:
+                fh.close()
+                if rc:  # leave no empty or half-written pair behind; only files this run created
+                    path.unlink(missing_ok=True)
     return rc
 
 
-def publish(a, body, key, record, hashes, text):
+def publish(a, body, key, hashes, text, out_fh, rec_fh):
     """Call the API and write the image and its record into the reserved files; return the exit code."""
     try:
         resp = call(body, key)
@@ -189,8 +190,8 @@ def publish(a, body, key, record, hashes, text):
         "prompt": text,
     }
     try:
-        a.out.write_bytes(png)
-        record.write_text(json.dumps(meta, indent=2) + "\n")
+        out_fh.write(png)
+        rec_fh.write(json.dumps(meta, indent=2) + "\n")
     except OSError as e:
         print(f"gemini_render: could not write {a.out} and its record ({e}); interaction {resp.get('id')}", file=sys.stderr)
         return 1

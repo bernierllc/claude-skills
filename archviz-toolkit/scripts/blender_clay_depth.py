@@ -46,6 +46,10 @@ def load_model(path, up="Y", scale=1.0):
     ext = path.suffix.lower()
     if ext == ".blend":
         bpy.ops.wm.open_mainfile(filepath=str(path))  # its cameras and lights stay: constraints and drivers may use them
+        units = bpy.context.scene.unit_settings.scale_length
+        if abs(units - 1.0) > 1e-9:  # the camera file and depth range are metres, read as Blender units
+            fail(f"unit scale {units:g} is not supported; set Scene Properties > Units > Unit Scale to 1, "
+                 "or export to .obj or .stl and pass --scale")
         return
     clear_scene()
     if ext == ".ifc":
