@@ -25,21 +25,22 @@ reviewed_against: agent-guidance/2026-12-13   # the cache version it was reviewe
 reviewed_hash: sha256:3f9c0a1b2c3d4e5f        # hash of the content that was reviewed
 ```
 
-The hash covers the body and every frontmatter field except the stamp itself and bookkeeping fields (`version`, `author`, `contributors`, `source`, `division`, `color`, `emoji`). Values are compared with whitespace and quoting collapsed. So writing the stamp, bumping `version`, or a metadata script re-wrapping the description does not mark the file as changed; editing the description, tools or body does.
+The hash covers the body and every frontmatter field except the stamp itself and bookkeeping fields (`version`, `author`, `contributors`, `source`, `division`, `color`, `emoji`, `vibe`). Values are compared with whitespace and quoting collapsed. So writing the stamp, bumping `version`, or a metadata script re-wrapping the description does not mark the file as changed; editing the description, tools or body does.
 
 `check` reports one status per definition:
 
 | status | meaning | blocks a commit |
 |---|---|---|
 | `ok` | stamped, unchanged, against the current cache version | no |
-| `unreviewed` | no stamp | yes |
-| `changed` | content differs from what was stamped | yes |
+| `unreviewed` | no stamp | yes, when the commit changes its content |
+| `changed` | content differs from what was stamped | yes, when the commit changes its content |
 | `outdated` | unchanged, but stamped against an older cache version | no (shows in bulk checks) |
 
 ## Commands
 
 ```
 agent_review.py check --staged               # what the pre-commit hook runs
+agent_review.py check --since origin/main    # the same rule for a branch or PR (CI)
 agent_review.py check PATH ...               # files or directories
 agent_review.py check --all                  # every tracked or untracked, not ignored .md agent definition
 agent_review.py check --all --paths-only     # just the paths needing review, one per line
@@ -48,7 +49,7 @@ agent_review.py cache                        # cache version and age; exit 1 whe
 agent_review.py cache --checked [--changed]  # record a refresh (see Refresh)
 ```
 
-A file is an agent definition when it is Markdown whose frontmatter has both `name` and `description` and it is not a `SKILL.md`. Exit codes: 0 nothing to do, 1 review or refresh needed, 2 usage or git error.
+A file is an agent definition when it is Markdown whose frontmatter has both `name` and `description` and it is not a `SKILL.md`. Paths matching a glob in `.agent-review-ignore` at the repo root (one per line, repo-relative, `#` comments) are skipped, as are git-ignored files. Exit codes: 0 nothing to do, 1 review or refresh needed, 2 usage or git error.
 
 ## Review workflow
 
@@ -84,14 +85,21 @@ Run when `cache` reports stale (`checked` 30 or more days ago), or when asked.
 ## Installing it in a repo
 
 1. `aec install skill agent-definition-reviewer` in the repo (a project install, so the skill lands in `.claude/skills/agent-definition-reviewer`), and commit that directory: the hook runs the checker and reads the cache from it.
-2. aec writes the `git` entry in this skill's `hooks.json` into the repo's active hooks directory as a `pre-commit` block. It runs `check --staged` and fails the commit when a staged agent definition is `unreviewed` or `changed`. A repo without the committed checker gets the install message and a blocked commit.
-3. Backstop for commits made with `--no-verify`: run `check` on the changed agent files in CI.
+2. aec writes the `git` entry in this skill's `hooks.json` into the repo's active hooks directory as a `pre-commit` block. It runs `check --staged` and fails the commit when a staged agent definition is `unreviewed` or `changed` and the commit changes its content. A repo without the committed checker gets the install message and a blocked commit.
+3. Backstop for commits made with `--no-verify`, in CI on pull requests (needs full history, e.g. `actions/checkout` with `fetch-depth: 0`):
 
-Existing definitions start `unreviewed`. The hook only looks at staged files, so they block nothing until someone edits them; sweep them with a bulk review when convenient.
+   ```yaml
+   - name: Agent definitions are reviewed
+     run: python3 .claude/skills/agent-definition-reviewer/scripts/agent_review.py check --since origin/${{ github.base_ref }}
+   ```
+4. List anything that looks like an agent but is not one (examples, templates) in `.agent-review-ignore`.
+
+Existing definitions start `unreviewed` and block nothing until a commit changes their content. "Content" is the hash above, so commits that only touch bookkeeping fields (a metadata script's rewrite) or only move the file pass. A commit concluding a merge is not checked (the content came from elsewhere); `check --since` in CI still sees it. Sweep existing definitions with a bulk review when convenient.
 
 ## Limits
 
 - The stamp says a review happened; it does not prove it. CI can check that a stamp is present and current, not that the review was good.
+- A stale cache blocks stamping, so 30 days after the last refresh, the first person to edit an agent does the refresh. That is deliberate: reviews are only as current as the guidance.
 - Codex TOML agents are not parsed. Apply the rules to them by hand.
 - The hook runs the working-tree copy of the checker, so a commit that edits the checker is checked by its own edit. CI runs the committed copy.
 

@@ -40,6 +40,31 @@ tools: Read, Grep
 Review the diff and report findings.
 """.replace("---\nReview", "---\n\n# Code Reviewer\n\nReview")
 
+# The shape agency-agents' build_front_matter actually writes: quoted scalars,
+# a re-folded description, its fixed key order, unknown keys (the stamp) after tools.
+AGENT_REAL_METADATA_SHAPE = '''---
+name: "Code Reviewer"
+description: >
+  Reviews code changes for correctness. Use after code
+  is written.
+version: 1.1.0
+author: someone
+contributors:
+  - "someone"
+  - "another"
+source: bernierllc/agency-agents
+division: eng
+color: blue
+tools: Read, Grep
+vibe: Calm and exact.
+{stamp}
+---
+
+# Code Reviewer
+
+Review the diff and report findings.
+'''
+
 
 class Repo(unittest.TestCase):
     def setUp(self):
@@ -132,6 +157,39 @@ class TestCheckAndStamp(Repo):
         p.write_text(AGENT_METADATA_REWRITE.replace("tools: Read, Grep\n", "tools: Read, Grep\n" + "\n".join(stamp) + "\n"))
         self.assertEqual(self.status("eng/reviewer.md"), "ok")
 
+    def test_real_metadata_shape_is_not_a_change(self):
+        p = self.write("eng/reviewer.md", AGENT)
+        self.run_tool("stamp", "eng/reviewer.md")
+        stamp = "\n".join(l for l in p.read_text().split("\n") if l.startswith("reviewed_"))
+        p.write_text(AGENT_REAL_METADATA_SHAPE.format(stamp=stamp))
+        self.assertEqual(self.status("eng/reviewer.md"), "ok")
+
+    def test_ignore_file_and_gitignore_are_respected(self):
+        self.write("eng/reviewer.md", AGENT)
+        self.write("examples/sample.md", AGENT)
+        self.write("build/copy.md", AGENT)
+        self.write(".gitignore", "build/\n")
+        self.write(".agent-review-ignore", "# examples are not agents\nexamples/*\n")
+        r = self.run_tool("check", "--paths-only", ".")
+        self.assertEqual(r.stdout.split(), ["eng/reviewer.md"])
+        r = self.run_tool("check", "--paths-only", "--all")
+        self.assertEqual(r.stdout.split(), ["eng/reviewer.md"])
+
+    def test_since_checks_only_content_changed_on_the_branch(self):
+        self.write("eng/old.md", AGENT)
+        self.write("eng/touched.md", AGENT.replace("Code Reviewer", "Touched"))
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "unreviewed agents already on main")
+        self.git("checkout", "-q", "-b", "feat")
+        p = self.root / "eng/touched.md"
+        p.write_text(p.read_text().replace("version: 1.0.0", "version: 1.0.1"))
+        self.write("eng/new.md", AGENT.replace("Code Reviewer", "New"))
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "work")
+        r = self.run_tool("check", "--since", "main", "--paths-only")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stdout.split(), ["eng/new.md"])
+
     def test_older_stamp_is_outdated_in_bulk_but_not_blocking_at_commit(self):
         self.write("eng/reviewer.md", AGENT)
         self.run_tool("stamp", "eng/reviewer.md")
@@ -199,6 +257,32 @@ class TestHook(Repo):
         self.git("add", "eng/reviewer.md")
         self.run_tool("stamp", "eng/reviewer.md")  # stamped on disk, not staged
         self.assertNotEqual(self.commit().returncode, 0)
+
+    def commit_unreviewed(self, rel):
+        self.write(rel, AGENT)
+        self.git("add", rel)
+        self.git("commit", "-q", "--no-verify", "-m", "an agent from before the hook")
+
+    def test_hook_passes_metadata_only_and_rename_commits(self):
+        # agency-agents' pre-push hook commits add-metadata rewrites of unreviewed agents.
+        self.commit_unreviewed("eng/reviewer.md")
+        self.write("eng/reviewer.md", AGENT_REAL_METADATA_SHAPE.format(stamp="").replace("\n\n---", "\n---"))
+        self.git("add", "eng/reviewer.md")
+        self.assertEqual(self.commit("chore: update agent metadata").returncode, 0)
+        self.git("mv", "eng/reviewer.md", "eng/eng-reviewer.md")
+        self.assertEqual(self.commit("rename").returncode, 0)
+        p = self.root / "eng/eng-reviewer.md"
+        p.write_text(p.read_text().replace("report findings", "fix everything"))
+        self.git("add", "-A")
+        self.assertNotEqual(self.commit("real edit").returncode, 0)
+
+    def test_hook_skips_a_merge_in_progress(self):
+        self.write("eng/reviewer.md", AGENT)
+        self.git("add", "eng/reviewer.md")
+        (self.root / ".git/MERGE_HEAD").write_text(self.git("rev-parse", "HEAD").stdout)
+        r = self.run_tool("check", "--staged")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("merge in progress", r.stderr)
 
     def test_hook_ignores_commits_without_agent_files(self):
         self.write("notes.txt", "x")

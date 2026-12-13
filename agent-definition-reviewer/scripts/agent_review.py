@@ -5,7 +5,7 @@ Finds agent definitions (Markdown with `name` and `description` frontmatter),
 says which need a review, stamps reviewed ones and reports the age of the
 guidance cache. The review itself is done by the agent following SKILL.md.
 
-  check [--staged] [--all] [--paths-only] [PATH ...]
+  check [--staged | --since REF] [--all] [--paths-only] [PATH ...]
   stamp PATH ...
   cache [--checked [--changed]]
 
@@ -13,6 +13,7 @@ Exit codes: 0 nothing to do, 1 review or refresh needed, 2 usage or environment 
 """
 import argparse
 import datetime
+import fnmatch
 import hashlib
 import json
 import os
@@ -28,9 +29,11 @@ STAMP_PREFIX = "agent-guidance/"
 STAMP_KEYS = ("reviewed_against", "reviewed_hash")
 # Fields that tools rewrite (agency-agents add-metadata.py) or that carry no
 # instructions. Editing only these is not a content change, so it never asks for a re-review.
-BOOKKEEPING = {"version", "author", "contributors", "source", "division", "color", "emoji", *STAMP_KEYS}
+BOOKKEEPING = {"version", "author", "contributors", "source", "division", "color", "emoji", "vibe", *STAMP_KEYS}
 KEY_RE = re.compile(r"^([A-Za-z_][\w-]*)\s*:(.*)$")
 NEEDS_REVIEW_AT_COMMIT = {"unreviewed", "changed"}
+IGNORE_FILE = ".agent-review-ignore"  # at the repo root: one glob per line, matched against repo-relative paths
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 
 def die(msg):
@@ -137,53 +140,110 @@ def git(*args):
     return r.stdout
 
 
-def staged_files():
-    """(path, staged text) for each added, copied, modified or renamed .md file in the index."""
-    names = [n for n in git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z").split("\0") if n.endswith(".md")]
-    return [(n, git("show", f":{n}")) for n in names]
+def repo_root():
+    r = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    return Path(r.stdout.strip()) if r.returncode == 0 else None
 
 
-def tree_files(paths, all_files):
+def blob(rev, path):
+    r = subprocess.run(["git", "show", f"{rev}:{path}"], capture_output=True, text=True)
+    return r.stdout if r.returncode == 0 else None
+
+
+def diffed_files(base, staged, root):
+    """(path, new text, base text or None) for each added, copied, modified or renamed .md file
+    between base and the index (staged) or the working tree."""
+    toks = git("diff", "--name-status", "-M", "-z", "--diff-filter=ACMR", *(["--cached"] if staged else []), base).split("\0")
+    out, i = [], 0
+    while i < len(toks) - 1:
+        status = toks[i]
+        if status[0] in "RC":
+            old, new, i = toks[i + 1], toks[i + 2], i + 3
+        else:
+            old = new = toks[i + 1]
+            i += 2
+        if new.endswith(".md"):
+            text = git("show", f":{new}") if staged else (root / new).read_text(encoding="utf-8")
+            out.append((new, text, None if status[0] == "A" else blob(base, old)))
+    return out
+
+
+def ls_md(*pathspecs):
+    # git pathspec `*` crosses directories, so `dir/*.md` is every .md below dir.
+    out = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate", "--", *pathspecs)
+    return [Path(p) for p in out.split("\0") if p]
+
+
+def tree_files(paths, all_files, root):
     found = []
     if all_files:
-        inside = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True).returncode == 0
-        found = [Path(p) for p in git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate", "*.md").split("\0") if p] if inside else sorted(Path(".").rglob("*.md"))
+        found = ls_md("*.md") if root else sorted(Path(".").rglob("*.md"))
     for p in map(Path, paths):
         if p.is_dir():
-            found += sorted(p.rglob("*.md"))
+            found += ls_md(f"{p.as_posix().rstrip('/')}/*.md") if root else sorted(p.rglob("*.md"))
         elif p.is_file():
             found.append(p)
         else:
             die(f"no such file or directory: {p}")
-    return [(str(p), p.read_text(encoding="utf-8")) for p in found]
+    return [(str(p), p.read_text(encoding="utf-8"), None) for p in found]
+
+
+def load_ignores(root):
+    f = (root or Path(".")) / IGNORE_FILE
+    if not f.is_file():
+        return []
+    return [l.strip() for l in f.read_text(encoding="utf-8").splitlines() if l.strip() and not l.lstrip().startswith("#")]
+
+
+def ignored(abs_path, root, patterns):
+    rel = Path(os.path.relpath(abs_path, (root or Path.cwd()).resolve())).as_posix()
+    return any(fnmatch.fnmatch(rel, pat) for pat in patterns)
 
 
 def cmd_check(args):
     cache = load_cache()
+    root = repo_root()
+    diff_mode = bool(args.staged or args.since)
+    if diff_mode and root is None:
+        die("--staged and --since need a git repository")
+    if args.staged and subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], capture_output=True).returncode == 0:
+        # A merge brings in content written elsewhere; `check --since` in CI still sees it.
+        print("agent-definition-reviewer: merge in progress, not checking; `check --since` in CI covers it.", file=sys.stderr)
+        return 0
     if args.staged:
-        files = staged_files()
+        has_head = subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], capture_output=True).returncode == 0
+        files = diffed_files("HEAD" if has_head else EMPTY_TREE, True, root)
+    elif args.since:
+        files = diffed_files(git("merge-base", args.since, "HEAD").strip(), False, root)
     elif args.paths or args.all:
-        files = tree_files(args.paths, args.all)
+        files = tree_files(args.paths, args.all, root)
     else:
-        die("check needs --staged, --all or at least one PATH")
+        die("check needs --staged, --since REF, --all or at least one PATH")
+    patterns = load_ignores(root)
     rows = []
-    for path, text in files:
-        if Path(path).name == "SKILL.md":
+    for path, text, before in files:
+        abs_path = root / path if diff_mode else Path(path).resolve()
+        if Path(path).name == "SKILL.md" or ignored(abs_path, root, patterns):
             continue
         agent = read_agent(text)
-        if agent:
-            rows.append((path, status_of(*agent, cache)))
-    blocking = NEEDS_REVIEW_AT_COMMIT if args.staged else NEEDS_REVIEW_AT_COMMIT | {"outdated"}
+        if not agent:
+            continue
+        status = status_of(*agent, cache)
+        prior = read_agent(before) if before else None
+        if status in NEEDS_REVIEW_AT_COMMIT and prior and content_hash(*prior) == content_hash(*agent):
+            continue  # only bookkeeping fields or the path changed (metadata script, rename)
+        rows.append((path, status))
+    blocking = NEEDS_REVIEW_AT_COMMIT if diff_mode else NEEDS_REVIEW_AT_COMMIT | {"outdated"}
     todo = [p for p, s in rows if s in blocking]
     if args.paths_only:
         print("\n".join(todo))
         return 1 if todo else 0
     out = sys.stderr if args.staged else sys.stdout
     for path, status in rows:
-        if status != "ok" or not args.staged:
+        if status != "ok" or not diff_mode:
             print(f"{status:<10} {path}", file=out)
     if not todo:
-        if not args.staged:
+        if not diff_mode:
             print(f"{len(rows)} agent definition(s), all reviewed against {stamp_value(cache)}.", file=out)
         return 0
     print(f"\nagent-definition-reviewer: {len(todo)} agent definition(s) need a review against {stamp_value(cache)}.", file=out)
@@ -248,7 +308,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check", help="list agent definitions and their review status")
-    c.add_argument("--staged", action="store_true", help="check agent files in the git index (pre-commit); only unreviewed or changed ones fail")
+    mode = c.add_mutually_exclusive_group()
+    mode.add_argument("--staged", action="store_true", help="agent files whose content changed in the git index (pre-commit); only unreviewed or changed ones fail")
+    mode.add_argument("--since", metavar="REF", help="agent files whose content changed since the merge base with REF (CI); only unreviewed or changed ones fail")
     c.add_argument("--all", action="store_true", help="every tracked or untracked, not ignored .md file in this repo (every .md below . outside git)")
     c.add_argument("--paths-only", action="store_true", help="print only the paths that need a review")
     c.add_argument("paths", nargs="*")
