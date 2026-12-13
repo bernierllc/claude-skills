@@ -1,0 +1,421 @@
+#!/usr/bin/env python3
+"""Deterministic half of agent-definition-reviewer (stdlib only).
+
+Finds agent definitions (Markdown with `name` and `description` frontmatter),
+says which need a review, stamps reviewed ones and reports the age of the
+guidance cache. The review itself is done by the agent following SKILL.md.
+
+  check [--staged | --since REF] [--all] [--paths-only] [PATH ...]
+  stamp PATH ...
+  cache [--checked [--changed]]
+
+Exit codes: 0 nothing to do, 1 review or refresh needed, 2 usage or environment error.
+"""
+import argparse
+import datetime
+import fnmatch
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+SKILL_DIR = Path(__file__).resolve().parent.parent
+# frontmatter.py is a copy of claude-skills' scripts/frontmatter.py (YAML scalar, quoting and block-scalar rules):
+# an installed skill cannot import the repo-level file. Loaded by path because `python3 -I` drops the script dir.
+_spec = importlib.util.spec_from_file_location("agent_review_frontmatter", Path(__file__).resolve().parent / "frontmatter.py")
+fm = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(fm)
+CACHE = SKILL_DIR / "guidance" / "cache.md"
+STALE_DAYS = 30
+STAMP_PREFIX = "agent-guidance/"
+STAMP_KEYS = ("reviewed_against", "reviewed_hash")
+# Fields that tools rewrite (agency-agents add-metadata.py) or that carry no
+# instructions. Editing only these is not a content change, so it never asks for a re-review.
+BOOKKEEPING = {"version", "author", "contributors", "source", "division", "color", "emoji", "vibe", *STAMP_KEYS}
+# A top-level key: plain, 'single-quoted' or "double-quoted", then `:` and a space or end of line.
+KEY_RE = re.compile(r"""^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)'|([A-Za-z0-9_][\w-]*))[ \t]*:(?:[ \t]+(.*))?$""")
+VERSION_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:\.(\d+))?$")  # cache version: YYYY-MM-DD, or YYYY-MM-DD.N for a same-day change
+NEEDS_REVIEW_AT_COMMIT = {"unreviewed", "changed"}
+IGNORE_FILE = ".agent-review-ignore"  # at the repo root: one glob per line, matched against repo-relative paths
+
+
+def die(msg):
+    print(f"agent-definition-reviewer: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
+def today():
+    # AGENT_REVIEW_TODAY lets tests pin the date.
+    return datetime.date.fromisoformat(os.environ.get("AGENT_REVIEW_TODAY") or datetime.date.today().isoformat())
+
+
+def split_frontmatter(text):
+    """Return (frontmatter lines, body) or None when the file has no frontmatter.
+
+    Delimiters are `---` at column zero (an indented `---` inside a block scalar is content); a BOM and CRLF are allowed."""
+    lines = [line.removesuffix("\r") for line in text.removeprefix("\ufeff").split("\n")]
+    if lines[0].rstrip() != "---":
+        return None
+    for i in range(1, len(lines)):
+        if lines[i].rstrip() == "---":
+            return lines[1:i], "\n".join(lines[i + 1:])
+    return None
+
+
+def key_of(m):
+    if m.group(1) is not None:
+        return fm._ESCAPE.sub(fm._unescape, m.group(1))
+    if m.group(2) is not None:
+        return m.group(2).replace("''", "'")
+    return m.group(3)
+
+
+def value_of(value, body, source):
+    """A key's value: a block list as a list of scalars, any other value through the vendored YAML scalar reader."""
+    items = [line.strip() for line in body if line.strip() and not line.strip().startswith("#")]
+    if not value and items:
+        if all(item == "-" or item.startswith("- ") for item in items):
+            return [fm._scalar(item[1:]) for item in items]
+        return "\n".join(items)  # nested mapping: not read, but kept as text so an edit to it is a change
+    return fm.parse_frontmatter_text("---\nv: " + value + "\n" + "\n".join(body) + "\n---\n", source).get("v", "")
+
+
+def parse_fields(fm_lines, source=None):
+    """Top-level keys only; indented lines (and column-zero `- ` items under an empty key) belong to the key above."""
+    fields, i = {}, 0
+    while i < len(fm_lines):
+        m = KEY_RE.match(fm_lines[i])
+        i += 1
+        if not m:
+            continue
+        value, body = (m.group(4) or "").strip(), []
+        while i < len(fm_lines) and (not fm_lines[i].strip() or fm_lines[i][:1] in " \t"
+                                     or (not value and fm_lines[i].startswith("- "))):
+            body.append(fm_lines[i])
+            i += 1
+        fields[key_of(m)] = value_of(value, body, source)
+    return fields
+
+
+def norm(value):
+    """Whitespace is collapsed, so re-wrapping a value is not a change; quotes and every other character count."""
+    return [norm(v) for v in value] if isinstance(value, list) else " ".join(value.split())
+
+
+def scalar(fields, key):
+    value = fields.get(key, "")
+    return norm(value) if isinstance(value, str) else ""
+
+
+def read_agent(text, source=None):
+    """Return (fields, body) when text is an agent definition, else None. Raises fm.FrontmatterError for a value
+    YAML would reject."""
+    parts = split_frontmatter(text)
+    if parts is None:
+        return None
+    fields = parse_fields(parts[0], source)
+    if not scalar(fields, "name") or not scalar(fields, "description"):
+        return None
+    return fields, parts[1]
+
+
+def read_agent_or_none(text):
+    try:
+        return read_agent(text) if text is not None else None
+    except fm.FrontmatterError:
+        return None
+
+
+def content_hash(fields, body):
+    content = {k: norm(v) for k, v in fields.items() if k not in BOOKKEEPING}
+    body = "\n".join(line.rstrip() for line in body.strip().split("\n"))
+    digest = hashlib.sha256(json.dumps([sorted(content.items()), body], ensure_ascii=False).encode()).hexdigest()
+    return "sha256:" + digest[:16]
+
+
+def parse_version(text):
+    m = VERSION_RE.match(text)
+    if not m:
+        return None
+    try:
+        return datetime.date.fromisoformat(m.group(1)), int(m.group(2) or 0)
+    except ValueError:
+        return None
+
+
+def format_version(version):
+    day, n = version
+    return day.isoformat() + (f".{n}" if n else "")
+
+
+def load_cache():
+    if not CACHE.is_file():
+        die(f"no guidance cache at {CACHE}")
+    parts = split_frontmatter(CACHE.read_text(encoding="utf-8"))
+    fields = parse_fields(parts[0]) if parts else {}
+    version = parse_version(scalar(fields, "version"))
+    try:
+        checked = datetime.date.fromisoformat(scalar(fields, "checked"))
+    except ValueError:
+        checked = None
+    if version is None or checked is None:
+        die(f"{CACHE} needs `version: YYYY-MM-DD[.N]` and `checked: YYYY-MM-DD` in its frontmatter")
+    age = (today() - checked).days
+    return {"version": version, "checked": checked, "age_days": age, "stale": age >= STALE_DAYS}
+
+
+def stamp_value(cache):
+    return STAMP_PREFIX + format_version(cache["version"])
+
+
+def status_of(fields, body, cache):
+    against, recorded = scalar(fields, "reviewed_against"), scalar(fields, "reviewed_hash")
+    if not against.startswith(STAMP_PREFIX) or not recorded:
+        return "unreviewed"
+    if recorded != content_hash(fields, body):
+        return "changed"
+    stamped = parse_version(against.removeprefix(STAMP_PREFIX))
+    if stamped is None:
+        return "unreviewed"
+    # A stamp newer than this cache means the cache copy is behind; the definition itself is fine.
+    return "outdated" if stamped < cache["version"] else "ok"
+
+
+def git(*args):
+    r = subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8")
+    if r.returncode != 0:
+        die(f"git {' '.join(args)} failed: {r.stderr.strip()}")
+    return r.stdout
+
+
+def git_ok(*args):
+    return subprocess.run(["git", *args], capture_output=True).returncode == 0
+
+
+def repo_root():
+    r = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    return Path(r.stdout.strip()) if r.returncode == 0 else None
+
+
+def blob(rev, path):
+    """The file at `rev` ("" is the index), or None when it is not there."""
+    r = subprocess.run(["git", "show", f"{rev}:{path}"], capture_output=True, text=True, encoding="utf-8")
+    return r.stdout if r.returncode == 0 else None
+
+
+def merge_heads():
+    f = Path(git("rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD").strip())
+    return f.read_text().split() if f.is_file() else []
+
+
+def diffed_files(diff_args, rev, base, parents=()):
+    """(path, text at rev, [prior texts]) for each added, copied, modified or renamed .md file in `git diff diff_args`.
+    Priors are the file at base (None when added or there is no base) and in each extra merge parent."""
+    toks = git("diff", "--name-status", "-M", "-z", "--diff-filter=ACMR", *diff_args).split("\0")
+    out, i = [], 0
+    while i < len(toks) - 1:
+        status = toks[i]
+        if status[0] in "RC":
+            old, new, i = toks[i + 1], toks[i + 2], i + 3
+        else:
+            old = new = toks[i + 1]
+            i += 2
+        if new.endswith(".md"):
+            text = blob(rev, new)
+            if text is None:
+                die(f"cannot read {new} at {rev or 'the index'}")
+            priors = [None if status[0] == "A" or base is None else blob(base, old)] + [blob(p, new) for p in parents]
+            out.append((new, text, priors))
+    return out
+
+
+def ls_md(*pathspecs):
+    # git pathspec `*` crosses directories, so `dir/*.md` is every .md below dir.
+    out = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate", "--", *pathspecs)
+    return [Path(p) for p in out.split("\0") if p]
+
+
+def tree_files(paths, all_files, root):
+    found = []
+    if all_files:
+        found = ls_md("*.md") if root else sorted(Path(".").rglob("*.md"))
+    for p in map(Path, paths):
+        if p.is_dir():
+            found += ls_md(f"{p.as_posix().rstrip('/')}/*.md") if root else sorted(p.rglob("*.md"))
+        elif p.is_file():
+            found.append(p)
+        else:
+            die(f"no such file or directory: {p}")
+    # a tracked file deleted in the working tree is still listed by ls-files: there is nothing to check
+    return [(str(p), p.read_text(encoding="utf-8"), []) for p in found if p.is_file()]
+
+
+def parse_ignores(text):
+    return [l.strip() for l in (text or "").splitlines() if l.strip() and not l.lstrip().startswith("#")]
+
+
+def ignored(rel, patterns):
+    return any(fnmatch.fnmatch(rel, pat) for pat in patterns)
+
+
+def cmd_check(args):
+    cache = load_cache()
+    root = repo_root()
+    diff_mode = bool(args.staged or args.since)
+    if diff_mode and root is None:
+        die("--staged and --since need a git repository")
+    if args.staged:
+        # The ignore list and the files are read from the index: what the commit will contain.
+        has_head = git_ok("rev-parse", "-q", "--verify", "HEAD")
+        # During a merge, a file identical to its version in any parent was reviewed (or not) there; a
+        # conflict resolution matches no parent and is checked.
+        files = diffed_files(["--cached", *(["HEAD"] if has_head else [])], "", "HEAD" if has_head else None, merge_heads())
+        ignores = blob("", IGNORE_FILE)
+    elif args.since:
+        base = git("merge-base", args.since, "HEAD").strip()
+        files = diffed_files([base, "HEAD"], "HEAD", base)
+        ignores = blob("HEAD", IGNORE_FILE)
+    elif args.paths or args.all:
+        files = tree_files(args.paths, args.all, root)
+        f = (root or Path(".")) / IGNORE_FILE
+        ignores = f.read_text(encoding="utf-8") if f.is_file() else None
+    else:
+        die("check needs --staged, --since REF, --all or at least one PATH")
+    patterns = parse_ignores(ignores)
+    rows = []
+    for path, text, priors in files:
+        rel = path if diff_mode else Path(os.path.relpath(Path(path).resolve(), (root or Path.cwd()).resolve())).as_posix()
+        if Path(path).name == "SKILL.md" or ignored(rel, patterns):
+            continue
+        prior_agents = [a for a in map(read_agent_or_none, priors) if a]
+        try:
+            agent, problem = read_agent(text, path), "it no longer parses as an agent definition (frontmatter delimiters, name, description)"
+        except fm.FrontmatterError as exc:
+            agent, problem = None, str(exc)
+        if not agent:
+            if prior_agents:  # it was an agent before this change: a broken file must not slip through as "not an agent"
+                print(f"agent-definition-reviewer: {path}: {problem}", file=sys.stderr)
+                rows.append((path, "malformed"))
+            elif problem.startswith(path):
+                print(f"agent-definition-reviewer: skipped {problem}", file=sys.stderr)
+            continue
+        status = status_of(*agent, cache)
+        if status in NEEDS_REVIEW_AT_COMMIT and any(content_hash(*p) == content_hash(*agent) for p in prior_agents):
+            continue  # only bookkeeping fields or the path changed (metadata script, rename, clean merge)
+        rows.append((path, status))
+    blocking = NEEDS_REVIEW_AT_COMMIT | {"malformed"} | (set() if diff_mode else {"outdated"})
+    todo = [p for p, s in rows if s in blocking]
+    if args.paths_only:
+        print("\n".join(todo))
+        return 1 if todo else 0
+    out = sys.stderr if args.staged else sys.stdout
+    for path, status in rows:
+        if status != "ok" or not diff_mode:
+            print(f"{status:<10} {path}", file=out)
+    if not todo:
+        if not diff_mode:
+            print(f"{len(rows)} agent definition(s), all reviewed against {stamp_value(cache)}.", file=out)
+        return 0
+    print(f"\nagent-definition-reviewer: {len(todo)} agent definition(s) need a review against {stamp_value(cache)}.", file=out)
+    if cache["stale"]:
+        print(f"The guidance cache was last checked {cache['age_days']} days ago (limit {STALE_DAYS}): refresh it first (SKILL.md, Refresh).", file=out)
+    print("Review them with the agent-definition-reviewer skill, which edits and stamps them, then stage the result.", file=out)
+    return 1
+
+
+def set_stamp(raw, value, digest):
+    """Replace or add the two stamp lines just before the closing ---, keeping the BOM, line endings and every
+    other byte."""
+    bom = "\ufeff" if raw.startswith("\ufeff") else ""
+    lines = raw[len(bom):].split("\n")
+    cr = "\r" if lines[0].endswith("\r") else ""
+    end = next(i for i in range(1, len(lines)) if lines[i].removesuffix("\r").rstrip() == "---")
+    keep, skipping = [], False
+    for line in lines[1:end]:
+        bare = line.removesuffix("\r")
+        m = KEY_RE.match(bare)
+        if m:
+            skipping = key_of(m) in STAMP_KEYS
+        elif skipping and bare.strip() and bare[:1] not in " \t":
+            skipping = False
+        if not skipping:
+            keep.append(line)
+    return bom + "\n".join([lines[0], *keep, f"reviewed_against: {value}{cr}", f"reviewed_hash: {digest}{cr}", *lines[end:]])
+
+
+def cmd_stamp(args):
+    cache = load_cache()
+    if cache["stale"]:
+        print(f"agent-definition-reviewer: the guidance cache was last checked {cache['age_days']} days ago; refresh it before stamping (SKILL.md, Refresh).", file=sys.stderr)
+        return 1
+    value = stamp_value(cache)
+    for p in map(Path, args.paths):
+        if not p.is_file():
+            die(f"no such file: {p}")
+        raw = p.read_bytes().decode("utf-8")  # bytes, so CRLF is not translated on the way in or out
+        try:
+            agent = read_agent(raw, str(p))
+        except fm.FrontmatterError as exc:
+            die(str(exc))
+        if agent is None:
+            die(f"{p} is not an agent definition (needs frontmatter with name and description)")
+        digest = content_hash(*agent)
+        stamped = set_stamp(raw, value, digest)
+        after = read_agent_or_none(stamped)
+        # never write a file the next check would read differently
+        if not after or content_hash(*after) != digest or scalar(after[0], "reviewed_against") != value or scalar(after[0], "reviewed_hash") != digest:
+            die(f"{p}: stamping would change how the file parses; not written")
+        p.write_bytes(stamped.encode("utf-8"))
+        print(f"stamped    {p} ({value}, {digest})")
+    return 0
+
+
+def cmd_cache(args):
+    cache = load_cache()
+    if args.changed and not args.checked:
+        die("--changed goes with --checked")
+    if args.checked:
+        text = CACHE.read_text(encoding="utf-8")
+        # a second change on the same day gets a .N suffix, so agents stamped earlier that day become outdated
+        new = {"checked": today().isoformat()}
+        if args.changed:
+            day, n = cache["version"]
+            new["version"] = format_version((today(), n + 1 if day == today() else 0))
+        for key, val in new.items():
+            text, n = re.subn(rf"^{key}:.*$", f"{key}: {val}", text, count=1, flags=re.M)
+            if n != 1:
+                die(f"could not update `{key}` in {CACHE}")
+        CACHE.write_text(text, encoding="utf-8")
+        cache = load_cache()
+    print(f"cache      {CACHE}")
+    print(f"version    {cache['version']}  (agents are stamped {stamp_value(cache)})")
+    print(f"checked    {cache['checked']}  ({cache['age_days']} days ago, limit {STALE_DAYS})")
+    print(f"stale      {'yes: refresh before reviewing (SKILL.md, Refresh)' if cache['stale'] else 'no'}")
+    return 1 if cache["stale"] else 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("check", help="list agent definitions and their review status")
+    mode = c.add_mutually_exclusive_group()
+    mode.add_argument("--staged", action="store_true", help="agent files whose content changed in the git index (pre-commit); only unreviewed or changed ones fail")
+    mode.add_argument("--since", metavar="REF", help="agent files whose content changed since the merge base with REF (CI); only unreviewed or changed ones fail")
+    c.add_argument("--all", action="store_true", help="every tracked or untracked, not ignored .md file in this repo (every .md below . outside git)")
+    c.add_argument("--paths-only", action="store_true", help="print only the paths that need a review")
+    c.add_argument("paths", nargs="*")
+    s = sub.add_parser("stamp", help="record that these definitions were reviewed against the current cache")
+    s.add_argument("paths", nargs="+")
+    k = sub.add_parser("cache", help="show the guidance cache age, or record a refresh")
+    k.add_argument("--checked", action="store_true", help="the sources were compared against the cache today")
+    k.add_argument("--changed", action="store_true", help="and the guidance content changed (new version)")
+    args = ap.parse_args(argv)
+    return {"check": cmd_check, "stamp": cmd_stamp, "cache": cmd_cache}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -49,6 +49,7 @@ This repository includes a diverse collection of example skills demonstrating di
 - ![Bernier LLC](assets/bernier-emoji-16.png) [**verification-writer**](verification-writer/SKILL.md) - Generate, update, and audit manual verification docs for browser-based QA from codebase routes, components, and user types
 
 ## Developer Workflow
+- ![Bernier LLC](assets/bernier-emoji-16.png) [**agent-definition-reviewer**](agent-definition-reviewer/SKILL.md) - Review agent definitions (Claude, Codex, Gemini) against current vendor guidance cached in the skill and refreshed every 30 days, stamp each reviewed file with the guidance version and a content hash, and block commits of changed, unreviewed agent files through a pre-commit hook
 - ![Bernier LLC](assets/bernier-emoji-16.png) [**commit**](commit/SKILL.md) - Standardized commit workflow with commitlint validation, gitignore checks, and safe push procedures
 - ![Bernier LLC](assets/bernier-emoji-16.png) [**destructive-guard**](destructive-guard/SKILL.md) - Block destructive shell commands (rm -rf, hard resets, force pushes, prod database and platform changes) with a PreToolUse hook that has no self-approval; the user runs blocked commands themselves
 - ![Bernier LLC](assets/bernier-emoji-16.png) [**feature-map-review**](feature-map-review/SKILL.md) - Map every feature of a project, record every gap under a permanent id, re-cut plans and backlog by feature, then map the work graph and code boundaries to show what can run in parallel
