@@ -255,19 +255,27 @@ class TestParsing(Repo):
             "repeated key": AGENT.replace("tools: Read, Grep\n", "tools: Read, Grep\ntools: Bash\n"),
             "repeated key spelled with an escape": AGENT.replace("tools: Read, Grep\n", 'tools: Read, Grep\n"na\\u006de": Other\n'),
             "comment inside a plain value": AGENT.replace("description: >\n  Reviews code changes", "description: Reviews code\n  # note\n  changes"),
+            "escaped agent keys with a repeat": "---\n\"\\x6eame\": N\n\"\\x64escription\": D\n\"\\u006eame\": M\n---\nbody\n",
+            "anchor and alias": AGENT.replace("author: someone", "author: &cap sonnet\nmodel: *cap"),
+            "merge key": AGENT.replace("author: someone", "vibe: {model: sonnet}\n<<: {model: opus}"),
+            "repeated key inside a merge source": AGENT.replace("author: someone", "<<: {tools: read, tools: write}"),
+            "alias amplification": AGENT.replace("author: someone", "a: &a [x, x]\nb: &b [*a, *a]\nc: [*b, *b]"),
+            "tag": AGENT.replace("author: someone", "author: !!str someone"),
+            "set": AGENT.replace("author: someone", "model: !!set {a, b}"),
+            "bare CR": AGENT.replace("author: someone", "author: someone\rmodel: sonnet"),
+            "impossible date": AGENT.replace("author: someone", "date: 2026-02-30"),
         }.items():
             with self.subTest(label):
                 p = self.write("eng/reviewer.md", text)
                 r = self.run_tool("check", "eng/reviewer.md")
                 self.assertEqual((r.returncode, r.stdout.split()[:1]), (1, ["malformed"]), r.stderr)
                 self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 2)
-                self.assertEqual(p.read_text(), text)
+                self.assertEqual(p.read_bytes().decode(), text)  # bytes: read_text turns a bare CR into LF
 
     def test_any_yaml_is_read(self):
         for label, text in {
             "explicit key": AGENT.replace("tools: Read, Grep\n", "? tools\n: Read\n"),
             "explicit name key with a comment": AGENT.replace("name: Code Reviewer\n", "? name # note\n: Code Reviewer\n"),
-            "tag in a bookkeeping field": AGENT.replace("author: someone", "author: !!str someone"),
             "escaped emoji in a quoted bookkeeping value": AGENT.replace("author: someone", 'author: someone\nemoji: "\\U0001F5FA\\uFE0F"'),
             "escaped key": AGENT.replace("name: Code Reviewer", '"na\\u006de": Code Reviewer'),
             "flow mapping": "---\n{name: Code Reviewer, description: Reviews code.}\n---\n\nReview the diff.\n",
@@ -283,12 +291,8 @@ class TestParsing(Repo):
 
     def test_a_bookkeeping_line_that_changes_another_field_is_a_change(self):
         for label, (text, edit) in {
-            "anchor in a bookkeeping value": (AGENT.replace("author: someone", "author: &cap sonnet\nmodel: *cap"), ("&cap sonnet", "&cap opus")),
-            "anchor on an indented bookkeeping line": (AGENT.replace("author: someone", "author: # note\n  &cap sonnet\nmodel: *cap"), ("&cap sonnet", "&cap opus")),
-            "anchor in a contributors item": (AGENT.replace("author: someone", "author: someone\ncontributors:\n  - &cap sonnet\nmodel: *cap"), ("&cap sonnet", "&cap opus")),
-            "merge from a bookkeeping value": (AGENT.replace("author: someone", "vibe: &v {model: sonnet}\n<<: *v"), ("model: sonnet", "model: opus")),
-            "bare CR inside a bookkeeping line": (AGENT.replace("author: someone", "author: someone\rmodel: sonnet"), ("model: sonnet", "model: opus")),
             "key line inside a quoted description": (AGENT.replace("description: >\n  Reviews code changes", 'description: "Reviews\nauthor: code\n  changes"\nx: >\n  y'), ("author: code", "author: none")),
+            "name line inside a quoted description, then the real name requoted": (AGENT.replace("description: >\n  Reviews code changes", 'description: "Reviews\nname: fake\"\nx: >\n  y'), ("name: Code Reviewer", "name: 'Code Reviewer'")),
         }.items():
             with self.subTest(label):
                 p = self.write("eng/reviewer.md", text)
@@ -299,7 +303,6 @@ class TestParsing(Repo):
 
     def test_stamp_refuses_to_write_where_it_would_change_more_than_the_stamp(self):
         for label, text in {
-            "stamp key line inside a quoted description": AGENT.replace("description: >\n  Reviews code changes", 'description: "Reviews\nreviewed_hash: code\n  changes"\nx: >\n  y'),
             "multi-line stamp value": AGENT.replace("tools: Read, Grep\n", "tools: Read, Grep\nreviewed_hash: >-\n  stale\n"),
             "plain stamp value folded onto the next line": AGENT.replace("tools: Read, Grep\n", "tools: Read, Grep\nreviewed_hash: sha256:0\n  stale\n"),
             "document end marker": AGENT.replace("tools: Read, Grep\n", "tools: Read, Grep\n...\n"),
@@ -310,6 +313,13 @@ class TestParsing(Repo):
                 self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 2)
                 self.assertEqual(p.read_text(), text)
                 self.assertNotEqual(self.status("eng/reviewer.md"), "ok")
+
+    def test_stamp_leaves_a_stamp_key_line_inside_a_quoted_value_alone(self):
+        text = AGENT.replace("description: >\n  Reviews code changes", 'description: "Reviews  \nreviewed_against: code  \n  changes"\nx: >\n  y')
+        p = self.write("eng/reviewer.md", text)
+        self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 0)
+        self.assertIn('description: "Reviews  \nreviewed_against: code  \n  changes"', p.read_text())
+        self.assertEqual(self.status("eng/reviewer.md"), "ok")
 
     def test_any_yaml_spelling_of_name_and_description_is_read(self):
         for label, description in {
@@ -562,6 +572,18 @@ class TestHook(Repo):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("changed", r.stderr)
         self.assertIn("eng/reviewer.md", r.stderr)
+
+    def test_symlink_through_a_directory_link_is_resolved_in_order(self):
+        self.write("real.txt", "not an agent\n")
+        self.write("nested/real.txt", AGENT)
+        (self.root / "nested/sub").mkdir()
+        os.symlink("nested/sub", self.root / "dirlink")
+        os.symlink("dirlink/../real.txt", self.root / "agent.md")  # nested/real.txt, not ./real.txt
+        self.git("add", "-A")
+        r = self.commit("links")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("unreviewed", r.stderr)
+        self.assertIn("agent.md", r.stderr)
 
     def test_non_utf8_files(self):
         self.write("notes/latin1.md", "")
