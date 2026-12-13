@@ -246,6 +246,34 @@ class TestParsing(Repo):
         self.assertNotIn("Traceback", r.stderr)
         self.assertEqual(r.stdout.split()[0], "malformed")
 
+    def test_a_link_beside_the_repo_is_not_a_way_in(self):
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside)
+        gem = self.write(".gemini/agents/example.md", AGENT)
+        os.symlink(self.root / ".gemini/agents/example.md", outside / "alias.md")
+        self.assertEqual(self.run_tool("check", str(outside / "alias.md")).returncode, 2)
+        self.assertEqual(self.run_tool("stamp", str(outside / "alias.md")).returncode, 2)
+        self.assertEqual(gem.read_text(), AGENT)
+
+    def test_a_linked_directory_named_directly_is_malformed(self):
+        self.write("real/x.md", AGENT)
+        os.symlink("real", self.root / "shadow")
+        r = self.run_tool("check", "shadow")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stdout.split()[:2], ["malformed", "shadow"])
+
+    def test_dotdot_must_follow_a_real_directory(self):
+        p = self.write("agent.md", AGENT)
+        self.assertEqual(self.run_tool("stamp", "missing/../agent.md").returncode, 2)
+        self.assertEqual(p.read_text(), AGENT)
+
+    def test_a_git_ignored_file_named_directly_is_skipped(self):
+        self.write(".gitignore", "ignored.md\n")
+        self.write("ignored.md", AGENT)
+        r = self.run_tool("check", "ignored.md")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("0 agent definition(s)", r.stdout)
+
     def test_a_directory_named_like_a_glob_is_that_directory(self):
         self.write("eng[old]/reviewer.md", AGENT)
         self.write("engo/other.md", AGENT)
@@ -635,6 +663,24 @@ class TestHook(Repo):
         r = self.commit()
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("unreviewed", r.stderr)
+
+    def test_a_rename_from_a_skipped_path_is_checked_as_new(self):
+        for old, ignore in (("docs/SKILL.md", ""), ("docs/notes.md", "docs/notes.md\n")):
+            with self.subTest(old):
+                self.write(".agent-review-ignore", ignore)
+                self.commit_unreviewed(old)
+                self.git("add", "-A")
+                self.git("commit", "-q", "--no-verify", "-m", "ignore list")
+                base = self.git("rev-parse", "HEAD").stdout.strip()
+                (self.root / ".claude/agents").mkdir(parents=True, exist_ok=True)
+                self.git("mv", old, ".claude/agents/example.md")
+                r = self.run_tool("check", "--staged")
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("unreviewed", r.stderr)
+                self.git("commit", "-q", "--no-verify", "-m", "move")
+                self.assertEqual(self.run_tool("check", "--since", base).returncode, 1)
+                self.git("rm", "-q", ".claude/agents/example.md")
+                self.git("commit", "-q", "--no-verify", "-m", "reset")
 
     def test_a_md_symlink_is_malformed_unless_ignored(self):
         """Links are never followed (no target or path resolution to get wrong): a .md link is refused, whatever
