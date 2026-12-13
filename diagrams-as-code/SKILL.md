@@ -30,9 +30,10 @@ d=.claude/skills/diagrams-as-code; [ -d "$d" ] || d="$HOME/.claude/skills/diagra
 python3 "$d/scripts/check_diagrams.py"
 ```
 
-- No arguments: every diagram in the files git tracks (plus untracked, not-ignored files) in the current repo. Pass paths to narrow it.
-- `--render-to docs/architecture/rendered` also keeps one SVG per diagram.
-- Exit 0 all compiled; 1 a diagram failed (`FAIL path:line` with the renderer's parse error); 2 a renderer is missing (never a pass).
+- No arguments: every diagram in the whole repo you are in (files git tracks plus untracked, not-ignored ones), even when run from a subdirectory. The checker skips its own test fixtures. Pass paths (for example `docs`) to narrow it.
+- Finds ```` ```mermaid ```` / ```` ```d2 ```` fences in list items and blockquotes too; a fence inside another code block (a Markdown example) is not a diagram.
+- `--render-to docs/architecture/rendered` also keeps the SVGs, mirroring each source path (`docs/arch.md-L12.svg`, `deploy.d2.svg`). A D2 diagram with layers, scenarios or steps renders to a directory (`deploy.d2/index.svg` plus one SVG per board).
+- Exit 0 all compiled; 1 a diagram failed (`FAIL path:line` with the renderer's parse error); 2 a usage error (a path that does not exist, no path outside a git repo) or a renderer is missing (never a pass).
 
 ## Install the renderers
 
@@ -45,12 +46,19 @@ Install only the one your diagrams need: the check asks for a renderer only when
 
 ## CI
 
-Add a job that installs the renderers your diagrams use and runs the same script, so a broken diagram fails the PR instead of the docs site:
+CI runners do not have your skills installed, so commit a copy of the checker (stdlib only, one file) and point it at the directories that hold diagrams. Re-copy it when the skill's version goes up.
+
+```bash
+d=.claude/skills/diagrams-as-code; [ -d "$d" ] || d="$HOME/.claude/skills/diagrams-as-code"
+cp "$d/scripts/check_diagrams.py" scripts/check_diagrams.py
+```
+
+Then add a job that installs only the renderers your diagrams use and runs it, so a broken diagram fails the PR instead of the docs site:
 
 ```yaml
 - run: npm install -g @mermaid-js/mermaid-cli
 - run: curl -fsSL https://d2lang.com/install.sh | sh -s --
-- run: python3 .claude/skills/diagrams-as-code/scripts/check_diagrams.py
+- run: python3 scripts/check_diagrams.py docs
 ```
 
 ## Verify the skill
@@ -60,7 +68,7 @@ d=.claude/skills/diagrams-as-code; [ -d "$d" ] || d="$HOME/.claude/skills/diagra
 bash "$d/scripts/selftest.sh"
 ```
 
-Good fixtures must compile, each bad fixture must fail, and `--render-to` must write one SVG per diagram. It needs `mmdc` and `d2` installed, so it is not in this repo's CI selftest list.
+It checks that good fixtures compile (list-item and blockquote fences, D2 imports, D2 layers), each bad fixture fails with exit 1 at its own `file:line`, a fence inside a Markdown example is skipped, `--render-to` writes every expected SVG without name collisions, usage errors exit 2, a no-argument run from a subdirectory scans the whole repo and skips deleted files, and a renderer that fails silently is still a failure. It needs `mmdc` and `d2` installed, so it is not in this repo's CI selftest list.
 
 ## Not in this version
 
