@@ -62,7 +62,8 @@ def main(argv=None):
     ap.add_argument("--threshold", type=int, default=200, help="0-255; pixels darker become lines (default 200)")
     ap.add_argument("--despeckle", type=int, default=0, help="remove dark marks thinner than N px, rounded up to odd (hatching, scan noise); "
                          "lines that thin go too, so keep N below the line width")
-    ap.add_argument("--edges", type=Path, help="also write an edge map for Canny/lineart control")
+    ap.add_argument("--edges", type=Path, help="also write a thresholded edge map for a quick look; for a control pipeline run the "
+                         "control model's own Canny/lineart preprocessor on the linework instead")
     a = ap.parse_args(argv)
     if not a.src.is_file():
         print(f"prep_drawing: no such file: {a.src}", file=sys.stderr)

@@ -141,8 +141,37 @@ def add_camera(cam):
     return obj
 
 
+def copy_exclude(src, dst):
+    """Carry the source view layer's excluded collections over, matched by collection."""
+    by_name = {lc.collection.name: lc for lc in src.children}  # names are unique per .blend
+    for lc in dst.children:
+        if lc.collection.name in by_name:
+            lc.exclude = by_name[lc.collection.name].exclude
+            copy_exclude(by_name[lc.collection.name], lc)
+
+
+def own_scene(src):
+    """Render in a new scene this script owns, sharing the source's objects but none of its settings.
+
+    A loaded .blend's render, output, colour-management, world (fog, volumes) and compositing settings
+    stay in its own scene, so they cannot change the passes. Rounds of patching individual settings
+    kept missing one; owning the scene removes the class.
+    """
+    dst = bpy.data.scenes.new("archviz")
+    for c in src.collection.children:
+        dst.collection.children.link(c)
+    for o in src.collection.objects:
+        dst.collection.objects.link(o)
+    src_layer = bpy.context.view_layer.layer_collection
+    bpy.context.window.scene = dst  # a new scene's layer tree exists only once it is active
+    copy_exclude(src_layer, bpy.context.view_layer.layer_collection)
+    dst.world = bpy.data.worlds.new("archviz")  # no nodes: plain colour, no volume
+    control_output(dst)
+    return dst
+
+
 def control_output(scene):
-    """Override the saved settings of a loaded .blend that would change framing, pixels or which file is written."""
+    """Pin every setting whose new-scene default would change framing or pixel values."""
     r = scene.render
     r.use_border, r.use_crop_to_border = False, False
     r.pixel_aspect_x = r.pixel_aspect_y = 1.0
@@ -150,6 +179,7 @@ def control_output(scene):
     r.use_multiview = False  # stereo would write clay_L.png/clay_R.png instead of the documented files
     r.use_compositing = r.use_sequencer = False
     r.use_single_layer = True
+    r.image_settings.color_management = "FOLLOW_SCENE"
     vs = scene.view_settings
     vs.exposure, vs.gamma, vs.use_curve_mapping = 0.0, 1.0, False
     set_view_transform(scene, ["Standard"])
@@ -202,7 +232,7 @@ def render_depth(scene, path):
     c.device, c.samples, c.use_denoising = "CPU", 4, False
     c.sample_clamp_direct = c.sample_clamp_indirect = 0.0
     img = scene.render.image_settings
-    img.file_format, img.color_mode, img.color_depth = "OPEN_EXR", "RGBA", "32"
+    img.file_format, img.color_mode, img.color_depth, img.exr_codec = "OPEN_EXR", "RGBA", "32", "ZIP"  # lossless
     with tempfile.TemporaryDirectory() as tmp:
         scene.render.filepath = str(Path(tmp) / "depth.exr")
         bpy.ops.render.render(write_still=True)
@@ -211,7 +241,12 @@ def render_depth(scene, path):
         px = np.empty(w * h * 4, dtype=np.float32)
         exr.pixels.foreach_get(px)
         bpy.data.images.remove(exr)
+    # Leave the scene as the clay pass set it, so --save keeps an editable scene, not the depth setup.
     layer.material_override = None
+    bpy.data.materials.remove(mat)
+    scene.render.film_transparent = False
+    img.file_format, img.color_mode, img.color_depth = "PNG", "RGB", "8"
+    scene.render.filepath = str(path.with_name("clay.png"))
     px = px.reshape(h, w, 4)
     alpha = px[..., 3]
     hit = alpha > 0.5
@@ -219,7 +254,7 @@ def render_depth(scene, path):
         fail("depth pass is empty: no rendered geometry in the frame; check camera location, target and object visibility")
     z = px[..., 0] / np.where(hit, alpha, 1.0)  # Blender stores premultiplied colour; edge pixels are partly background
     near, far = float(z[hit].min()), float(z[hit].max())
-    pad = (far - near) * 0.02 or 0.1
+    pad = max((far - near) * 0.02, 0.05)  # a flat facade has float-noise spread; the floor keeps it flat
     near, far = max(near - pad, 0.0), far + pad
     d = np.where(hit, (far - z) / (far - near), 0.0)
     png = bpy.data.images.new("depth_png", w, h, alpha=False)
@@ -252,9 +287,8 @@ def main():
         build_massing(json.loads(a.massing.read_text()))
     else:
         load_model(a.model, a.up, a.scale)
-    scene = bpy.context.scene
+    scene = own_scene(bpy.context.scene)
     add_camera(cam)
-    control_output(scene)
     a.out.mkdir(parents=True, exist_ok=True)
     out = a.out.resolve()
     render_clay(scene, out / "clay.png")

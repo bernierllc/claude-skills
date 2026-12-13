@@ -406,6 +406,55 @@ class BlenderClayDepth(unittest.TestCase):
         for name in ("clay.png", "depth.png"):
             self.assertEqual(self.pixels(self.t / "settings" / name), self.pixels(self.t / "full" / name), name)
 
+    def test_saved_output_settings_do_not_change_the_passes(self):
+        path = self.blend_with("output", "s = bpy.context.scene; im = s.render.image_settings; "
+                                         "im.color_management = 'OVERRIDE'; im.view_settings.exposure = -10; im.exr_codec = 'DWAA'")
+        r = run_blender("--model", str(path), "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / "output"))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        for name in ("clay.png", "depth.png"):
+            self.assertEqual(self.pixels(self.t / "output" / name), self.pixels(self.t / "full" / name), name)
+
+    def test_collection_excluded_in_the_view_layer_stays_out(self):
+        path = self.blend_with("excluded", "s = bpy.context.scene; c = bpy.data.collections.new('ref'); s.collection.children.link(c); "
+                                           "meshes = [o for o in s.collection.all_objects if o.type == 'MESH']; "
+                                           "[(u.objects.unlink(o)) for o in meshes for u in list(o.users_collection)]; "
+                                           "[c.objects.link(o) for o in meshes]; "
+                                           "bpy.context.view_layer.layer_collection.children['ref'].exclude = True")
+        r = run_blender("--model", str(path), "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / "excluded"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("depth pass is empty", r.stderr + r.stdout)
+
+    def test_world_fog_does_not_fake_geometry(self):
+        path = self.blend_with("fog", "w = bpy.context.scene.world; w.use_nodes = True; nt = w.node_tree; "
+                                      "v = nt.nodes.new('ShaderNodeVolumeAbsorption'); v.inputs['Density'].default_value = 1.0; "
+                                      "nt.links.new(v.outputs[0], nt.nodes['World Output'].inputs['Volume'])")
+        cam = dict(json.loads((FIXTURES / "camera.json").read_text()), target=[60, -60, 1.6])
+        Path(self.t / "away2.json").write_text(json.dumps(cam))
+        r = run_blender("--model", str(path), "--camera", str(self.t / "away2.json"), "--out", str(self.t / "fog"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("depth pass is empty", r.stderr + r.stdout)
+
+    def test_flat_facade_stays_flat(self):
+        spec = {"floor_height": 3.0, "storeys": 3, "footprint": [[0, 0], [12, 0], [12, 8], [0, 8]]}
+        Path(self.t / "flat.json").write_text(json.dumps(spec))
+        cam = {"location": [6, -25, 4.5], "target": [6, 0, 4.5], "lens_mm": 100, "resolution": [320, 180]}
+        Path(self.t / "flatcam.json").write_text(json.dumps(cam))
+        r = run_blender("--massing", str(self.t / "flat.json"), "--camera", str(self.t / "flatcam.json"), "--out", str(self.t / "flat"))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        with Image.open(self.t / "flat/depth.png") as im:
+            lo, hi = im.convert("L").crop((100, 50, 220, 130)).getextrema()
+        self.assertLessEqual(hi - lo, 2, "a plane square to the camera is one depth")
+        rec = json.loads((self.t / "flat/camera.json").read_text())
+        self.assertLess(rec["depth_near"], rec["depth_far"])
+
+    def test_saved_scene_keeps_clay_settings(self):
+        expr = ("import bpy; s = bpy.context.scene; "
+                "print('STATE', s.name, s.render.film_transparent, s.render.image_settings.file_format, s.render.filepath)")
+        r = subprocess.run([BLENDER, "-b", str(self.t / "scene.blend"), "--python-expr", expr], capture_output=True, text=True, timeout=300)
+        state = next(line for line in r.stdout.splitlines() if line.startswith("STATE")).split()
+        self.assertEqual(state[1:4], ["archviz", "False", "PNG"])
+        self.assertTrue(state[4].endswith("clay.png"), state[4])
+
     def test_depth_range_ignores_occluded_geometry(self):
         # A cube hidden behind the building: it must not stretch the depth range.
         path = self.blend_with("occluded", "bpy.ops.mesh.primitive_cube_add(size=1, location=(-2, 15, 1.5))")
