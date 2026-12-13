@@ -374,6 +374,35 @@ class TestParsing(Repo):
         self.git("add", "-A")
         self.assertEqual(self.run_tool("check", "--staged").returncode, 0)
 
+    @unittest.skipUnless(sys.platform == "darwin", "git precomposes Unicode names only on macOS")
+    def test_an_ignore_entry_matches_either_spelling(self):
+        import unicodedata
+        nfd = unicodedata.normalize("NFD", "caf\u00e9-reviewer.md")
+        self.write(nfd, AGENT)
+        for entry in (unicodedata.normalize("NFC", nfd), nfd):
+            self.write(".agent-review-ignore", entry + "\n")
+            self.assertEqual(self.run_tool("check", "--all", "--paths-only").stdout.split(), [], entry)
+            self.run_tool("stamp", nfd)
+            self.assertNotIn("reviewed_hash", (self.root / nfd).read_text(), entry)
+
+    @unittest.skipUnless(sys.platform == "darwin", "git precomposes Unicode names only on macOS")
+    def test_a_name_committed_decomposed_can_be_stamped_after_precomposition_is_enabled(self):
+        import unicodedata
+        nfd = unicodedata.normalize("NFD", "caf\u00e9-reviewer.md")
+        self.git("config", "core.precomposeUnicode", "false")
+        self.write(nfd, AGENT)
+        self.write(".gitignore", "*.md\n")
+        self.git("add", "-f", nfd, ".gitignore")
+        self.git("commit", "-qm", "decomposed")
+        self.git("config", "core.precomposeUnicode", "true")
+        listed = self.run_tool("check", "--all", "--paths-only").stdout.split()
+        self.assertEqual(len(listed), 1, listed)
+        for name in (listed[0], unicodedata.normalize("NFC", nfd)):
+            r = self.run_tool("stamp", name)
+            self.assertEqual(r.returncode, 0, name + r.stdout + r.stderr)
+            self.assertNotIn("git-ignored", r.stderr, name)
+        self.assertIn("reviewed_hash", (self.root / nfd).read_text())
+
     def test_an_index_path_that_looks_like_a_stage_is_read_as_a_path(self):
         self.write("reviewer.md", AGENT)
         self.run_tool("stamp", "reviewer.md")
