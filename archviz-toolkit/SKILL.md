@@ -19,13 +19,10 @@ d="$HOME/.claude/skills/archviz-toolkit"   # global install
 if top="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -f "$top/.claude/skills/archviz-toolkit/SKILL.md" ]; then
   d="$top/.claude/skills/archviz-toolkit"   # project install
 fi
-```
-
-Then, either way:
-
-```bash
 S="$d/scripts"
 ```
+
+Either way, set `d` and `S` in the same shell call, then use the resolved absolute scripts path (echo `$S` once) in every later call, since a harness may run each call in a fresh shell.
 
 | Agent step | Script | Needs |
 |---|---|---|
