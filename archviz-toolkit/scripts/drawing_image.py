@@ -20,7 +20,10 @@ def is_high_bit(img):
 
 def open_drawing(path):
     """Open an 8-bit drawing upright, as image viewers show it; ValueError for 16-bit, float or other formats."""
-    img = Image.open(path)
+    try:
+        img = Image.open(path)
+    except Image.DecompressionBombError:
+        raise ValueError(f"{path}: over {2 * Image.MAX_IMAGE_PIXELS // 1_000_000} megapixels; downscale the scan (300 dpi is plenty) and try again") from None
     if img.format not in FORMATS:
         img.close()
         raise ValueError(f"{path}: {img.format} is not supported; export the drawing as an 8-bit PNG or JPEG")

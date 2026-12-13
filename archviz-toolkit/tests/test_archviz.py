@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -17,7 +18,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 FIXTURES = SCRIPTS / "fixtures"
@@ -211,6 +212,41 @@ class PrepDrawing(unittest.TestCase):
         self.assertEqual(quiet(prep_drawing.main, ["/nonexistent.png", "/tmp/x.png"]), 1)
 
 
+class PrepDrawingEdges(unittest.TestCase):
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp())
+        self.src = self.t / "elev.png"
+        facade([70]).save(self.src)
+
+    def tearDown(self):
+        shutil.rmtree(self.t)
+
+    def test_crop_outside_the_image_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "runs outside the 400x300 image"):
+            prep_drawing.prep(Image.open(self.src), crop=(0, 0, 500, 300))
+        self.assertEqual(quiet(prep_drawing.main, [str(self.src), str(self.t / "l.png"), "--crop", "0,0,500,300"]), 1)
+
+    def test_bad_boxes_and_ranges_are_refused(self):
+        for args in (["--crop", "10,10,10,50"], ["--crop", "1,2,3"], ["--crop", "1.5,2,30,40"],
+                     ["--threshold", "300"], ["--despeckle", "-1"]):
+            with self.subTest(args=args), self.assertRaises(SystemExit):
+                quiet(prep_drawing.main, [str(self.src), str(self.t / "l.png"), *args])
+
+    def test_source_linework_and_edges_must_differ(self):
+        for args in ([str(self.src), str(self.src)], [str(self.src), str(self.t / "l.png"), "--edges", str(self.t / "l.png")]):
+            with self.subTest(args=args):
+                self.assertEqual(quiet(prep_drawing.main, args), 1)
+        with Image.open(self.src) as im:
+            self.assertEqual(im.size, (400, 300), "source untouched")
+
+    def test_oversized_scan_fails_with_a_message(self):
+        err = io.StringIO()
+        with mock.patch.object(Image, "MAX_IMAGE_PIXELS", 1000), redirect_stderr(err), redirect_stdout(io.StringIO()):
+            rc = prep_drawing.main([str(self.src), str(self.t / "l.png")])
+        self.assertEqual(rc, 1)
+        self.assertIn("downscale the scan", err.getvalue())
+
+
 class OverlayCheck(unittest.TestCase):
     def test_identical_is_full_coverage(self):
         img = facade([70, 290])
@@ -227,6 +263,14 @@ class OverlayCheck(unittest.TestCase):
     def test_extra_window_lowers_precision(self):
         _, _, _, prec = overlay_check.check(facade([70]), facade([70, 290]))
         self.assertLess(prec, 0.95)
+
+    def test_out_of_range_options_are_refused(self):
+        with tempfile.TemporaryDirectory() as t:
+            ref = Path(t, "r.png")
+            facade([70]).save(ref)
+            for args in (["--tolerance", "-1"], ["--opacity", "2"], ["--min-coverage", "1.5"]):
+                with self.subTest(args=args), self.assertRaises(SystemExit):
+                    quiet(overlay_check.main, [str(ref), str(ref), f"{t}/o", *args])
 
     def test_render_is_resized_to_reference(self):
         ref = facade([70, 290])
@@ -263,7 +307,7 @@ class OverlayCheck(unittest.TestCase):
 
 # Response shape from the Interactions API docs (https://aistudio.google.com/docs/image-generation,
 # read 2026-12-13). Not yet validated against a live call: no key in CI. Re-check on a docs change.
-PNG = base64.b64encode(b"\x89PNG fake").decode()
+PNG = base64.b64encode(b"\x89PNG\r\n\x1a\nfake").decode()
 DOC_RESPONSE = {"id": "int_123", "steps": [
     {"type": "model_output", "content": [{"type": "text", "text": "Here you go"}, {"type": "image", "data": PNG}]}]}
 
@@ -276,6 +320,66 @@ class GeminiRender(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.t)
+
+    def run_main(self, argv, key="k", **patches):
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": key}), redirect_stderr(err), redirect_stdout(io.StringIO()):
+            with mock.patch.object(gemini_render, "call", **patches) as call:
+                rc = gemini_render.main(argv)
+        return rc, err.getvalue(), call
+
+    def test_key_with_spaces_or_control_characters_is_refused_without_echo(self):
+        for key in ("bad key-secret", "bad\x07key-secret", "k\u00e9y-secret"):
+            with self.subTest(key=repr(key)):
+                rc, err, call = self.run_main([str(Path(self.t, "o.png")), "--prompt", "p"], key=key, return_value=DOC_RESPONSE)
+                self.assertEqual(rc, 2)
+                self.assertNotIn("secret", err)
+                call.assert_not_called()
+
+    def test_key_with_a_trailing_newline_is_trimmed(self):
+        rc, _, call = self.run_main([str(Path(self.t, "o.png")), "--prompt", "p"], key="k-ok\n", return_value=DOC_RESPONSE)
+        self.assertEqual(rc, 0)
+        self.assertEqual(call.call_args.args[1], "k-ok")
+
+    def test_network_and_json_failures_exit_1_on_one_line(self):
+        for boom in (ConnectionResetError("reset"), json.JSONDecodeError("x", "doc", 0), TimeoutError()):
+            with self.subTest(boom=type(boom).__name__):
+                rc, err, _ = self.run_main([str(Path(self.t, "o.png")), "--prompt", "p"], side_effect=boom)
+                self.assertEqual(rc, 1)
+                self.assertNotIn("Traceback", err)
+                self.assertFalse(Path(self.t, "o.png").exists())
+
+    def test_error_response_says_why(self):
+        rc, err, _ = self.run_main([str(Path(self.t, "o.png")), "--prompt", "p"],
+                                   return_value={"id": "int_9", "error": {"message": "quota exhausted"}})
+        self.assertEqual(rc, 1)
+        self.assertIn("quota exhausted", err)
+        self.assertIn("int_9", err)
+
+    def test_non_image_response_bytes_are_refused(self):
+        resp = {"id": "i", "steps": [{"type": "model_output", "content": [
+            {"type": "image", "data": base64.b64encode(b"<html>nope</html>").decode()}]}]}
+        rc, _, _ = self.run_main([str(Path(self.t, "o.png")), "--prompt", "p"], return_value=resp)
+        self.assertEqual(rc, 1)
+        self.assertFalse(Path(self.t, "o.png").exists())
+
+    def test_missing_or_empty_prompt_file_exits_1(self):
+        empty = Path(self.t, "empty.txt")
+        empty.write_text("  \n")
+        for pf in (Path(self.t, "nope.txt"), empty):
+            with self.subTest(pf=pf.name):
+                rc, err, call = self.run_main([str(Path(self.t, "o.png")), "--prompt-file", str(pf)], return_value=DOC_RESPONSE)
+                self.assertEqual(rc, 1)
+                self.assertNotIn("Traceback", err)
+                call.assert_not_called()
+
+    def test_mime_comes_from_the_bytes_and_paths_may_hold_equals(self):
+        odd = Path(self.t, "a=b.jpg")
+        odd.write_bytes(self.img.read_bytes())  # a PNG with a .jpg name
+        rc, _, call = self.run_main([str(Path(self.t, "o.png")), "--image", f"{odd}=plan view", "--prompt", "p"], return_value=DOC_RESPONSE)
+        self.assertEqual(rc, 0)
+        part = call.call_args.args[0]["input"][0]
+        self.assertEqual(part["mime_type"], "image/png")
 
     def test_request_labels_every_image_in_order(self):
         data = self.img.read_bytes()
@@ -310,7 +414,7 @@ class GeminiRender(unittest.TestCase):
             rc = quiet(gemini_render.main, [str(out), "--image", f"{self.img}=clay: keep geometry", "--prompt", "Render."])
         self.assertEqual(rc, 0)
         self.assertEqual(call.call_args.args[1], "secret-key-value")
-        self.assertEqual(out.read_bytes(), b"\x89PNG fake")
+        self.assertEqual(out.read_bytes(), b"\x89PNG\r\n\x1a\nfake")
         record = Path(f"{out}.json").read_text()
         self.assertNotIn("secret-key-value", record)
         rec = json.loads(record)
@@ -430,7 +534,7 @@ class GeminiRender(unittest.TestCase):
 
     def test_reserved_files_are_written_whatever_the_umask(self):
         out = Path(self.t) / "pass.png"
-        resp = {"id": "i1", "outputs": [{"type": "image", "data": base64.b64encode(b"PNGDATA").decode()}]}
+        resp = {"id": "i1", "outputs": [{"type": "image", "data": base64.b64encode(b"\x89PNG\r\n\x1a\nDATA").decode()}]}
         old = os.umask(0o222)
         try:
             with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k"}), mock.patch.object(gemini_render, "call", return_value=resp), \
@@ -440,7 +544,7 @@ class GeminiRender(unittest.TestCase):
         finally:
             os.umask(old)
         self.assertEqual(rc, 0)
-        self.assertEqual(out.read_bytes(), b"PNGDATA")
+        self.assertEqual(out.read_bytes(), b"\x89PNG\r\n\x1a\nDATA")
         self.assertEqual(json.loads(Path(f"{out}.json").read_text())["interaction_id"], "i1")
 
     def test_terminated_run_leaves_no_files(self):
@@ -528,6 +632,27 @@ def run_blender(*args):
                           capture_output=True, text=True, timeout=600)
 
 
+MAKE_IFC = """
+import sys, numpy as np
+from ifcopenshell.api import root, unit, context, geometry, spatial, aggregate, project
+ox, oy, path = float(sys.argv[-3]), float(sys.argv[-2]), sys.argv[-1]
+f = project.create_file()
+proj = root.create_entity(f, ifc_class="IfcProject", name="p")
+unit.assign_unit(f)
+ctx = context.add_context(f, context_type="Model")
+body = context.add_context(f, context_type="Model", context_identifier="Body", target_view="MODEL_VIEW", parent=ctx)
+site = root.create_entity(f, ifc_class="IfcSite", name="s")
+aggregate.assign_object(f, relating_object=proj, products=[site])
+wall = root.create_entity(f, ifc_class="IfcWall", name="w")
+spatial.assign_container(f, relating_structure=site, products=[wall])
+m = np.eye(4); m[0][3], m[1][3] = ox, oy
+geometry.edit_object_placement(f, product=wall, matrix=m, is_si=True)
+rep = geometry.add_wall_representation(f, context=body, length=12, height=9, thickness=8)
+geometry.assign_representation(f, product=wall, representation=rep)
+f.write(path)
+"""
+
+
 @unittest.skipUnless(BLENDER, "Blender not installed")
 class BlenderClayDepth(unittest.TestCase):
     @classmethod
@@ -550,6 +675,79 @@ class BlenderClayDepth(unittest.TestCase):
         cam = json.loads((self.t / "full/camera.json").read_text())
         self.assertLess(cam["depth_near"], cam["depth_far"])
         self.assertTrue((self.t / "scene.blend").is_file())
+
+    def test_bad_massing_and_camera_values_fail(self):
+        spec = json.loads((FIXTURES / "massing.json").read_text())
+        cam = json.loads((FIXTURES / "camera.json").read_text())
+        cases = {"recess0": (dict(spec, opening_recess=0), cam), "storeys0": (dict(spec, storeys=0, openings=[]), cam),
+                 "storeys_frac": (dict(spec, storeys=1.5, openings=[]), cam),
+                 "lookat_self": (spec, dict(cam, target=cam["location"])), "cam_type": (spec, dict(cam, type="orthographic"))}
+        for name, (m, c) in cases.items():
+            with self.subTest(name):
+                (self.t / f"bad_{name}.json").write_text(json.dumps(m))
+                (self.t / f"badcam_{name}.json").write_text(json.dumps(c))
+                r = run_blender("--massing", str(self.t / f"bad_{name}.json"), "--camera", str(self.t / f"badcam_{name}.json"),
+                                "--out", str(self.t / f"bad_{name}"))
+                self.assertEqual(r.returncode, 1, r.stdout[-1500:] + r.stderr[-1500:])
+                self.assertIn("blender_clay_depth:", r.stderr)
+                self.assertFalse((self.t / f"bad_{name}/depth.png").exists())
+
+    def test_model_flags_that_would_be_ignored_or_destructive_fail(self):
+        glb = self.t / "m.glb"
+        glb.write_bytes(b"glTF")
+        obj = self.t / "m.obj"
+        obj.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
+        before = (self.t / "scene.blend").read_bytes()
+        cases = {"scale_glb": ["--model", str(glb), "--scale", "0.001"], "up_glb": ["--model", str(glb), "--up", "Z"],
+                 "scale_zero": ["--model", str(obj), "--scale", "0"],
+                 "save_over_model": ["--model", str(self.t / "scene.blend"), "--save", str(self.t / "scene.blend")]}
+        for name, args in cases.items():
+            with self.subTest(name):
+                r = run_blender(*args, "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / f"flag_{name}"))
+                self.assertEqual(r.returncode, 1, r.stdout[-1500:] + r.stderr[-1500:])
+                self.assertIn("blender_clay_depth:", r.stderr)
+        self.assertEqual((self.t / "scene.blend").read_bytes(), before, "the source model is untouched")
+
+    def test_shadow_catcher_is_left_out(self):
+        # A shadow catcher cube between the camera and the house: if it counted, the clay pass would show it.
+        blend = self.t / "catcher.blend"
+        r = subprocess.run([BLENDER, "-b", str(self.t / "scene.blend"), "--python-exit-code", "1", "--python-expr",
+                            "import bpy; bpy.ops.mesh.primitive_cube_add(size=6, location=(14, -7, 1.6)); "
+                            "bpy.context.active_object.is_shadow_catcher = True; "
+                            f"bpy.ops.wm.save_as_mainfile(filepath={str(blend)!r})"], capture_output=True, text=True, timeout=600)
+        self.assertTrue(blend.is_file(), r.stderr[-2000:])
+        r = run_blender("--model", str(blend), "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / "catcher"))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        with Image.open(self.t / "full/clay.png") as a, Image.open(self.t / "catcher/clay.png") as b:
+            diff = ImageChops.difference(a.convert("L"), b.convert("L"))
+        self.assertLessEqual(diff.getextrema()[1], 2, "the clay pass matches the scene without the catcher")
+
+    def test_georeferenced_ifc_reports_bonsais_offset(self):
+        mk = self.t / "mkifc.py"
+        mk.write_text(MAKE_IFC)
+        ifc = self.t / "far.ifc"
+        r = subprocess.run([BLENDER, "-b", "--python-exit-code", "1", "-P", str(mk), "--", "500000", "5000000", str(ifc)],
+                           capture_output=True, text=True, timeout=600)
+        if "No module named 'ifcopenshell'" in r.stderr:
+            self.skipTest("Bonsai not enabled in Blender")
+        self.assertTrue(ifc.is_file(), r.stderr[-2000:])
+        # The camera in IFC coordinates sees nothing: Bonsai moved the model near the origin. The failure says so.
+        far = {"location": [500022, 4999982, 4], "target": [500006, 5000004, 4], "resolution": [320, 180]}
+        (self.t / "camfar.json").write_text(json.dumps(far))
+        r = run_blender("--model", str(ifc), "--camera", str(self.t / "camfar.json"), "--out", str(self.t / "far1"))
+        self.assertEqual(r.returncode, 1, r.stdout[-2000:] + r.stderr[-2000:])
+        self.assertIn("use the offset printed above", r.stderr)
+        note = re.search(r"moved this georeferenced IFC by -\[([^\]]+)\] m", r.stdout)
+        self.assertIsNotNone(note, r.stdout[-2000:])
+        off = [float(v) for v in note.group(1).split(",")]
+        self.assertAlmostEqual(off[0], 500000, delta=100)
+        # Subtracting the printed offset puts the camera where Bonsai put the model; camera.json records the offset.
+        shift = lambda v: [a - b for a, b in zip(v, off)]
+        near = dict(far, location=shift(far["location"]), target=shift(far["target"]))
+        (self.t / "camnear.json").write_text(json.dumps(near))
+        r = run_blender("--model", str(ifc), "--camera", str(self.t / "camnear.json"), "--out", str(self.t / "far2"))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        self.assertEqual(json.loads((self.t / "far2/camera.json").read_text())["ifc_offset_m"], off)
 
     def test_geometry_check_catches_a_missing_window(self):
         spec = json.loads((FIXTURES / "massing.json").read_text())
@@ -998,6 +1196,58 @@ doc.saveAs(os.environ["ARCHVIZ_FCSTD"])
             else:
                 self.assertNotEqual(r.returncode, 0, "a model with only a wire has nothing to mesh")
                 self.assertEqual(out.read_text(), before, "the previous export is untouched")
+
+    def build(self, name, body):
+        mk = self.t / f"{name}.py"
+        mk.write_text("import FreeCAD, Part, Mesh, os\ndoc = FreeCAD.newDocument('d')\n" + body +
+                      "\ndoc.recompute()\ndoc.saveAs(os.environ['ARCHVIZ_FCSTD'])\n")
+        self.fcstd = self.t / f"{name}.FCStd"
+        r = subprocess.run([FREECAD, str(mk)], env=dict(os.environ, ARCHVIZ_FCSTD=str(self.fcstd)), capture_output=True, text=True, timeout=300)
+        self.assertTrue(self.fcstd.is_file(), r.stdout[-2000:] + r.stderr[-2000:])
+
+    def test_obj_carries_links_and_meshes_and_skips_spaces(self):
+        self.build("mixed", """
+import Arch
+unit = doc.addObject("App::Part", "Unit"); box = doc.addObject("Part::Box", "Box"); unit.addObject(box)
+link = doc.addObject("App::Link", "Copy"); link.LinkedObject = unit; link.Placement.Base = FreeCAD.Vector(30000, 0, 0)
+scan = doc.addObject("Mesh::Feature", "Scan"); scan.Mesh = Mesh.createBox(1000, 1000, 1000)
+scan.Placement.Base = FreeCAD.Vector(0, 0, 20000)
+room = doc.addObject("Part::Box", "Room"); room.Placement.Base = FreeCAD.Vector(0, -60000, 0)
+Arch.makeSpace(room); room.Visibility = False
+""")
+        out = self.t / "mixed.obj"
+        r = self.export(out)
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        verts = {tuple(round(float(x)) for x in ln.split()[1:4]) for ln in out.read_text().splitlines() if ln.startswith("v ")}
+        self.assertEqual({v for v in verts if v[0] < 100 and v[2] < 100}, {(x, y, z) for x in (0, 10) for y in (0, 10) for z in (0, 10)})
+        self.assertEqual({v[0] for v in verts if v[0] > 20000}, {30000, 30010}, "the link's copy, at the link's place")
+        self.assertTrue(any(v[2] > 19000 for v in verts), "the mesh, at its placement")
+        self.assertGreater(min(v[1] for v in verts), -1000, "the Arch space (a room volume) stays out")
+
+    def test_a_broken_model_fails_instead_of_exporting(self):
+        self.build("broken", """
+b = doc.addObject("Part::Box", "B")
+c = doc.addObject("Part::Cut", "Cut"); c.Base = b; c.Tool = None
+b.Visibility = False
+""")
+        r = self.export(self.t / "broken.obj")
+        self.assertNotEqual(r.returncode, 0, "a feature that cannot recompute must not export as if it were fine")
+        self.assertFalse((self.t / "broken.obj").exists())
+        self.fcstd = self.t / "garbage.FCStd"
+        self.fcstd.write_bytes(b"garbage\n")
+        r = self.export(self.t / "garbage.obj")
+        self.assertNotEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        self.assertFalse((self.t / "garbage.obj").exists())
+
+    def test_ifc_leaves_hidden_roots_out(self):
+        self.build("hidden", """
+a = doc.addObject("Part::Box", "Visible")
+b = doc.addObject("Part::Box", "HiddenHelper"); b.Placement.Base = FreeCAD.Vector(8000, 0, 0); b.Visibility = False
+""")
+        r = self.export(self.t / "hidden.ifc")
+        text = (self.t / "hidden.ifc").read_text()
+        self.assertIn("'Visible'", text, r.stderr[-2000:])
+        self.assertNotIn("HiddenHelper", text)
 
     def test_unsupported_output(self):
         r = self.export(self.t / "house.dwg")

@@ -35,13 +35,23 @@ MAX_IMAGES = 14
 
 
 def image_arg(text):
-    path, sep, role = text.partition("=")
+    splits = [i for i, c in enumerate(text) if c == "="]
+    i = next((i for i in splits if Path(text[:i]).is_file()), splits[0] if splits else -1)
+    path, sep, role = text[:i], "=" if i >= 0 else "", text[i + 1:] if i >= 0 else ""
     if not sep or not role.strip():
         raise argparse.ArgumentTypeError("expected PATH=ROLE, for example 'elev.png=front elevation: follow its geometry'")
     return Path(path), role.strip()
 
 
-MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+def sniff(data):
+    """The image type the bytes are, whatever the file is named; None for anything else."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
 
 
 def build_request(model, images, prompt, aspect=None, size=None):
@@ -50,7 +60,7 @@ def build_request(model, images, prompt, aspect=None, size=None):
     text = f"{labels}\n\n{prompt}" if labels else prompt
     inputs = []
     for path, _, data in images:
-        mime = MIME.get(path.suffix.lower())
+        mime = sniff(data)
         if not mime:
             raise ValueError(f"{path}: use PNG, JPEG or WebP")
         inputs.append({"type": "image", "mime_type": mime, "data": base64.b64encode(data).decode()})
@@ -76,7 +86,20 @@ def last_image(resp):
 
 
 def model_text(resp):
-    return " ".join(b.get("text", "") for s in resp.get("steps", []) for b in s.get("content", []) if b.get("type") == "text")
+    return " ".join(b.get("text", "") for s in resp.get("steps", []) if s.get("type") == "model_output"
+                    for b in s.get("content", []) if b.get("type") == "text")
+
+
+def no_image_reason(resp):
+    """Why a response carried no image: the API's error or status, the model's text, and the interaction id."""
+    parts = [f"interaction {resp.get('id')}"] if resp.get("id") else []
+    err = resp.get("error")
+    if err:
+        parts.append(f"error: {err.get('message', err) if isinstance(err, dict) else err}")
+    if resp.get("status"):
+        parts.append(f"status: {resp['status']}")
+    parts.append(f"model said: {model_text(resp)[:1000] or '(nothing)'}")
+    return "; ".join(str(p) for p in parts)
 
 
 def call(body, key, timeout=300):
@@ -112,7 +135,14 @@ def main(argv=None):
     if any(os.path.lexists(p) for p in (a.out, record)):
         print(f"gemini_render: {a.out} or {record} already exists; write each pass to a new path", file=sys.stderr)
         return 1
-    prompt = a.prompt if a.prompt is not None else a.prompt_file.read_text()
+    try:
+        prompt = a.prompt if a.prompt is not None else a.prompt_file.read_text()
+    except (OSError, UnicodeDecodeError) as e:
+        print(f"gemini_render: cannot read --prompt-file {a.prompt_file} ({e})", file=sys.stderr)
+        return 1
+    if not prompt.strip():
+        print("gemini_render: the prompt is empty", file=sys.stderr)
+        return 1
     # Read each image once: the bytes sent and the bytes hashed for the record are the same bytes.
     images = [(p, r, p.read_bytes()) for p, r in a.image]
     try:
@@ -127,7 +157,11 @@ def main(argv=None):
         print(json.dumps(shown, indent=2))
         return 0
 
-    key = os.environ.get("GEMINI_API_KEY")
+    key = os.environ.get("GEMINI_API_KEY", "").strip()  # a pasted key often carries a trailing newline
+    if key and not (key.isascii() and key.isprintable() and " " not in key):
+        print("gemini_render: GEMINI_API_KEY has spaces or control characters; ask the user to set it again "
+              "with only the key. Do not print or echo it.", file=sys.stderr)
+        return 2
     if not key:
         print("gemini_render: GEMINI_API_KEY is not set. Tell the user to run "
               "`export GEMINI_API_KEY=...` in their own shell with their key from https://aistudio.google.com/apikey. "
@@ -181,15 +215,24 @@ def publish(a, body, key, hashes, text, out_fh, rec_fh):
     except TimeoutError:
         print("gemini_render: timed out waiting for the response", file=sys.stderr)
         return 1
+    except (OSError, ValueError) as e:  # connection reset mid-read, or a body that is not JSON
+        print(f"gemini_render: the response could not be read ({type(e).__name__})", file=sys.stderr)
+        return 1
+    if not isinstance(resp, dict):
+        print("gemini_render: the response is not a JSON object", file=sys.stderr)
+        return 1
 
     data = last_image(resp)
     if not data:
-        print(f"gemini_render: no image in the response. Model said: {model_text(resp)[:1000] or '(nothing)'}", file=sys.stderr)
+        print(f"gemini_render: no image in the response; {no_image_reason(resp)}", file=sys.stderr)
         return 1
     try:
         png = base64.b64decode(data, validate=True)
     except binascii.Error as e:
         print(f"gemini_render: response image is not valid base64 ({e}); interaction {resp.get('id')}", file=sys.stderr)
+        return 1
+    if not sniff(png):
+        print(f"gemini_render: the response image is not PNG, JPEG or WebP; interaction {resp.get('id')}", file=sys.stderr)
         return 1
     meta = {
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -202,6 +245,8 @@ def publish(a, body, key, hashes, text, out_fh, rec_fh):
     try:
         out_fh.write(png)
         rec_fh.write(json.dumps(meta, indent=2) + "\n")
+        out_fh.flush()
+        rec_fh.flush()
     except OSError as e:
         print(f"gemini_render: could not write {a.out} and its record ({e}); interaction {resp.get('id')}", file=sys.stderr)
         return 1

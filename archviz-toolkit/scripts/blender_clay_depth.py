@@ -59,14 +59,35 @@ def load_model(path, up="Y", scale=1.0):
             fail("loading .ifc needs the Bonsai extension: "
                  "blender --online-mode -c extension install --sync --enable bonsai")
         bpy.ops.bim.load_project(filepath=str(path))
-        return
+        return ifc_offset()
     if ext not in MODEL_IMPORTERS:
         fail(f"unsupported model type {ext}; use .ifc, .blend, {', '.join(MODEL_IMPORTERS)}")
     MODEL_IMPORTERS[ext](str(path), AXES[up], scale)
 
 
+def ifc_offset():
+    """Metres Bonsai subtracted from a georeferenced IFC's coordinates (its false origin), or None."""
+    g = getattr(bpy.context.scene, "BIMGeoreferenceProperties", None)
+    if not g or not g.has_blender_offset:
+        return None
+    import ifcopenshell.util.unit
+    from bonsai.bim.ifc import IfcStore
+    m = ifcopenshell.util.unit.calculate_unit_scale(IfcStore.get_file())  # metres per project unit
+    off = [round(v * m, 4) for v in (float(g.blender_offset_x), float(g.blender_offset_y), float(g.blender_offset_z))]
+    turned = (float(g.blender_x_axis_abscissa), float(g.blender_x_axis_ordinate)) != (1.0, 0.0)
+    print(f"blender_clay_depth: Bonsai moved this georeferenced IFC by -{off} m{' and rotated it' if turned else ''}; "
+          "camera.json coordinates are Blender's, so subtract that offset from IFC coordinates")
+    return {"ifc_offset_m": off, "ifc_rotated": turned}
+
+
 def signed_area(pts):
     return sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(pts, pts[1:] + pts[:1])) / 2
+
+
+def whole(v, what):
+    if isinstance(v, bool) or not float(v).is_integer():
+        fail(f"{what} must be a whole number, not {v!r}")
+    return int(v)
 
 
 def build_massing(spec):
@@ -75,7 +96,9 @@ def build_massing(spec):
     pts = [tuple(map(float, p)) for p in spec["footprint"]]
     if len(pts) < 3:
         fail("footprint needs at least 3 points")
-    fh, storeys = float(spec.get("floor_height", 3.0)), int(spec.get("storeys", 1))
+    fh, storeys = float(spec.get("floor_height", 3.0)), whole(spec.get("storeys", 1), "storeys")
+    if fh <= 0 or storeys < 1:
+        fail("floor_height must be positive and storeys at least 1")
     height = fh * storeys
     mesh = bpy.data.meshes.new("massing")
     n = len(pts)
@@ -94,14 +117,16 @@ def build_massing(spec):
         bpy.ops.object.mode_set(mode="OBJECT")
     # shortcut: flat roofs only; pitched roofs need a roof field and ridge geometry, add when a brief needs one.
     recess = float(spec.get("opening_recess", 0.25))
+    if recess <= 0:  # a zero-depth cutter removes nothing: every opening would vanish without an error
+        fail("opening_recess must be positive (metres the openings are set into the wall)")
     for i, op in enumerate(spec.get("openings", [])):
-        w = int(op["wall"])
+        w = whole(op["wall"], f"opening {i}: wall")
         if not 0 <= w < n:
             fail(f"opening {i}: wall {w} not in 0..{n - 1}")
         p0, p1 = Vector(pts[w]), Vector(pts[(w + 1) % n])
         u = (p1 - p0).normalized()
         width, oh, off = float(op["width"]), float(op["height"]), float(op["offset"])
-        storey, sill = int(op.get("storey", 0)), float(op.get("sill", 0.0))
+        storey, sill = whole(op.get("storey", 0), f"opening {i}: storey"), float(op.get("sill", 0.0))
         # A bad value would put the cutter in open air: no error, just a missing opening.
         if width <= 0 or oh <= 0:
             fail(f"opening {i}: width and height must be positive")
@@ -130,9 +155,14 @@ def add_camera(cam):
     obj = bpy.data.objects.new("camera", data)
     bpy.context.collection.objects.link(obj)
     loc, target = Vector(cam["location"]), Vector(cam["target"])
+    if (target - loc).length < 1e-6:
+        fail("camera target is the same point as its location; it needs a direction to look in")
+    kind = str(cam.get("type", "PERSP")).upper()
+    if kind not in ("PERSP", "ORTHO"):
+        fail(f"camera type {cam['type']!r} is not supported; use PERSP or ORTHO")
     obj.location = loc
     obj.rotation_euler = (target - loc).to_track_quat("-Z", "Y").to_euler()
-    if cam.get("type", "PERSP").upper() == "ORTHO":
+    if kind == "ORTHO":
         data.type, data.ortho_scale = "ORTHO", float(cam.get("ortho_scale", 20))
     else:
         data.lens = float(cam.get("lens_mm", 35))
@@ -143,12 +173,13 @@ def add_camera(cam):
     scene.render.resolution_x, scene.render.resolution_y = cam.get("resolution", [1920, 1080])
     scene.render.resolution_percentage = 100
     # What Blender actually uses: it clamps values (lens_mm below 1 renders at 1).
-    used = {"type": data.type, "shift_x": round(data.shift_x, 4), "shift_y": round(data.shift_y, 4),
+    f = lambda v: float(f"{v:.6g}")  # noqa: E731  Blender stores float32: 6 significant digits are exact
+    used = {"type": data.type, "shift_x": f(data.shift_x), "shift_y": f(data.shift_y),
             "resolution": [scene.render.resolution_x, scene.render.resolution_y]}
     if data.type == "ORTHO":
-        used["ortho_scale"] = round(data.ortho_scale, 4)
+        used["ortho_scale"] = f(data.ortho_scale)
     else:
-        used["lens_mm"] = round(data.lens, 4)
+        used["lens_mm"] = f(data.lens)
     return used
 
 
@@ -165,7 +196,7 @@ def camera_visible(view_layer, layer_collection=None, seen=None):
         return seen
     for o in lc.collection.objects:
         if (o.type not in {"CAMERA", "LIGHT", "LIGHT_PROBE"} and not o.hide_render and o.visible_camera
-                and not o.is_holdout and not o.holdout_get(view_layer=view_layer)
+                and not o.is_holdout and not o.is_shadow_catcher and not o.holdout_get(view_layer=view_layer)
                 and not o.indirect_only_get(view_layer=view_layer) and not any(o == x for x in seen)):
             seen.append(o)
     for child in lc.children:
@@ -280,7 +311,8 @@ def render_depth(scene, path):
     alpha = px[..., 3]
     hit = alpha > 0  # any coverage: a wall thinner than half a pixel still shows in clay
     if not hit.any():
-        fail("depth pass is empty: no rendered geometry in the frame; check camera location, target and object visibility")
+        fail("depth pass is empty: no rendered geometry in the frame; check camera location, target and object visibility "
+             "(for a georeferenced IFC, use the offset printed above)")
     z = px[..., 0] / np.where(hit, alpha, 1.0)  # Blender stores premultiplied colour; edge pixels are partly background
     near, far = float(z[hit].min()), float(z[hit].max())
     span = far - near
@@ -324,21 +356,28 @@ def main():
     src.add_argument("--model", type=Path, help="existing model file")
     ap.add_argument("--camera", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--up", choices=["Y", "Z"], default="Y",
+    ap.add_argument("--up", choices=["Y", "Z"],
                     help="up axis of an .obj/.stl (default Y; FreeCAD, Revit and most CAD write Z)")
-    ap.add_argument("--scale", type=float, default=1.0, help="unit scale for .obj/.stl (0.001 for millimetres)")
+    ap.add_argument("--scale", type=float, help="unit scale for .obj/.stl (0.001 for millimetres)")
     ap.add_argument("--save", type=Path, help="also save the scene as .blend")
     a = ap.parse_args(argv)
     for p in (a.massing or a.model, a.camera):
         if not p.is_file():
             fail(f"no such file: {p}")
     cam = json.loads(a.camera.read_text())
+    loaded = None
     if a.massing:
         build_massing(json.loads(a.massing.read_text()))
     else:
-        load_model(a.model, a.up, a.scale)
+        if a.model.suffix.lower() not in (".obj", ".stl") and (a.up is not None or a.scale is not None):
+            fail(f"--up and --scale apply to .obj and .stl only; {a.model.suffix} records its own axes and units")
+        if a.save and a.save.resolve() == a.model.resolve():
+            fail("--save would overwrite the source model; save to another path")
+        if a.scale is not None and not a.scale > 0:  # also refuses nan
+            fail(f"--scale must be positive, not {a.scale:g}")
+        loaded = load_model(a.model, a.up or "Y", 1.0 if a.scale is None else a.scale)
     scene = own_scene(bpy.context.scene)
-    cam = dict(cam, **add_camera(cam))
+    cam = dict(cam, **add_camera(cam), **(loaded or {}))
     a.out.mkdir(parents=True, exist_ok=True)
     out = a.out.resolve()
     names = ("clay.png", "depth.png", "camera.json")

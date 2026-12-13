@@ -7,13 +7,14 @@ freecadcmd passes extra arguments on as files to open, so paths come from the en
 .obj exports every visible object that has a shape, walking down from the document's top-level
 objects: a hidden group or App::Part hides everything in it, origin axes and planes are skipped, and
 a PartDesign Body counts as one solid (FreeCAD hides the operands a feature consumes, so visible means
-"the finished parts"). .ifc hands the root objects to FreeCAD's IFC
-exporter, which walks site/building/storey groups itself.
+"the finished parts"). .ifc hands the visible root objects to FreeCAD's IFC
+exporter, which walks site/building/storey groups itself. Any error exits 1, leaving an existing export as it was.
 """
 import os
 import shutil
 import sys
 import tempfile
+import traceback
 
 import FreeCAD
 
@@ -31,6 +32,9 @@ def main():
         fail(f"no such file: {src}")
     doc = FreeCAD.openDocument(os.path.abspath(src))
     doc.recompute()
+    broken = [o.Label for o in doc.Objects if "Invalid" in o.State and o.Visibility]
+    if broken:  # a failed recompute leaves the shape stale or empty: the export would not match the model
+        fail(f"these visible objects fail to recompute; fix them in FreeCAD first: {', '.join(broken)}")
     out = os.path.abspath(out)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     ext = os.path.splitext(out)[1].lower()
@@ -46,15 +50,43 @@ def main():
 
 
 def visible_shapes(objs, seen):
-    """Each visible shape once, top-down: a child's own Visibility flag stays True when its container is hidden."""
+    """Each visible solid, surface or mesh once, top-down: a child's own Visibility stays True when its container is hidden."""
+    import Part
     for o in objs:
-        if o.Name in seen or not o.Visibility or o.isDerivedFrom("App::Origin"):
+        if (o.Name in seen or not o.Visibility or o.isDerivedFrom("App::Origin")
+                or getattr(o, "IfcType", "") == "Space"):  # a room's volume would fill the interior solid
             continue
         seen.add(o.Name)
         if o.hasExtension("App::GroupExtension") and not o.isDerivedFrom("PartDesign::Body"):
             yield from visible_shapes(o.Group, seen)  # App::Part and groups: their Shape repeats the children's
-        elif hasattr(o, "Shape") and not o.Shape.isNull() and o.Shape.Faces:  # a mesh needs faces: wires, sketches, points stay out
+        elif o.isDerivedFrom("Mesh::Feature"):
+            if o.Mesh.CountFacets:
+                yield o
+        elif hasattr(o, "Shape") and Part.getShape(o).Faces:  # wires, sketches and points stay out
             yield o
+
+
+def world_object(doc, o):
+    """A copy of o's geometry placed in world coordinates, as a temporary object (the document is never saved)."""
+    import Part
+    if o.isDerivedFrom("Mesh::Feature"):
+        mesh = o.Mesh.copy()
+        mesh.Placement = o.getGlobalPlacement()
+        w = doc.addObject("Mesh::Feature", o.Name)
+        w.Mesh = mesh
+    else:
+        if hasattr(o, "getGlobalPlacement"):
+            shape = o.Shape.copy()
+            shape.Placement = o.getGlobalPlacement()
+        else:  # App::Link: its shape carries the link's own placement; add the containers above it
+            shape = Part.getShape(o)
+            parent = o.getParentGeoFeatureGroup()
+            if parent:
+                shape.Placement = parent.getGlobalPlacement().multiply(shape.Placement)
+        w = doc.addObject("Part::Feature", o.Name)
+        w.Shape = shape
+    w.Label = o.Label  # the OBJ's object names are the model's, so a saved scene stays readable
+    return w
 
 
 def export(doc, ext, staged, final):
@@ -64,19 +96,14 @@ def export(doc, ext, staged, final):
         objs = list(visible_shapes(tops, set()))
         if not objs:
             fail("no visible objects with faces (wires, sketches and points do not export to OBJ)")
-        world = []  # Mesh.export uses each object's own placement, which drops the App::Part containers above it
-        for o in objs:
-            shape = o.Shape.copy()
-            shape.Placement = o.getGlobalPlacement()
-            world.append(doc.addObject("Part::Feature", "archviz_world"))  # never saved: the document is not written
-            world[-1].Shape = shape
-        Mesh.export(world, staged)
+        # Mesh.export uses each object's own placement, which drops the App::Part containers above it
+        Mesh.export([world_object(doc, o) for o in objs], staged)
     elif ext == ".ifc":
         try:
             from importers import exportIFC  # FreeCAD 1.0+
         except ImportError:
             import exportIFC  # FreeCAD 0.21
-        roots = [o for o in doc.Objects if not o.InList]
+        roots = [o for o in doc.Objects if not o.InList and o.Visibility]  # hidden helpers and variants stay out
         exportIFC.export(roots, staged)
     if ext == ".obj" and os.path.isfile(staged) and not any(l.startswith("f ") for l in open(staged)):
         fail(f"export wrote no faces to {final}; the previous file is unchanged")
@@ -86,4 +113,10 @@ def export(doc, ext, staged, final):
     print(f"wrote {final}")
 
 
-main()
+try:
+    main()
+except SystemExit:
+    raise
+except Exception as e:  # freecadcmd reports an uncaught error and still exits 0, which would read as success
+    traceback.print_exc()
+    fail(f"{type(e).__name__}: {e}")

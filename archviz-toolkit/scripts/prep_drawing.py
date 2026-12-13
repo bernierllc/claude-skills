@@ -20,11 +20,22 @@ from drawing_image import flatten, open_drawing  # noqa: E402  (sibling script)
 
 
 def box(text):
-    vals = [int(v) for v in text.split(",")]
-    if len(vals) != 4:
-        raise argparse.ArgumentTypeError("expected x0,y0,x1,y1")
+    try:
+        vals = [int(v) for v in text.split(",")]
+    except ValueError:
+        vals = []
+    if len(vals) != 4 or vals[0] >= vals[2] or vals[1] >= vals[3]:
+        raise argparse.ArgumentTypeError("expected x0,y0,x1,y1 with x0 < x1 and y0 < y1")
     return tuple(vals)
 
+
+def int_range(lo, hi):
+    def parse(text):
+        v = int(text)
+        if not lo <= v <= hi:
+            raise argparse.ArgumentTypeError(f"must be {lo}-{hi}")
+        return v
+    return parse
 
 
 def prep(img, crop=None, masks=(), threshold=200, min_size=0, invert=False):
@@ -38,6 +49,8 @@ def prep(img, crop=None, masks=(), threshold=200, min_size=0, invert=False):
         for m in masks:
             d.rectangle(m, fill=255)
     if crop:
+        if crop[0] < 0 or crop[1] < 0 or crop[2] > g.width or crop[3] > g.height:
+            raise ValueError(f"--crop {','.join(map(str, crop))} runs outside the {g.width}x{g.height} image (coordinates are as a viewer shows it upright)")
         g = g.crop(crop)
     g = ImageOps.autocontrast(g)
     line = g.point(lambda p: 0 if p < threshold else 255, mode="L")
@@ -59,8 +72,8 @@ def main(argv=None):
     ap.add_argument("--mask", type=box, action="append", default=[],
                     help="x0,y0,x1,y1 to blank (title block, dimensions, legend); repeatable")
     ap.add_argument("--invert", action="store_true", help="the drawing has light lines on a dark background")
-    ap.add_argument("--threshold", type=int, default=200, help="0-255; pixels darker become lines (default 200)")
-    ap.add_argument("--despeckle", type=int, default=0, help="remove dark marks thinner than N px, rounded up to odd (hatching, scan noise); "
+    ap.add_argument("--threshold", type=int_range(0, 255), default=200, help="0-255; pixels darker become lines (default 200)")
+    ap.add_argument("--despeckle", type=int_range(0, 99), default=0, help="remove dark marks thinner than N px, rounded up to odd (hatching, scan noise); "
                          "lines that thin go too, and the window is square, so a sloped line goes when its width is "
                          "under about 1.4 x N: keep N below the thinnest line width divided by 1.5")
     ap.add_argument("--edges", type=Path, help="also write a thresholded edge map for a quick look; for a control pipeline run the "
@@ -68,6 +81,10 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if not a.src.is_file():
         print(f"prep_drawing: no such file: {a.src}", file=sys.stderr)
+        return 1
+    outs = [p.resolve() for p in (a.out, a.edges) if p]
+    if a.src.resolve() in outs or len(set(outs)) < len(outs):
+        print("prep_drawing: the source, the linework and --edges must be three different files", file=sys.stderr)
         return 1
     try:
         line, edges = prep(open_drawing(a.src), a.crop, a.mask, a.threshold, a.despeckle, a.invert)

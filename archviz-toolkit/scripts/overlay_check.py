@@ -76,6 +76,8 @@ def main(argv=None):
     ap.add_argument("--opacity", type=float, default=0.5, help="render opacity in overlay.png (default 0.5)")
     ap.add_argument("--min-coverage", type=float, help="exit 1 when reference coverage is below this (0-1)")
     a = ap.parse_args(argv)
+    if a.tolerance < 0 or not 0 <= a.opacity <= 1 or (a.min_coverage is not None and not 0 <= a.min_coverage <= 1):
+        ap.error("--tolerance is 0 or more; --opacity and --min-coverage are 0-1")
     for p in (a.reference, a.render):
         if not p.is_file():
             print(f"overlay_check: no such file: {p}", file=sys.stderr)

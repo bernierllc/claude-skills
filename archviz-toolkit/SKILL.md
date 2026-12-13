@@ -38,7 +38,7 @@ uv run "$S/prep_drawing.py" elevation.png work/linework.png \
 
 - `--crop` keeps one view; `--mask` (repeatable, source coordinates) blanks title blocks, dimension strings and legends the model would otherwise render as objects.
 - `work/linework.png` is black lines on white: the reference image, and the input to a control model's own Canny or lineart preprocessor. `work/edges.png` is a thresholded edge map, white on black, for a quick look; condition a control pipeline on its own preprocessor's output, not on this file.
-- Inputs are 8-bit PNG, JPEG, TIFF, BMP, GIF, WebP or PPM; 16-bit, float and other formats are refused (here and in `overlay_check.py`): export the drawing as an 8-bit PNG or JPEG. Images are read upright as viewers show them (EXIF rotation applied), so `--crop` and `--mask` coordinates are as you see the image.
+- Inputs are 8-bit PNG, JPEG, TIFF, BMP, GIF, WebP or PPM; 16-bit, float and other formats are refused (here and in `overlay_check.py`): export the drawing as an 8-bit PNG or JPEG. Images are read upright as viewers show them (EXIF rotation applied), so `--crop` and `--mask` coordinates are as you see the image. A `--crop` running outside the image is refused with the image's size. Scans over Pillow's limit (about 179 megapixels) are refused: downscale to 300 dpi. The source, the linework and `--edges` must be different files.
 - A drawing with light lines on a dark background (a CAD model-space export) needs `--invert`; without it the linework comes out white on black. Transparent margins stay white either way.
 - Raise `--threshold` (default 200) for faint pencil scans; lower it when hatching survives as grey mush.
 - `--despeckle N` removes every dark mark thinner than N px, rounded up to odd, and that includes thin lines. The window is square, so a sloped line (a roof pitch) goes when its width is under about 1.4 x N: keep N below the thinnest line width divided by 1.5, and open the linework afterwards.
@@ -90,7 +90,7 @@ Keep `location` and `target` at the same height and use `shift_y` to frame the b
 verticals vertical (two-point perspective). `"type": "ORTHO"` with `ortho_scale` gives a straight-on
 elevation view. The script fails when the render shows no geometry (camera facing away, model outside the frame or hidden from render).
 
-From a `.blend`, both passes show the geometry the first render-enabled view layer sends to the camera, at the saved frame: excluded, render-hidden, holdout, indirect-only and camera-invisible objects stay out. The passes are about shape, so:
+From a `.blend`, both passes show the geometry the first render-enabled view layer sends to the camera, at the saved frame: excluded, render-hidden, holdout, shadow-catcher, indirect-only and camera-invisible objects stay out. The passes are about shape, so:
 
 - Materials are ignored: a transparent or alpha-masked object renders solid. Hide it from render to leave it out.
 - A holdout is left out, not cut through what stands behind it.
@@ -111,7 +111,7 @@ ARCHVIZ_IN=house.FCStd ARCHVIZ_OUT=work/house.ifc freecadcmd "$S/freecad_export.
 ```
 
 Prefer `.ifc` when the model uses the BIM workbench (walls, windows, storeys survive); `.obj` for plain
-Part geometry. OBJ exports every visible object with a shape, once; objects inside a hidden group or App::Part stay out, as do origin axes and planes; OBJ carries solids and surfaces only, so wires, sketches and points are skipped, and a model with no faces fails without touching an existing export; each lands where its containers place it. `freecadcmd` treats extra arguments as
+Part geometry. OBJ exports every visible object with a shape, once; objects inside a hidden group or App::Part stay out, as do origin axes and planes; OBJ carries solids, surfaces and meshes (imported STL or scans), App::Link copies included; wires, sketches, points and Arch spaces (room volumes) are skipped, an object that fails to recompute stops the export, and a model with no faces fails without touching an existing export; each lands where its containers place it. `freecadcmd` treats extra arguments as
 files to open, so paths go in the environment. On macOS it is
 `/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd`. Install: `brew install --cask freecad`.
 
@@ -147,7 +147,7 @@ python3 "$S/gemini_render.py" renders/pass1.png \
 - Edit passes: pass the previous output as Image 1 with a role like "the previous pass: change only what the prompt says", and write to a new output path: the script never overwrites, so an existing output or record is refused before the call.
 - `--dry-run` prints the request with image data elided: no key, no spend. Use it to show the user what will be sent.
 - Default model `gemini-nano-banana-3` via the Interactions API (`Api-Revision: 2026-05-20`), checked 2026-12-13. Models change: confirm on the docs page before promising a feature, and pass `--model` to use another.
-- Exit 2: no key set. Exit 1: HTTP error or no image returned (the model's text is printed).
+- Exit 2: no key set, or a key with spaces or control characters (the key is never printed). Exit 1: anything else, with one line saying why: an existing output, an unreadable or empty prompt, an input that is not PNG, JPEG or WebP (judged by its bytes), an HTTP or network error, or no image returned (the API's error or status, the model's text and the interaction id are printed). The API refuses oversized requests with an HTTP error; downscale large scans before sending them.
 
 ## 6. Handover record
 
