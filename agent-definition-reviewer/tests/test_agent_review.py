@@ -227,15 +227,71 @@ class TestParsing(Repo):
         p.write_text(p.read_text().replace("args: [1, 2]", "args: [2, 1]"))
         self.assertEqual(self.status("eng/reviewer.md"), "changed", "list order is content")
 
+    def test_an_alias_of_the_root_names_the_file_in_the_root(self):
+        """An absolute path through any name for the root is that root-relative path: the rules and the write
+        both apply to <root>/agent.md. A name for a directory below the root is outside it."""
+        side = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, side)
+        p = self.write("agent.md", AGENT)
+        self.write("sub/keep.md", "x\n")
+        os.symlink(self.root, side / "alias")
+        os.symlink(self.root / "sub", side / "subalias")
+        self.assertEqual(self.run_tool("stamp", str(side / "alias/agent.md")).returncode, 0)
+        self.assertIn("reviewed_hash", p.read_text())
+        self.assertEqual(self.status(str(side / "alias/agent.md")), "ok")
+        r = self.run_tool("check", str(side / "subalias/keep.md"))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("outside", r.stderr)
+
+    def test_stamp_refuses_what_check_skips(self):
+        self.write("docs/SKILL.md", AGENT)
+        self.write("examples/sample.md", AGENT)
+        self.write("build/copy.md", AGENT)
+        self.write(".agent-review-ignore", "examples/*\n")
+        self.write(".gitignore", "build/\n")
+        for rel in ("docs/SKILL.md", "examples/sample.md", "build/copy.md"):
+            with self.subTest(rel):
+                self.assertEqual(self.run_tool("stamp", rel).returncode, 2)
+                self.assertEqual((self.root / rel).read_text(), AGENT)
+                r = self.run_tool("check", rel)
+                self.assertEqual(r.returncode, 0); self.assertIn("0 agent definition(s)", r.stdout)
+
+    def test_skipped_paths_are_never_opened(self):
+        """A git-ignored link named directly is skipped, as --all skips it; an ignored file is skipped before it
+        is read, so an unreadable one cannot stop the scan."""
+        self.write(".gitignore", "build/\nlinked.md\n")
+        self.write(".agent-review-ignore", "private.md\n")
+        os.symlink("README.md", self.root / "linked.md")
+        secret = self.write("private.md", AGENT)
+        secret.chmod(0)
+        self.addCleanup(secret.chmod, 0o644)
+        r = self.run_tool("check", "linked.md")
+        self.assertEqual(r.returncode, 0); self.assertIn("0 agent definition(s)", r.stdout)
+        r = self.run_tool("check", "--all")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_tracked_directory_replaced_by_a_link_is_malformed(self):
+        """--all classifies what git lists before asking whether it exists: a tracked agent now behind a linked
+        directory is reported, not silently dropped."""
+        self.write("real/agent.md", AGENT)
+        self.git("add", "-A")
+        self.git("commit", "-q", "--no-verify", "-m", "agent")
+        shutil.rmtree(self.root / "real")
+        (self.root / "empty").mkdir()
+        os.symlink("empty", self.root / "real")
+        r = self.run_tool("check", "--all")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("malformed", r.stdout)
+
     def test_a_link_cancelled_by_dotdot_is_still_a_link(self):
-        """`alias/..` names the parent of the link's target, not the directory holding alias: never written through."""
+        """`alias/..` is the link target's parent to the OS but alias's own parent as text: refused, never written through."""
         self.write(".gemini/agents/sub/keep.md", "x\n")
         gem = self.write(".gemini/agents/agent.md", AGENT)
         self.write("agent.md", AGENT)
         os.symlink(".gemini/agents/sub", self.root / "alias")
         self.assertEqual(self.run_tool("stamp", "alias/../agent.md").returncode, 2)
         self.assertEqual(gem.read_text(), AGENT)
-        self.assertEqual(self.status("alias/../agent.md"), "malformed")
+        self.assertEqual(self.run_tool("check", "alias/../agent.md").returncode, 2)
 
     def test_a_file_reached_through_a_linked_directory_is_never_opened(self):
         target = self.write("elsewhere/reviewer.md", AGENT)
@@ -681,6 +737,36 @@ class TestHook(Repo):
                 self.assertEqual(self.run_tool("check", "--since", base).returncode, 1)
                 self.git("rm", "-q", ".claude/agents/example.md")
                 self.git("commit", "-q", "--no-verify", "-m", "reset")
+
+    def test_a_rename_from_an_ineligible_old_path_is_checked_as_new(self):
+        """The old side of a rename is judged by its own revision: not .md, or ignored there (even when the same
+        change un-ignores it), it was never checked as an agent."""
+        for old, ignore in (("docs/old.txt", ""), ("docs/notes.md", "docs/notes.md\n")):
+            with self.subTest(old):
+                self.write(".agent-review-ignore", ignore)
+                self.commit_unreviewed(old)
+                self.git("add", "-A")
+                self.git("commit", "-q", "--no-verify", "-m", "ignore list")
+                base = self.git("rev-parse", "HEAD").stdout.strip()
+                new = "docs/agent.md"
+                self.git("mv", old, new)
+                self.write(".agent-review-ignore", "")
+                self.git("add", "-A")
+                r = self.run_tool("check", "--staged")
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("unreviewed", r.stderr)
+                self.git("commit", "-q", "--no-verify", "-m", "move")
+                self.assertEqual(self.run_tool("check", "--since", base).returncode, 1)
+                self.git("rm", "-q", new)
+                self.git("commit", "-q", "--no-verify", "-m", "reset")
+
+    def test_diff_modes_take_no_path_or_all(self):
+        for mode in (["--staged"], ["--since", "HEAD"]):
+            for extra in (["/outside.md"], ["--all"]):
+                with self.subTest(mode + extra):
+                    r = self.run_tool("check", *mode, *extra)
+                    self.assertEqual(r.returncode, 2)
+                    self.assertIn("take no PATH or --all", r.stderr)
 
     def test_a_md_symlink_is_malformed_unless_ignored(self):
         """Links are never followed (no target or path resolution to get wrong): a .md link is refused, whatever
