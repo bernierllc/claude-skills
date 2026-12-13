@@ -258,12 +258,16 @@ class PrepDrawingEdges(unittest.TestCase):
         same, nfc, nfd = drawing_image.same_file, "fa\u00e7ade.png", "fac\u0327ade.png"
         self.assertTrue(same(self.t / nfc, self.t / nfd), "two new names in composed and decomposed form")
         self.assertTrue(same(self.t / "new.png", self.t / "NEW.png"))
+        self.assertTrue(same(self.t / "\u039c\u03b1\u0390\u03bf\u03c5.png", self.t / "\u039c\u0391\u03aa\u0301\u039f\u03a5.PNG"),
+                        "case and Unicode form differing together")
         if not (self.t / "ELEV.png").exists():  # a case-sensitive disk: an existing file and a new case variant differ
             self.assertFalse(same(self.src, self.t / "ELEV.png"))
 
     def test_despeckle_has_no_hidden_ceiling(self):
-        self.assertEqual(quiet(prep_drawing.main, [str(self.src), str(self.t / "l.png"), "--despeckle", "500",
-                                                   "--edges", str(self.t / "e.png")]), 0)
+        with mock.patch.object(prep_drawing.ImageFilter, "MaxFilter", side_effect=AssertionError("rank filter ran")), \
+                mock.patch.object(prep_drawing.ImageFilter, "MinFilter", side_effect=AssertionError("rank filter ran")):
+            self.assertEqual(quiet(prep_drawing.main, [str(self.src), str(self.t / "l.png"), "--despeckle", "500",
+                                                       "--edges", str(self.t / "e.png")]), 0)
         with Image.open(self.t / "l.png") as line, Image.open(self.t / "e.png") as edges:
             self.assertEqual(line.getextrema(), (255, 255), "a window wider than the image removes every mark")
             self.assertEqual(edges.getextrema(), (0, 0))
@@ -817,6 +821,25 @@ class BlenderClayDepth(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("ifc_coordinates", r.stderr)
 
+    def test_ifc_coordinates_on_a_local_ifc_replays_against_the_saved_scene(self):
+        mk = self.t / "mkifc.py"
+        mk.write_text(MAKE_IFC)
+        ifc = self.t / "local.ifc"
+        r = subprocess.run([BLENDER, "-b", "--python-exit-code", "1", "-P", str(mk), "--", "0", "0", str(ifc)],
+                           capture_output=True, text=True, timeout=600)
+        if "No module named 'ifcopenshell'" in r.stderr:
+            self.skipTest("Bonsai not enabled in Blender")
+        self.assertTrue(ifc.is_file(), r.stderr[-2000:])
+        cam = {"location": [22, -18, 4], "target": [6, 4, 4], "resolution": [320, 180], "ifc_coordinates": True}
+        (self.t / "camlocal.json").write_text(json.dumps(cam))
+        r = run_blender("--model", str(ifc), "--camera", str(self.t / "camlocal.json"), "--out", str(self.t / "local1"),
+                        "--save", str(self.t / "local.blend"))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        self.assertNotIn("ifc_coordinates", json.loads((self.t / "local1/camera.json").read_text()))
+        r = run_blender("--model", str(self.t / "local.blend"), "--camera", str(self.t / "local1/camera.json"),
+                        "--out", str(self.t / "local2"))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+
     def test_rotated_georeferenced_ifc_takes_ifc_coordinates(self):
         # A site turned 90 degrees: subtracting the offset alone would aim the camera wrong; ifc_coordinates does not.
         mk = self.t / "mkifc.py"
@@ -1358,6 +1381,20 @@ doc.addObject("Part::Box", "Keep")
         r = self.export(out)
         self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
         self.assertIn("v ", out.read_text())
+
+    def test_a_visible_broken_object_used_by_a_hidden_one_still_blocks(self):
+        self.build("usedbroken", """
+b = doc.addObject("Part::Box", "B"); b.Visibility = False
+root = doc.addObject("Part::Cut", "RootCut"); root.Base = b; root.Tool = None
+grp = doc.addObject("App::DocumentObjectGroup", "Variants")
+v = doc.addObject("Part::Cut", "Variant"); v.Base = root; v.Tool = None; grp.addObject(v)
+grp.Visibility = False; root.Visibility = True
+doc.addObject("Part::Box", "Keep")
+""")
+        r = self.export(self.t / "usedbroken.obj")
+        self.assertNotEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        self.assertIn("RootCut", r.stderr)
+        self.assertFalse((self.t / "usedbroken.obj").exists())
 
     def test_ifc_leaves_hidden_roots_out(self):
         self.build("hidden", """

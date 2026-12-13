@@ -29,7 +29,8 @@ def same_file(a, b):
     if os.path.exists(a) or os.path.exists(b):
         return False  # the disk already said: an alias of an existing file exists too
     # shortcut: two new names that differ only in case or Unicode form count as one, which refuses a rare valid pair on a case-sensitive disk.
-    key = lambda p: unicodedata.normalize("NFC", str(Path(p).resolve())).casefold()  # noqa: E731
+    nfd = lambda s: unicodedata.normalize("NFD", s)  # noqa: E731
+    key = lambda p: nfd(nfd(str(Path(p).resolve())).casefold())  # noqa: E731  Unicode canonical caseless match
     return key(a) == key(b)
 
 

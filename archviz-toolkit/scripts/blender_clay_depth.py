@@ -83,13 +83,13 @@ def ifc_offset():
 
 def ifc_camera(cam, loaded):
     """The camera with location and target moved from IFC coordinates (metres) into the frame Bonsai loaded the model in."""
+    cam = {k: v for k, v in cam.items() if k != "ifc_coordinates"}  # consumed: camera.json holds Blender coordinates
     if not loaded:
         return cam  # no false origin: IFC and Blender coordinates agree
     from ifcopenshell.util.geolocation import enh2xyz  # the transform Bonsai applies on import
     to = lambda p: [float(v) for v in enh2xyz(*map(float, p), *loaded["ifc_offset_m"], *loaded["ifc_x_axis"])]  # noqa: E731
-    # The flag is consumed: camera.json holds Blender coordinates, so replaying it must not convert them again.
-    return dict({k: v for k, v in cam.items() if k != "ifc_coordinates"}, ifc_location=cam["location"],
-                ifc_target=cam["target"], location=to(cam["location"]), target=to(cam["target"]))
+    return dict(cam, ifc_location=cam["location"], ifc_target=cam["target"],
+                location=to(cam["location"]), target=to(cam["target"]))
 
 
 def signed_area(pts):
