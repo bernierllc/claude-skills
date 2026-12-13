@@ -119,7 +119,8 @@ class PrepDrawing(unittest.TestCase):
                 prep_drawing.prep(Image.new(mode, (20, 20), bg))
         d = Path(tempfile.mkdtemp())
         files = {"grey16.png": png16(0, 1, b"\xea\x60"), "rgb16.png": png16(2, 3, b"\x30\x39\x5b\xa0\x87\x07"),
-                 "rgb16-key.png": png16(2, 3, b"\x30\x39\x5b\xa0\x87\x07", trns=b"\x30\x39\x5b\xa0\x87\x07")}
+                 "rgb16-key.png": png16(2, 3, b"\x30\x39\x5b\xa0\x87\x07", trns=b"\x30\x39\x5b\xa0\x87\x07"),
+                 "rgb16.ppm": b"P6 8 8 65535\n" + b"\x30\x39" * 192, "rgb16-plain.ppm": b"P3 1 1 65535\n1 2 3\n"}
         for name, data in files.items():
             src = d / name
             src.write_bytes(data)
@@ -327,6 +328,39 @@ class GeminiRender(unittest.TestCase):
         self.assertEqual(rc, 1)
         call.assert_not_called()
         self.assertFalse(out.exists())
+
+    def test_existing_output_or_record_is_refused(self):
+        for name in ("pass.png", "pass.png.json"):
+            with self.subTest(name):
+                d = Path(tempfile.mkdtemp())
+                (d / name).write_text("old")
+                with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k"}), \
+                        mock.patch.object(gemini_render, "call") as call, redirect_stderr(io.StringIO()):
+                    rc = gemini_render.main([str(d / "pass.png"), "--prompt", "p"])
+                self.assertEqual(rc, 1)
+                call.assert_not_called()
+                self.assertEqual((d / name).read_text(), "old")
+
+    def test_unusable_destination_is_refused_before_the_call(self):
+        blocker = Path(self.t) / "afile"
+        blocker.write_text("x")
+        long = Path(self.t) / ("n" * 250 + ".png")  # the image name fits, its .json record does not
+        for out in (blocker / "pass.png", long):
+            with self.subTest(str(out)[-20:]):
+                with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k"}), \
+                        mock.patch.object(gemini_render, "call") as call, redirect_stderr(io.StringIO()):
+                    rc = gemini_render.main([str(out), "--prompt", "p"])
+                self.assertEqual(rc, 1)
+                call.assert_not_called()
+                self.assertFalse(os.path.lexists(long))
+
+    def test_failed_call_leaves_no_files(self):
+        out = Path(self.t) / "pass.png"
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k"}), \
+                mock.patch.object(gemini_render, "call", side_effect=TimeoutError), redirect_stderr(io.StringIO()):
+            rc = gemini_render.main([str(out), "--prompt", "p"])
+        self.assertEqual(rc, 1)
+        self.assertFalse(out.exists() or Path(f"{out}.json").exists())
 
     def test_record_hashes_the_bytes_that_were_sent(self):
         out = Path(self.t) / "pass.png"

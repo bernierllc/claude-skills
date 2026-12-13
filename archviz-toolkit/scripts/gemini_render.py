@@ -22,7 +22,6 @@ import hashlib
 import json
 import os
 import sys
-import tempfile
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -108,16 +107,9 @@ def main(argv=None):
             print(f"gemini_render: no such file: {path}", file=sys.stderr)
             return 1
     record = Path(f"{a.out}.json")
-    # Both outputs must be writable plain files before the paid call: a link would land the record on the image,
-    # and a directory would leave an image without its record.
-    if any(p.is_symlink() or (p.exists() and not p.is_file()) for p in (a.out, record)) \
-            or (a.out.exists() and record.exists() and a.out.samefile(record)):
-        print(f"gemini_render: {a.out} or {record} is a link or not a file; write to plain new files", file=sys.stderr)
-        return 1
-    inputs = [p for p, _ in a.image] + ([a.prompt_file] if a.prompt_file else [])
-    # samefile compares file identity, so hard links, symlinks and case-insensitive aliases all count.
-    if any(o.exists() and o.samefile(i) for o in (a.out, Path(f"{a.out}.json")) for i in inputs):
-        print(f"gemini_render: {a.out} or its .json record is also an input; write each pass to a new file", file=sys.stderr)
+    # Never overwrite: each pass and its record are new files (this also keeps inputs and old passes safe).
+    if any(os.path.lexists(p) for p in (a.out, record)):
+        print(f"gemini_render: {a.out} or {record} already exists; write each pass to a new path", file=sys.stderr)
         return 1
     prompt = a.prompt if a.prompt is not None else a.prompt_file.read_text()
     # Read each image once: the bytes sent and the bytes hashed for the record are the same bytes.
@@ -140,6 +132,33 @@ def main(argv=None):
               "`export GEMINI_API_KEY=...` in their own shell with their key from https://aistudio.google.com/apikey. "
               "Do not ask for the key in chat or write it to a file.", file=sys.stderr)
         return 2
+    # Reserve both files before the paid call: an unusable path fails here, and a run racing for the same name
+    # gets this error instead of pairing its image with our record.
+    try:
+        a.out.parent.mkdir(parents=True, exist_ok=True)
+        with open(a.out, "xb"):
+            pass
+        try:
+            with open(record, "x"):
+                pass
+        except OSError:
+            a.out.unlink()
+            raise
+    except OSError as e:
+        print(f"gemini_render: cannot create {a.out} and {record} as new files ({e}); write each pass to a new path", file=sys.stderr)
+        return 1
+    rc = 1
+    try:
+        rc = publish(a, body, key, record, hashes, text)
+    finally:
+        if rc:  # leave no empty or half-written pair behind
+            a.out.unlink(missing_ok=True)
+            record.unlink(missing_ok=True)
+    return rc
+
+
+def publish(a, body, key, record, hashes, text):
+    """Call the API and write the image and its record into the reserved files; return the exit code."""
     try:
         resp = call(body, key)
     except urllib.error.HTTPError as e:
@@ -169,20 +188,10 @@ def main(argv=None):
                    for i, ((p, r), h) in enumerate(zip(a.image, hashes), 1)],
         "prompt": text,
     }
-    a.out.parent.mkdir(parents=True, exist_ok=True)
-    # Stage both files, then move them into place, so a failed write leaves neither half.
-    staged = []
     try:
-        for dest, data in ((a.out, png), (record, (json.dumps(meta, indent=2) + "\n").encode())):
-            fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.")
-            staged.append((Path(tmp), dest))
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(data)
-        for tmp, dest in staged:
-            os.replace(tmp, dest)
+        a.out.write_bytes(png)
+        record.write_text(json.dumps(meta, indent=2) + "\n")
     except OSError as e:
-        for tmp, _ in staged:
-            tmp.unlink(missing_ok=True)
         print(f"gemini_render: could not write {a.out} and its record ({e}); interaction {resp.get('id')}", file=sys.stderr)
         return 1
     print(f"wrote {a.out} and {a.out}.json")

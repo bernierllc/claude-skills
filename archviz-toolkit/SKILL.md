@@ -142,7 +142,7 @@ python3 "$S/gemini_render.py" renders/pass1.png \
 ```
 
 - `--image PATH=ROLE`, in order: the script writes `Image N: ROLE.` lines ahead of the prompt, so no reference reaches the model unlabeled (agent rule 4). Up to 14 images.
-- Edit passes: pass the previous output as Image 1 with a role like "the previous pass: change only what the prompt says", and write to a new output path (the script refuses to overwrite an input).
+- Edit passes: pass the previous output as Image 1 with a role like "the previous pass: change only what the prompt says", and write to a new output path: the script never overwrites, so an existing output or record is refused before the call.
 - `--dry-run` prints the request with image data elided: no key, no spend. Use it to show the user what will be sent.
 - Default model `gemini-nano-banana-3` via the Interactions API (`Api-Revision: 2026-05-20`), checked 2026-12-13. Models change: confirm on the docs page before promising a feature, and pass `--model` to use another.
 - Exit 2: no key set. Exit 1: HTTP error or no image returned (the model's text is printed).

@@ -5,8 +5,11 @@ HIGH_BIT = "16-bit and float images are not supported; export the drawing as an 
 
 
 def is_high_bit(img):
-    # Pillow reads 16-bit colour as 8-bit RGB; only the not-yet-loaded tile still names the 16-bit raw mode.
-    return img.mode.startswith("I") or img.mode == "F" or any(";16" in str(t.args) for t in getattr(img, "tile", ()))
+    # Pillow reads 16-bit colour (PNG, TIFF, PPM) as 8-bit RGB; only the not-yet-loaded tile still says so,
+    # as a ";16" raw mode or, for PPM, a maximum sample value above 255.
+    tiles = getattr(img, "tile", ())
+    return (img.mode.startswith("I") or img.mode == "F" or any(";16" in str(t.args) for t in tiles)
+            or (img.format == "PPM" and any(isinstance(v, int) and v > 255 for t in tiles for v in t.args[1:])))
 
 
 def open_drawing(path):
