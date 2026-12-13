@@ -477,13 +477,45 @@ class BlenderClayDepth(unittest.TestCase):
                 "[c.objects.link(o) for o in meshes]; lc = bpy.context.view_layer.layer_collection.children['ref']")
         cases = {"holdout": f"{move}; lc.holdout = True",
                  "indirect": f"{move}; lc.indirect_only = True",
-                 "nocamera": "[setattr(o, 'visible_camera', False) for o in bpy.data.objects if o.type == 'MESH']"}
+                 "nocamera": "[setattr(o, 'visible_camera', False) for o in bpy.data.objects if o.type == 'MESH']",
+                 # also linked into the master collection: Blender's resolved flag, not the first path found, decides
+                 "twopaths": f"{move}; [s.collection.objects.link(o) for o in meshes]; lc.indirect_only = True"}
         for name, expr in cases.items():
             with self.subTest(name):
                 path = self.blend_with(name, expr)
                 r = run_blender("--model", str(path), "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / name))
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn("depth pass is empty", r.stderr + r.stdout)
+
+    def assert_same_range(self, name):
+        base, got = (json.loads((self.t / d / "camera.json").read_text()) for d in ("full", name))
+        self.assertAlmostEqual(got["depth_near"], base["depth_near"], places=2)
+        self.assertAlmostEqual(got["depth_far"], base["depth_far"], places=2)
+
+    def test_geometry_parented_to_a_light_stays_in_place(self):
+        path = self.blend_with("lightparent", "s = bpy.context.scene; ms = [o for o in s.objects if o.type == 'MESH']; "
+                                              "l = bpy.data.objects.new('lamp', bpy.data.lights.new('lamp', 'POINT')); s.collection.objects.link(l); "
+                                              "l.location = (0, 0, 100); "
+                                              "[(setattr(o, 'location', o.location - mathutils.Vector((0, 0, 100))), setattr(o, 'parent', l)) for o in ms]")
+        r = run_blender("--model", str(path), "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / "lightparent"))
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        self.assert_same_range("lightparent")
+
+    def test_first_render_enabled_view_layer_is_used(self):
+        path = self.blend_with("layers", "s = bpy.context.scene; c = bpy.data.collections.new('ref'); s.collection.children.link(c); "
+                                          "meshes = [o for o in s.collection.all_objects if o.type == 'MESH']; "
+                                          "[(u.objects.unlink(o)) for o in meshes for u in list(o.users_collection)]; "
+                                          "[c.objects.link(o) for o in meshes]; vl = bpy.context.view_layer; s.view_layers.new('shown'); "
+                                          "vl.layer_collection.children['ref'].exclude = True; vl.use = False")
+        r = run_blender("--model", str(path), "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / "layers"))
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        self.assert_same_range("layers")
+
+    def test_background_scene_is_refused(self):
+        path = self.blend_with("bgset", "bpy.context.scene.background_set = bpy.data.scenes.new('bg')")
+        r = run_blender("--model", str(path), "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / "bgset"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("background scene 'bg' is not supported", r.stderr + r.stdout)
 
     def test_depth_range_ignores_occluded_geometry(self):
         # A cube hidden behind the building: it must not stretch the depth range.

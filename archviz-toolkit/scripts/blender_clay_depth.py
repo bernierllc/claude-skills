@@ -45,9 +45,7 @@ def clear_scene():
 def load_model(path, up="Y", scale=1.0):
     ext = path.suffix.lower()
     if ext == ".blend":
-        bpy.ops.wm.open_mainfile(filepath=str(path))
-        for o in [o for o in bpy.data.objects if o.type in {"CAMERA", "LIGHT"}]:
-            bpy.data.objects.remove(o, do_unlink=True)
+        bpy.ops.wm.open_mainfile(filepath=str(path))  # its cameras and lights stay: constraints and drivers may use them
         return
     clear_scene()
     if ext == ".ifc":
@@ -141,36 +139,45 @@ def add_camera(cam):
     return obj
 
 
-def camera_visible(layer_collection, seen=None):
-    """Objects the source view layer renders to the camera, found by datablock identity, not name.
+def camera_visible(view_layer, layer_collection=None, seen=None):
+    """Geometry the view layer renders to the camera, found by datablock identity, not name.
 
-    Skips excluded, holdout, indirect-only and render-hidden collections, and objects that are render-hidden,
-    holdouts or invisible to the camera, so both passes see exactly what the source scene's camera sees.
+    Walks collections that are not excluded or render-hidden; holdout and indirect-only come from Blender's
+    own resolution for the layer, so an object in two collections gets the flag the renderer gives it.
+    Cameras and lights stay out: the script sets its own camera and lighting.
     """
     seen = [] if seen is None else seen
-    lc = layer_collection
-    if lc.exclude or lc.holdout or lc.indirect_only or lc.collection.hide_render:
+    lc = layer_collection or view_layer.layer_collection
+    if lc.exclude or lc.collection.hide_render:
         return seen
     for o in lc.collection.objects:
-        if not (o.hide_render or o.is_holdout or not o.visible_camera) and not any(o == x for x in seen):
+        if (o.type not in {"CAMERA", "LIGHT", "LIGHT_PROBE"} and not o.hide_render and o.visible_camera
+                and not o.is_holdout and not o.holdout_get(view_layer=view_layer)
+                and not o.indirect_only_get(view_layer=view_layer) and not any(o == x for x in seen)):
             seen.append(o)
     for child in lc.children:
-        camera_visible(child, seen)
+        camera_visible(view_layer, child, seen)
     return seen
 
 
 def own_scene(src):
-    """Render in a new scene this script owns, holding the source's camera-visible objects but none of its settings.
+    """Render in a new scene this script owns, holding the source's camera-visible geometry but none of its settings.
 
     A loaded .blend's render, output, colour-management, world (fog, volumes) and compositing settings
     stay in its own scene, so they cannot change the passes. Rounds of patching individual settings
     kept missing one; owning the scene removes the class.
     """
-    objs = camera_visible(bpy.context.view_layer.layer_collection)
+    if src.background_set:
+        fail(f"background scene {src.background_set.name!r} is not supported; link its collections into {src.name!r}")
+    layer = next((v for v in src.view_layers if v.use), None)
+    if layer is None:
+        fail(f"scene {src.name!r} has no view layer enabled for rendering")
+    objs = camera_visible(layer)
     dst = bpy.data.scenes.new("archviz")
     for o in objs:
         dst.collection.objects.link(o)
     bpy.context.window.scene = dst
+    dst.render.frame_map_old, dst.render.frame_map_new = src.render.frame_map_old, src.render.frame_map_new
     dst.frame_set(src.frame_current, subframe=src.frame_subframe)  # animated models render as saved
     dst.world = bpy.data.worlds.new("archviz")  # fresh world: the source's fog and volumes stay behind
     control_output(dst)

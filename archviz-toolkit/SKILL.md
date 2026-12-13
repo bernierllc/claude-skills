@@ -88,6 +88,13 @@ Keep `location` and `target` at the same height and use `shift_y` to frame the b
 verticals vertical (two-point perspective). `"type": "ORTHO"` with `ortho_scale` gives a straight-on
 elevation view. The script fails when the render shows no geometry (camera facing away, model outside the frame or hidden from render).
 
+From a `.blend`, both passes show the geometry the first render-enabled view layer sends to the camera, at the saved frame: excluded, render-hidden, holdout, indirect-only and camera-invisible objects stay out. The passes are about shape, so:
+
+- Materials are ignored: a transparent or alpha-masked object renders solid. Hide it from render to leave it out.
+- A holdout is left out, not cut through what stands behind it.
+- Drivers that read properties of the saved scene, and members of an instanced collection hidden from the camera, are not followed; the render may then differ from the saved scene's own.
+- Background scenes are refused; link their collections into the main scene.
+
 Install: `brew install --cask blender` (or blender.org). Bonsai, for IFC:
 `blender --online-mode -c extension install --sync --enable bonsai`.
 
