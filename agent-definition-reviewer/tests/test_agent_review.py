@@ -247,17 +247,14 @@ class TestParsing(Repo):
                 self.assertNotEqual(p.read_text(), stamped)
                 self.assertEqual(self.status("eng/reviewer.md"), "changed")
 
-    def test_frontmatter_this_reader_does_not_model_is_malformed(self):
+    def test_frontmatter_yaml_cannot_read_safely_is_malformed(self):
         for label, text in {
-            "explicit key after a bookkeeping field": AGENT.replace("tools: Read, Grep\n", "? tools\n: Read\n"),
-            "explicit name key": AGENT.replace("name: Code Reviewer\n", "? name\n: Code Reviewer\n"),
-            "explicit name key with a comment": AGENT.replace("name: Code Reviewer\n", "? name # note\n: Code Reviewer\n"),
             "indented mapping": AGENT.replace("name: Code Reviewer\ndescription: >\n  Reviews", "  name: Code Reviewer\n  description: >\n    Reviews"),
-            "anchor in a bookkeeping field": AGENT.replace("version: 1.0.0", "version: &cap Read").replace("tools: Read, Grep", "tools: *cap"),
-            "tag in a bookkeeping field": AGENT.replace("author: someone", "author: !!str someone"),
-            "multi-line stamp value": AGENT.replace("tools: Read, Grep\n", "tools: Read, Grep\nreviewed_hash: >-\n  stale\n"),
-            "plain stamp value folded onto the next line": AGENT.replace("tools: Read, Grep\n", "tools: Read, Grep\nreviewed_hash: sha256:0\n  stale\n"),
             "empty description": AGENT.replace("description: >\n  Reviews code changes for correctness. Use after code is written.", 'description: ""'),
+            "description that is not text": AGENT.replace("description: >\n  Reviews code changes for correctness. Use after code is written.", "description: [a, b]"),
+            "repeated key": AGENT.replace("tools: Read, Grep\n", "tools: Read, Grep\ntools: Bash\n"),
+            "repeated key spelled with an escape": AGENT.replace("tools: Read, Grep\n", 'tools: Read, Grep\n"na\\u006de": Other\n'),
+            "comment inside a plain value": AGENT.replace("description: >\n  Reviews code changes", "description: Reviews code\n  # note\n  changes"),
         }.items():
             with self.subTest(label):
                 p = self.write("eng/reviewer.md", text)
@@ -266,17 +263,57 @@ class TestParsing(Repo):
                 self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 2)
                 self.assertEqual(p.read_text(), text)
 
-    def test_plain_bookkeeping_value_folded_onto_indented_lines_is_read(self):
-        p = self.write("eng/reviewer.md", AGENT.replace("author: someone\n", "author: someone\nvibe:  Calm and\n       exact.\n"))
-        self.run_tool("stamp", "eng/reviewer.md")
-        self.assertEqual(self.status("eng/reviewer.md"), "ok")
-        p.write_text(p.read_text().replace("       exact.", "       exact, &x precise."))
-        self.assertEqual(self.status("eng/reviewer.md"), "ok")  # bookkeeping text, not an anchor
+    def test_any_yaml_is_read(self):
+        for label, text in {
+            "explicit key": AGENT.replace("tools: Read, Grep\n", "? tools\n: Read\n"),
+            "explicit name key with a comment": AGENT.replace("name: Code Reviewer\n", "? name # note\n: Code Reviewer\n"),
+            "tag in a bookkeeping field": AGENT.replace("author: someone", "author: !!str someone"),
+            "escaped emoji in a quoted bookkeeping value": AGENT.replace("author: someone", 'author: someone\nemoji: "\\U0001F5FA\\uFE0F"'),
+            "escaped key": AGENT.replace("name: Code Reviewer", '"na\\u006de": Code Reviewer'),
+            "flow mapping": "---\n{name: Code Reviewer, description: Reviews code.}\n---\n\nReview the diff.\n",
+        }.items():
+            with self.subTest(label):
+                p = self.write("eng/reviewer.md", text)
+                self.assertEqual(self.status("eng/reviewer.md"), "unreviewed")
+                if label != "flow mapping":  # a stamp line cannot be appended to a flow mapping; stamp refuses (below)
+                    self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 0)
+                    self.assertEqual(self.status("eng/reviewer.md"), "ok")
+                    p.write_text(p.read_text().replace("Review the diff", "Read the diff"))
+                    self.assertEqual(self.status("eng/reviewer.md"), "changed")
+
+    def test_a_bookkeeping_line_that_changes_another_field_is_a_change(self):
+        for label, (text, edit) in {
+            "anchor in a bookkeeping value": (AGENT.replace("author: someone", "author: &cap sonnet\nmodel: *cap"), ("&cap sonnet", "&cap opus")),
+            "anchor on an indented bookkeeping line": (AGENT.replace("author: someone", "author: # note\n  &cap sonnet\nmodel: *cap"), ("&cap sonnet", "&cap opus")),
+            "anchor in a contributors item": (AGENT.replace("author: someone", "author: someone\ncontributors:\n  - &cap sonnet\nmodel: *cap"), ("&cap sonnet", "&cap opus")),
+            "merge from a bookkeeping value": (AGENT.replace("author: someone", "vibe: &v {model: sonnet}\n<<: *v"), ("model: sonnet", "model: opus")),
+            "bare CR inside a bookkeeping line": (AGENT.replace("author: someone", "author: someone\rmodel: sonnet"), ("model: sonnet", "model: opus")),
+            "key line inside a quoted description": (AGENT.replace("description: >\n  Reviews code changes", 'description: "Reviews\nauthor: code\n  changes"\nx: >\n  y'), ("author: code", "author: none")),
+        }.items():
+            with self.subTest(label):
+                p = self.write("eng/reviewer.md", text)
+                self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 0, label)
+                self.assertEqual(self.status("eng/reviewer.md"), "ok")
+                p.write_text(p.read_text().replace(*edit))
+                self.assertEqual(self.status("eng/reviewer.md"), "changed")
+
+    def test_stamp_refuses_to_write_where_it_would_change_more_than_the_stamp(self):
+        for label, text in {
+            "stamp key line inside a quoted description": AGENT.replace("description: >\n  Reviews code changes", 'description: "Reviews\nreviewed_hash: code\n  changes"\nx: >\n  y'),
+            "multi-line stamp value": AGENT.replace("tools: Read, Grep\n", "tools: Read, Grep\nreviewed_hash: >-\n  stale\n"),
+            "plain stamp value folded onto the next line": AGENT.replace("tools: Read, Grep\n", "tools: Read, Grep\nreviewed_hash: sha256:0\n  stale\n"),
+            "document end marker": AGENT.replace("tools: Read, Grep\n", "tools: Read, Grep\n...\n"),
+            "flow mapping": "---\n{name: Code Reviewer, description: Reviews code.}\n---\n\nReview the diff.\n",
+        }.items():
+            with self.subTest(label):
+                p = self.write("eng/reviewer.md", text)
+                self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 2)
+                self.assertEqual(p.read_text(), text)
+                self.assertNotEqual(self.status("eng/reviewer.md"), "ok")
 
     def test_any_yaml_spelling_of_name_and_description_is_read(self):
         for label, description in {
             "plain value on the next lines": "description:\n  Reviews code\n  changes.",
-            "plain value folded with a comment line": "description: Reviews code\n  # note\n  changes.",
             "multi-line double-quoted": 'description: "Reviews\n  code"',
             "block literal": "description: |\n  Reviews code.",
         }.items():
@@ -504,6 +541,27 @@ class TestHook(Repo):
         r = self.commit()
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("unreviewed", r.stderr)
+
+    def test_symlink_to_an_unreviewed_agent_is_checked(self):
+        self.write(".agent-review-ignore", "vendor/*\n")
+        self.commit_unreviewed("vendor/agent.md")
+        (self.root / "eng").mkdir()
+        os.symlink("../vendor/agent.md", self.root / "eng/reviewer.md")
+        self.git("add", "-A")
+        r = self.commit("link")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("unreviewed", r.stderr)
+        self.git("commit", "-q", "--no-verify", "-m", "link")
+        self.run_tool("stamp", "eng/reviewer.md")  # writes through the link
+        self.git("add", "-A")
+        self.assertEqual(self.commit("stamp").returncode, 0)
+        p = self.root / "vendor/agent.md"
+        p.write_text(p.read_text().replace("Review the diff", "Read the diff"))
+        self.git("add", "-A")
+        r = self.commit("edit the target only")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("changed", r.stderr)
+        self.assertIn("eng/reviewer.md", r.stderr)
 
     def test_non_utf8_files(self):
         self.write("notes/latin1.md", "")
