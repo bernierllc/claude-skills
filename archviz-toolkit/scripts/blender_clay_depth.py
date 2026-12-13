@@ -177,7 +177,9 @@ def own_scene(src):
     for o in objs:
         dst.collection.objects.link(o)
     bpy.context.window.scene = dst
-    dst.render.frame_map_old, dst.render.frame_map_new = src.render.frame_map_old, src.render.frame_map_new
+    # Scene settings that change evaluated geometry (time, modifier levels) follow the source.
+    for name in ("frame_map_old", "frame_map_new", "fps", "fps_base", "use_simplify", "simplify_subdivision_render"):
+        setattr(dst.render, name, getattr(src.render, name))
     dst.frame_set(src.frame_current, subframe=src.frame_subframe)  # animated models render as saved
     dst.world = bpy.data.worlds.new("archviz")  # fresh world: the source's fog and volumes stay behind
     control_output(dst)
@@ -264,7 +266,7 @@ def render_depth(scene, path):
     scene.render.filepath = str(path.with_name("clay.png"))
     px = px.reshape(h, w, 4)
     alpha = px[..., 3]
-    hit = alpha > 0.5
+    hit = alpha > 0  # any coverage: a wall thinner than half a pixel still shows in clay
     if not hit.any():
         fail("depth pass is empty: no rendered geometry in the frame; check camera location, target and object visibility")
     z = px[..., 0] / np.where(hit, alpha, 1.0)  # Blender stores premultiplied colour; edge pixels are partly background

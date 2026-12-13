@@ -54,7 +54,7 @@ blender -b --python-exit-code 1 -P "$S/blender_clay_depth.py" -- \
 #   --model building.obj --up Z --scale 0.001    (FreeCAD/CAD OBJ or STL: Z up, millimetres)
 ```
 
-Writes `clay.png` (grey clay, studio light, shadows and cavity), `depth.png` (white near, black far,
+Writes `clay.png` (grey clay on white, studio light, shadows and cavity), `depth.png` (white near, black far,
 linear between the nearest and farthest surface the render shows; background is black), and `camera.json` (the camera used, plus the depth
 range and Blender version). `--save` keeps the scene so the user can adjust it in Blender.
 

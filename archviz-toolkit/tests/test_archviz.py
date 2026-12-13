@@ -511,6 +511,30 @@ class BlenderClayDepth(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
         self.assert_same_range("layers")
 
+    def test_simplify_and_fps_follow_the_saved_scene(self):
+        # Simplify at level 0 keeps a level-3 subdivision from rounding the building; fps reaches time-driven geometry.
+        path = self.blend_with("simplify", "s = bpy.context.scene; "
+                                           "[o.modifiers.new('sub', 'SUBSURF').__setattr__('render_levels', 3) for o in s.objects if o.type == 'MESH']; "
+                                           "s.render.use_simplify = True; s.render.simplify_subdivision_render = 0; s.render.fps = 60")
+        r = run_blender("--model", str(path), "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / "simplify"),
+                        "--save", str(self.t / "simplify-out.blend"))
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        for name in ("clay.png", "depth.png"):
+            self.assertEqual(self.pixels(self.t / "simplify" / name), self.pixels(self.t / "full" / name), name)
+        r = subprocess.run([BLENDER, "-b", str(self.t / "simplify-out.blend"), "--python-expr",
+                            "import bpy; print('FPS', bpy.context.scene.render.fps)"], capture_output=True, text=True, timeout=300)
+        self.assertIn("FPS 60", r.stdout)
+
+    def test_wall_thinner_than_half_a_pixel_has_depth(self):
+        spec = {"floor_height": 3.0, "storeys": 1, "footprint": [[0, 0], [0.012, 0], [0.012, 1], [0, 1]]}
+        Path(self.t / "thin.json").write_text(json.dumps(spec))
+        cam = {"location": [0.006, -10, 1.5], "target": [0.006, 0, 1.5], "type": "ORTHO", "ortho_scale": 4, "resolution": [128, 128]}
+        Path(self.t / "thincam.json").write_text(json.dumps(cam))
+        r = run_blender("--massing", str(self.t / "thin.json"), "--camera", str(self.t / "thincam.json"), "--out", str(self.t / "thin"))
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        with Image.open(self.t / "thin/depth.png") as im:
+            self.assertGreater(im.convert("L").getextrema()[1], 0, "the strip has depth")
+
     def test_background_scene_is_refused(self):
         path = self.blend_with("bgset", "bpy.context.scene.background_set = bpy.data.scenes.new('bg')")
         r = run_blender("--model", str(path), "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / "bgset"))
