@@ -27,9 +27,11 @@ def box(text):
 
 
 
-def prep(img, crop=None, masks=(), threshold=200, min_size=0):
+def prep(img, crop=None, masks=(), threshold=200, min_size=0, invert=False):
     """Return (linework, edges): linework is black lines on white, edges white on black."""
     g = ImageOps.grayscale(flatten(img))
+    if invert:  # light lines on a dark background (a CAD model-space export)
+        g = ImageOps.invert(g)
     # Masks are in source coordinates, so blank them before cropping.
     if masks:
         d = ImageDraw.Draw(g)
@@ -54,6 +56,7 @@ def main(argv=None):
     ap.add_argument("--crop", type=box, help="x0,y0,x1,y1 in source pixels: keep one view only")
     ap.add_argument("--mask", type=box, action="append", default=[],
                     help="x0,y0,x1,y1 to blank (title block, dimensions, legend); repeatable")
+    ap.add_argument("--invert", action="store_true", help="the drawing has light lines on a dark background")
     ap.add_argument("--threshold", type=int, default=200, help="0-255; pixels darker become lines (default 200)")
     ap.add_argument("--despeckle", type=int, default=0, help="remove dark marks thinner than N px, rounded up to odd (hatching, scan noise); "
                          "lines that thin go too, so keep N below the line width")
@@ -64,7 +67,7 @@ def main(argv=None):
         print(f"prep_drawing: no such file: {a.src}", file=sys.stderr)
         return 1
     try:
-        line, edges = prep(open_drawing(a.src), a.crop, a.mask, a.threshold, a.despeckle)
+        line, edges = prep(open_drawing(a.src), a.crop, a.mask, a.threshold, a.despeckle, a.invert)
     except ValueError as e:
         print(f"prep_drawing: {e}", file=sys.stderr)
         return 1

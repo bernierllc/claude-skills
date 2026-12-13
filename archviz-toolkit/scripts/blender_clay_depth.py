@@ -338,7 +338,8 @@ def main():
     for n in names:
         if (out / n).is_dir():
             fail(f"{out / n} is a directory; remove it or choose another --out")
-    if a.save and (a.save.suffix.lower() != ".blend" or a.save.resolve() in {out / n for n in names}):
+    save = a.save and a.save.resolve()  # through any symlink: the file Blender will actually write
+    if save and save.suffix.lower() != ".blend":  # so it can never be one of the outputs
         fail(f"--save {a.save} must be a .blend path other than the outputs")
     # Render into a private directory and publish the three together, so a failed rerun cannot leave
     # a new clay.png beside the previous camera's depth.png and camera.json.
@@ -349,9 +350,9 @@ def main():
         (stage / "camera.json").write_text(json.dumps(dict(cam, depth_near=round(near, 4), depth_far=round(far, 4),
                                                              blender=bpy.app.version_string), indent=2) + "\n")
         scene.render.filepath = str(out / "clay.png")  # what --save keeps
-        if a.save:  # before publishing, so a failed save leaves the previous outputs too
-            a.save.resolve().parent.mkdir(parents=True, exist_ok=True)
-            bpy.ops.wm.save_as_mainfile(filepath=str(a.save.resolve()))
+        if save:  # before publishing, so a failed save leaves the previous outputs too
+            save.parent.mkdir(parents=True, exist_ok=True)
+            bpy.ops.wm.save_as_mainfile(filepath=str(save))
         publish(stage, out, names)
     finally:
         shutil.rmtree(stage, ignore_errors=True)  # best-effort: only staging copies and replaced old outputs remain

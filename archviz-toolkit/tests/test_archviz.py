@@ -136,6 +136,19 @@ class PrepDrawing(unittest.TestCase):
         self.assertEqual(line.getpixel((40, 19)), 0)
         self.assertEqual(line.getpixel((40, 5)), 255)
 
+    def test_invert_reads_light_lines_on_dark(self):
+        img = Image.new("RGB", (60, 40), "black")
+        ImageDraw.Draw(img).rectangle((10, 10, 50, 30), outline="white", width=2)
+        line, _ = prep_drawing.prep(img, invert=True)
+        self.assertEqual(line.getpixel((2, 2)), 255, "background white")
+        self.assertEqual(line.getpixel((10, 20)), 0, "line black")
+        d = Path(tempfile.mkdtemp())
+        img.save(d / "dark.png")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(prep_drawing.main([str(d / "dark.png"), str(d / "l.png"), "--invert"]), 0)
+        with Image.open(d / "l.png") as out:
+            self.assertEqual((out.getpixel((2, 2)), out.getpixel((10, 20))), (255, 0))
+
     def test_high_bit_images_are_refused(self):
         for mode, bg in (("I", 60000), ("F", 0.9)):
             with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "8-bit"):
@@ -811,13 +824,16 @@ class BlenderClayDepth(unittest.TestCase):
 
     def test_save_must_be_a_separate_blend(self):
         out = self.t / "save-collision"
-        for save in (out / "camera.json", out / "scene.png"):
+        out.mkdir(parents=True, exist_ok=True)
+        alias = self.t / "alias.blend"
+        alias.symlink_to(out / "Camera.json")  # on a case-insensitive disk this is camera.json
+        for save in (out / "camera.json", out / "scene.png", alias):
             with self.subTest(save=save.name):
                 r = run_blender("--massing", str(FIXTURES / "massing.json"), "--camera", str(FIXTURES / "camera.json"),
                                 "--out", str(out), "--save", str(save))
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn("must be a .blend path", r.stderr + r.stdout)
-                self.assertFalse(save.exists())
+                self.assertFalse(save.exists() or (out / "camera.json").exists())
 
     def test_save_creates_its_directory(self):
         r = run_blender("--massing", str(FIXTURES / "massing.json"), "--camera", str(FIXTURES / "camera.json"),
