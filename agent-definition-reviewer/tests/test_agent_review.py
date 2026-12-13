@@ -971,6 +971,49 @@ class TestHook(Repo):
         r = self.run_tool("check", "--staged")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def cacheinfo(self, path, text):
+        oid = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.root, input=text, capture_output=True,
+                             text=True, check=True).stdout.strip()
+        self.git("update-index", "--add", "--cacheinfo", f"100644,{oid},{path}")
+
+    @unittest.skipUnless(sys.platform == "darwin", "git precomposes Unicode names only on macOS")
+    def test_an_unreviewed_name_beside_its_reviewed_twin_in_the_other_form_is_checked(self):
+        import unicodedata
+        nfc = "eng/caf\u00e9.md"
+        nfd = unicodedata.normalize("NFD", nfc)
+        self.write("eng/x.md", AGENT)
+        self.run_tool("stamp", "eng/x.md")
+        stamped = (self.root / "eng/x.md").read_text()
+        (self.root / "eng/x.md").unlink()
+        self.git("config", "core.precomposeUnicode", "false")  # two index entries no filesystem here could hold
+        self.cacheinfo(nfc, stamped)
+        self.cacheinfo(nfd, AGENT)
+        self.git("config", "core.precomposeUnicode", "true")
+        r = self.run_tool("check", "--staged")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("unreviewed", r.stdout + r.stderr)
+        self.git("commit", "-qnm", "twins")
+        self.assertEqual(self.run_tool("check", "--since", "HEAD^").returncode, 1)
+
+    @unittest.skipUnless(sys.platform == "darwin", "git precomposes Unicode names only on macOS")
+    def test_respelling_an_agent_in_nfc_and_removing_its_frontmatter_is_malformed(self):
+        import unicodedata
+        nfc = "eng/caf\u00e9.md"
+        nfd = unicodedata.normalize("NFD", nfc)
+        self.git("config", "core.precomposeUnicode", "false")
+        self.write(nfd, AGENT)
+        self.run_tool("stamp", nfd)
+        self.git("add", "-A")
+        self.git("commit", "-qnm", "a reviewed agent under a decomposed name")
+        self.git("rm", "-q", "--cached", nfd)
+        self.cacheinfo(nfc, "no frontmatter any more\n")  # unlike the agent, so git pairs no rename
+        self.git("config", "core.precomposeUnicode", "true")
+        r = self.run_tool("check", "--staged")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("no longer parses", r.stderr)
+        self.git("commit", "-qnm", "respelled and emptied")
+        self.assertEqual(self.run_tool("check", "--since", "HEAD^").returncode, 1)
+
     def test_moving_a_gemini_definition_out_needs_a_review(self):
         self.commit_unreviewed(".gemini/agents/x.md")
         (self.root / ".claude/agents").mkdir(parents=True)
@@ -993,6 +1036,20 @@ class TestHook(Repo):
         self.assertNotEqual(self.commit().returncode, 0)
         self.git("add", ".agent-review-ignore")
         self.assertEqual(self.commit().returncode, 0, "a committed ignore entry is a reviewed decision")
+
+    def test_stamping_a_file_that_is_not_utf8_is_a_usage_error(self):
+        (self.root / "eng").mkdir()
+        (self.root / "eng/x.md").write_bytes(b"---\nname: \xff\n---\n")
+        r = self.run_tool("stamp", "eng/x.md")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("not UTF-8", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_paths_only_z_separates_names_with_nul(self):
+        name = "eng/a\nb.md"
+        self.write(name, AGENT)
+        r = self.run_tool("check", "--all", "--paths-only", "-z")
+        self.assertEqual(r.stdout, name + "\0")
 
     def test_breaking_an_existing_agent_is_malformed(self):
         self.commit_unreviewed("eng/reviewer.md")
