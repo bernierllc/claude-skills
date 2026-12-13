@@ -193,12 +193,15 @@ class TestParsing(Repo):
         p.write_text(p.read_text().replace("'My Files'", "My Files"))
         self.assertEqual(self.status("eng/reviewer.md"), "changed")
 
-    def test_re_quoting_re_spacing_or_line_endings_are_changes(self):
+    def test_spelling_that_reads_the_same_is_not_a_change(self):
+        """The hash covers what tools read (values, body), not how the frontmatter spells it."""
         for label, edit in {
             "quoted key": lambda t: t.replace("tools: Read", "'tools': Read"),
             "spacing after the colon": lambda t: t.replace("tools: Read", "tools:    Read"),
             "re-quoted name": lambda t: t.replace("name: Code Reviewer", 'name: "Code Reviewer"'),
-            "body line ending": lambda t: t.replace("Review the diff and report findings.\n", "Review the diff and report findings.\r\n"),
+            "comment": lambda t: t.replace("tools: Read, Grep", "tools: Read, Grep  # read-only"),
+            "key order": lambda t: t.replace("author: someone\ntools: Read, Grep\n", "tools: Read, Grep\nauthor: someone\n"),
+            "body line endings": lambda t: t.replace("\n", "\r\n"),
         }.items():
             with self.subTest(label):
                 p = self.write("eng/reviewer.md", AGENT)
@@ -206,13 +209,12 @@ class TestParsing(Repo):
                 stamped = p.read_bytes().decode()
                 p.write_bytes(edit(stamped).encode())
                 self.assertNotEqual(p.read_bytes().decode(), stamped)
-                self.assertEqual(self.status("eng/reviewer.md"), "changed")
+                self.assertEqual(self.status("eng/reviewer.md"), "ok")
 
     def test_structured_fields_keep_their_structure(self):
         base = AGENT.replace("tools: Read, Grep\n", "tools: # read-only\n  - Read\n  - Grep\nmcpServers:\n  github:\n    command: gh\n")
         cases = {
             "block list item": base.replace("  - Grep\n", "  - Grep\n  - Bash\n"),
-            "comment": base.replace("# read-only", "# read-write"),
             "nesting": base.replace("    command: gh\n", "  command: gh\n"),
         }
         comment_between = AGENT.replace("tools: Read, Grep\n", "tools:\n  - Read\n# more\n  - Grep\n")
@@ -232,7 +234,6 @@ class TestParsing(Repo):
             "Review the diff and report findings.", "    code block\n\nReview the diff.")
         cases = {
             "blank line in a literal block": base.replace("  one\n\n  two", "  one\n  two"),
-            "value moved onto its key line": base.replace("mcpServers:\n  {github", "mcpServers: {github"),
             "indented code block in the body": base.replace("    code block", "code block"),
         }
         for label, edited in cases.items():
@@ -264,6 +265,9 @@ class TestParsing(Repo):
             "set": AGENT.replace("author: someone", "model: !!set {a, b}"),
             "bare CR": AGENT.replace("author: someone", "author: someone\rmodel: sonnet"),
             "impossible date": AGENT.replace("author: someone", "date: 2026-02-30"),
+            "escaped agent keys before a parse error": "---\n\"\\x6eame\": N\n\"\\x64escription\": D\ntools: [a\n---\nbody\n",
+            "escaped agent keys before an undefined alias": "---\n\"\\x6eame\": N\n\"\\x64escription\": D\ntools: *nope\n---\nbody\n",
+            "frontmatter YAML cannot read that names nothing": "---\ntitle: a: b\n---\nbody\n",
         }.items():
             with self.subTest(label):
                 p = self.write("eng/reviewer.md", text)
@@ -292,7 +296,7 @@ class TestParsing(Repo):
     def test_a_bookkeeping_line_that_changes_another_field_is_a_change(self):
         for label, (text, edit) in {
             "key line inside a quoted description": (AGENT.replace("description: >\n  Reviews code changes", 'description: "Reviews\nauthor: code\n  changes"\nx: >\n  y'), ("author: code", "author: none")),
-            "name line inside a quoted description, then the real name requoted": (AGENT.replace("description: >\n  Reviews code changes", 'description: "Reviews\nname: fake\"\nx: >\n  y'), ("name: Code Reviewer", "name: 'Code Reviewer'")),
+            "name line inside a quoted description": (AGENT.replace("description: >\n  Reviews code changes", 'description: "Reviews\nname: fake\"\nx: >\n  y'), ("name: fake", "name: real")),
         }.items():
             with self.subTest(label):
                 p = self.write("eng/reviewer.md", text)
@@ -313,6 +317,22 @@ class TestParsing(Repo):
                 self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 2)
                 self.assertEqual(p.read_text(), text)
                 self.assertNotEqual(self.status("eng/reviewer.md"), "ok")
+
+    def test_stamp_uses_the_indentation_of_an_indented_mapping(self):
+        text = "---\n  name: N\n  description: D\n---\nbody\n"
+        p = self.write("eng/reviewer.md", text)
+        self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 0)
+        self.assertIn("\n  reviewed_hash: sha256:", p.read_text())
+        self.assertEqual(self.status("eng/reviewer.md"), "ok")
+
+    def test_gemini_definitions_are_out_of_scope(self):
+        # Gemini CLI validates agent frontmatter strictly, so a stamp would stop it loading the agent
+        p = self.write(".gemini/agents/reviewer.md", AGENT)
+        self.assertEqual(self.run_tool("stamp", ".gemini/agents/reviewer.md").returncode, 2)
+        self.assertEqual(p.read_text(), AGENT)
+        r = self.run_tool("check", ".gemini/agents/reviewer.md")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("Gemini CLI", r.stderr)
 
     def test_stamp_leaves_a_stamp_key_line_inside_a_quoted_value_alone(self):
         text = AGENT.replace("description: >\n  Reviews code changes", 'description: "Reviews  \nreviewed_against: code  \n  changes"\nx: >\n  y')
@@ -543,7 +563,7 @@ class TestHook(Repo):
         (self.root / "eng").mkdir()
         os.symlink("../README.md", self.root / "eng/reviewer.md")
         self.git("add", "-A")
-        self.assertEqual(self.commit("symlink").returncode, 0)
+        self.git("commit", "-q", "--no-verify", "-m", "symlink")
         (self.root / "eng/reviewer.md").unlink()
         self.write("eng/reviewer.md", AGENT)
         self.git("add", "eng/reviewer.md")
@@ -552,38 +572,50 @@ class TestHook(Repo):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("unreviewed", r.stderr)
 
-    def test_symlink_to_an_unreviewed_agent_is_checked(self):
-        self.write(".agent-review-ignore", "vendor/*\n")
+    def test_a_md_symlink_is_malformed_unless_ignored(self):
+        """Links are never followed (no target or path resolution to get wrong): a .md link is refused, whatever
+        it points at, until .agent-review-ignore lists it."""
         self.commit_unreviewed("vendor/agent.md")
+        self.write("real.txt", "not an agent\n")
         (self.root / "eng").mkdir()
         os.symlink("../vendor/agent.md", self.root / "eng/reviewer.md")
-        self.git("add", "-A")
-        r = self.commit("link")
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("unreviewed", r.stderr)
-        self.git("commit", "-q", "--no-verify", "-m", "link")
-        self.run_tool("stamp", "eng/reviewer.md")  # writes through the link
-        self.git("add", "-A")
-        self.assertEqual(self.commit("stamp").returncode, 0)
-        p = self.root / "vendor/agent.md"
-        p.write_text(p.read_text().replace("Review the diff", "Read the diff"))
-        self.git("add", "-A")
-        r = self.commit("edit the target only")
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("changed", r.stderr)
-        self.assertIn("eng/reviewer.md", r.stderr)
-
-    def test_symlink_through_a_directory_link_is_resolved_in_order(self):
-        self.write("real.txt", "not an agent\n")
-        self.write("nested/real.txt", AGENT)
-        (self.root / "nested/sub").mkdir()
-        os.symlink("nested/sub", self.root / "dirlink")
-        os.symlink("dirlink/../real.txt", self.root / "agent.md")  # nested/real.txt, not ./real.txt
+        os.symlink("../real.txt", self.root / "eng/notes.md")
         self.git("add", "-A")
         r = self.commit("links")
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("unreviewed", r.stderr)
-        self.assertIn("agent.md", r.stderr)
+        self.assertIn("eng/reviewer.md: a symlink", r.stderr)
+        self.assertIn("eng/notes.md: a symlink", r.stderr)
+        r = self.run_tool("check", "--all", "--paths-only")
+        self.assertIn("eng/reviewer.md", r.stdout.split())
+        self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 2)
+        self.write(".agent-review-ignore", "eng/notes.md\neng/reviewer.md\n")
+        self.git("add", "-A")
+        self.assertEqual(self.commit("links, listed").returncode, 0)
+
+    def test_git_line_ending_conversion_keeps_a_stamp_ok(self):
+        self.write(".gitattributes", "*.md text eol=crlf\n")
+        self.git("add", ".gitattributes")
+        self.git("commit", "-q", "-m", "attributes")
+        p = self.root / "eng/reviewer.md"
+        p.parent.mkdir()
+        p.write_bytes(AGENT.replace("\n", "\r\n").encode())
+        self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 0)
+        self.git("add", "eng/reviewer.md")
+        self.assertNotIn(b"\r", self.git("show", ":eng/reviewer.md").stdout.encode(), "git stored LF")
+        self.assertEqual(self.commit("stamped").returncode, 0)
+        self.git("checkout", "-q", "-b", "feat")
+        self.assertEqual(self.run_tool("check", "--since", "HEAD~1").returncode, 0)
+
+    def test_flow_mapping_version_bump_is_not_a_change_and_a_name_edit_is(self):
+        self.write("eng/reviewer.md", "---\n{version: 1.0.0, name: N, description: D}\n---\nbody\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "--no-verify", "-m", "flow agent")
+        self.write("eng/reviewer.md", "---\n{version: 1.0.1, name: N, description: D}\n---\nbody\n")
+        self.git("add", "-A")
+        self.assertEqual(self.commit("bump").returncode, 0)
+        self.write("eng/reviewer.md", "---\n{version: 1.0.1, name: M, description: D}\n---\nbody\n")
+        self.git("add", "-A")
+        self.assertNotEqual(self.commit("rename agent").returncode, 0)
 
     def test_non_utf8_files(self):
         self.write("notes/latin1.md", "")
