@@ -301,7 +301,7 @@ def decode(data):
 
 
 def in_gemini(rel):
-    return ".gemini" in Path(rel).parts
+    return any(part.lower() == ".gemini" for part in Path(rel).parts)
 
 
 def excluded(rel, patterns):
@@ -312,19 +312,14 @@ def excluded(rel, patterns):
 
 def repo_path(given, base):
     """The path relative to base (the repository root, or the current directory outside git) that a named path
-    refers to. `.` and `..` are applied as text, so the OS never resolves a link along the way, and a `..` must
-    follow a real directory. An absolute path may reach base through any name for it (`/tmp` for `/private/tmp`, or
+    refers to. A `..` may only lead it (it then applies to the real current directory), so text and the OS agree. An absolute path may reach base through any name for it (`/tmp` for `/private/tmp`, or
     a link to the root). Dies when the path is outside base. Every rule applies to this path, and the file read or
     written is always base/<it>."""
     start = os.path.realpath(os.getcwd())
     parts = Path(given).parts
-    for i, part in enumerate(parts):
-        if part == ".." and i:
-            before = os.path.join(start, *parts[:i])
-            if os.path.islink(before):  # the OS would apply `..` to the link's target, the text to its parent
-                die(f"{Path(*parts[:i])} is a symlink; name the path without `..` after it")
-            if not os.path.isdir(before):
-                die(f"no such directory: {Path(*parts[:i])} (in {given})")
+    named = [i for i, part in enumerate(parts) if part != ".."]
+    if named and ".." in parts[named[0]:]:  # the OS applies `..` to a link's target, text to its parent: never guess
+        die(f"{given}: `..` may only lead the path; name it without `..` after a directory")
     a = Path(os.path.normpath(os.path.join(start, given)))
     for i in range(1, len(a.parts) + 1):
         if os.path.realpath(Path(*a.parts[:i])) == str(base):  # the shortest prefix: a link inside base is never skipped
@@ -372,6 +367,9 @@ def diffed_files(diff_args, rev, base, parents=()):
         if new.endswith(".md"):
             entries.append((new, old, status[0] == "A"))
     def rules_at(r):
+        mode = modes(r).get(IGNORE_FILE)
+        if mode is not None and mode not in REGULAR:
+            die(f"{IGNORE_FILE} must be a regular file (it is not at {r or 'the index'})")
         return parse_ignores(decode(blob(r, IGNORE_FILE)))
     base_rules, parent_rules = (rules_at(base) if base else []), [rules_at(p) for p in parents]
     rules, here = rules_at(rev), modes(rev)
@@ -422,8 +420,12 @@ def select(paths, all_files, root, base):
     for given in paths:
         rel = repo_path(given, base)
         p = base / rel
-        if linked(rel, base, -1):  # below a link: git cannot list it, and it is never opened
-            rels.append(rel)
+        link = next((i for i in range(1, len(Path(rel).parts)) if os.path.islink(base.joinpath(*Path(rel).parts[:i]))), None)
+        if link is not None:  # below a link: git cannot list it, and it is never opened; git can list the link
+            if root and not git_md(spec(Path(*Path(rel).parts[:link]).as_posix())):
+                print(f"agent-definition-reviewer: skipped {given}: git-ignored", file=sys.stderr)
+            else:
+                rels.append(rel)
         elif p.is_dir() and not p.is_symlink():
             rels += [q for q in git_md(spec(rel)) if q.endswith(".md")] if root else walk_md(p, base)
         elif not os.path.lexists(p):
@@ -438,7 +440,7 @@ def select(paths, all_files, root, base):
 def eligibility(rel, base, patterns):
     """Why a selected path is not read as an agent definition ("skipped", "gemini", "link", "missing"), or None. One
     order for check and stamp, decided before anything is opened."""
-    if skipped(rel, patterns):
+    if (not rel.endswith(".md") and not (base / rel).is_dir()) or skipped(rel, patterns):  # a named linked dir is a link
         return "skipped"
     if in_gemini(rel):
         return "gemini"
@@ -462,6 +464,8 @@ def ignored(rel, patterns):
 
 def working_rules(base):
     f = base / IGNORE_FILE
+    if os.path.lexists(f) and (f.is_symlink() or not f.is_file()):
+        die(f"{IGNORE_FILE} must be a regular file")
     return parse_ignores(f.read_text(encoding="utf-8") if f.is_file() else None)
 
 
@@ -589,7 +593,7 @@ def cmd_stamp(args):
             die(f"{given} is git-ignored, so it is not checked as an agent definition")
         why = eligibility(rel, base, patterns)
         if why:
-            die({"skipped": f"{given} is not an agent definition here (a SKILL.md, or listed in {IGNORE_FILE})",
+            die({"skipped": f"{given} is not an agent definition here (not .md, a SKILL.md, or listed in {IGNORE_FILE})",
                  "gemini": f"{given}: Gemini CLI rejects frontmatter keys it does not know, so it cannot carry a stamp",
                  "link": f"{given} is a symlink or inside a symlinked directory; stamp the file itself",
                  "missing": f"no such file: {given}"}[why])

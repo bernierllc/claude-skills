@@ -257,6 +257,52 @@ class TestParsing(Repo):
         r = self.run_tool("check", "alias.md")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_dotdot_after_a_name_is_refused(self):
+        """`alias/sub/../../x` is `x` as text but `real/x` to the OS: refused, never guessed."""
+        self.write("demo.md", AGENT)
+        real = self.write("real/demo.md", AGENT)
+        (self.root / "real/inner/sub").mkdir(parents=True)
+        os.symlink("real/inner", self.root / "alias")
+        self.assertEqual(self.run_tool("stamp", "alias/sub/../../demo.md").returncode, 2)
+        self.assertEqual(self.run_tool("check", "docs/../demo.md").returncode, 2)
+        self.assertEqual(real.read_text(), AGENT)
+        self.assertEqual((self.root / "demo.md").read_text(), AGENT)
+
+    def test_gemini_in_any_letter_case_is_noted_not_read(self):
+        """A case-only rename left unstaged on macOS: git lists `.GEMINI`, the disk has `.gemini`."""
+        self.write(".GEMINI/agents/demo.md", AGENT)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "gemini")
+        os.rename(self.root / ".GEMINI", self.root / ".gemini")
+        r = self.run_tool("check", "--all", "--paths-only")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("demo.md", r.stdout)
+
+    def test_a_path_below_a_git_ignored_link_is_skipped(self):
+        self.write("pkg-src/demo.md", "no frontmatter\n")
+        (self.root / "node_modules").mkdir()
+        os.symlink("../pkg-src", self.root / "node_modules/pkg")
+        self.write(".gitignore", "node_modules/\n")
+        r = self.run_tool("check", "node_modules/pkg/demo.md")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("git-ignored", r.stderr)
+
+    def test_the_ignore_file_must_be_a_regular_file(self):
+        self.write("demo.md", AGENT)
+        os.symlink("*.md", self.root / ".agent-review-ignore")
+        self.git("add", "-A")
+        self.assertEqual(self.run_tool("check", "--staged").returncode, 2)
+        self.assertEqual(self.run_tool("check", "--all").returncode, 2)
+        self.git("commit", "-qm", "link")
+        self.assertEqual(self.run_tool("check", "--since", "HEAD^").returncode, 2)
+
+    def test_a_file_that_is_not_markdown_is_never_an_agent(self):
+        txt = self.write("agent.txt", AGENT)
+        r = self.run_tool("check", "agent.txt")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.run_tool("stamp", "agent.txt").returncode, 2)
+        self.assertEqual(txt.read_text(), AGENT)
+
     def test_stamp_refuses_what_check_skips(self):
         self.write("docs/SKILL.md", AGENT)
         self.write("examples/sample.md", AGENT)
