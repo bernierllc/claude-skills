@@ -1,0 +1,62 @@
+---
+name: gh-api-write-guard
+description: Use when installing or changing the PreToolUse hook that stops an agent from changing GitHub objects an administrator owns (repository and organization rulesets, branch protection, environments, the default branch) through gh api, gh repo edit, curl or wget, or when switching on its one allowed write, creating a branch ruleset under a verified ask. Ships the hook, the installation-file writer and one test file per rule.
+version: 1.0.0
+---
+
+# gh-api-write-guard
+
+A Claude Code `PreToolUse` hook on `Bash`. Exit 2 blocks the call and stderr says why. `scripts/gh-api-write-guard.py --version` prints the hook version.
+
+## What it refuses
+
+- Any change to GitHub objects an administrator owns: ruleset paths, branch protection, environments (except a secret set or delete), every `orgs/` path, GraphQL mutations on those objects.
+- **Every PUT, PATCH and DELETE of a ruleset**, through `gh api`, `curl` and `wget`, whatever else is on the line. An agent cannot change or remove an existing ruleset.
+- **Default-branch changes**: a repository PATCH that sets `default_branch` or whose body cannot be inspected, and `gh repo edit --default-branch`, also in their `curl` and `wget` forms.
+- `curl` and `wget` writes of any method to a rulesets URL, and GraphQL writes through them that name a ruleset mutation or whose body cannot be read.
+
+Scope: it stops honest and accidental writes. Obfuscated spellings, and a process that holds an administrator credential, are out of scope; the real control is credential permissions. A same-user process can also replace the hook.
+
+## The one allowed write: create a branch ruleset
+
+A create adds a ruleset and cannot remove or weaken a check in an existing one. It is **off by default**. It is switched on only by an installation file the user owns, outside any repository:
+
+```
+python3 gh-api-write-guard/install_config.py --doppler-project <project> --doppler-config <config> \
+  --owner <owner> --ask-repository <owner>/<repo> --authority-key <key> [--gh-path /abs/gh] [--aec-path /abs/aec]
+python3 gh-api-write-guard/install_config.py --remove      # creation off again
+```
+
+The file is `~/.config/gh-api-write-guard/install.json`, mode 0600. A missing, untrusted, unreadable or malformed file means every create is refused. The hook reads the home directory from the account database, never from `$HOME`.
+
+With the file in place, a create passes only in exactly this single-command shape:
+
+```
+doppler run --only-secrets GH_TOKEN -p <project> -c <config> -- gh api -X POST repos/<owner>/<repo>/rulesets --input <file>  # ask: <issue URL>
+```
+
+- `<project>`, `<config>`, `<owner>` equal the installation values; the payload file says `"target": "branch"`; no `-f`/`-F`, no stdin payload, no `--hostname`, no environment assignment, no chaining.
+- The ask URL is a direct URL of an open issue labelled `ask` in the configured ask repository (not a comment URL), and its text holds a whole line `ruleset: <owner>/<repo> <payload-file-name>`.
+- `aec authority check <authority key> --actor $AEC_ACTOR --gate ask_complete=pass --gate poa_rules_hold=pass` exits 0. `AEC_ACTOR` must be set in the hook's environment. The key's policy entry names those two gates in `requires`.
+- The marker covers one command, once. The hook checks names, not payload bytes.
+
+## Trust
+
+`gh`, `aec` and the installation file all pass one trust check, at install and on every call: owned by root or the current user, no group or other write bit, and no write-granting ACL on the file or any directory above it (`ls -lde` on macOS, `getfacl` where present; an unreadable ACL means refuse). They are found only by the absolute paths in the installation file, or in a fixed system list. Never through `PATH`. A configured path that fails the check is not replaced by a fallback.
+
+## Wiring it
+
+Wire the hook into the user's settings by hand as a user-scope `PreToolUse` command on `Bash` that runs the installed copy (for AEC users: the hand-installed user hooks guide in the AEC docs), then run the installer above. `aec doctor` reports the installed hook version.
+
+A machine counts as rolled out only when all hold: the doctor shows the new hook version, the user settings call the installed copy, the installation file has all five values, and one offline create with a new-format ask is allowed.
+
+## Tests
+
+`pytest gh-api-write-guard/tests`, one file per rule:
+
+- `test_rule_ported_table.py`: the earlier guard's refusal and allowance tables on synthetic names; the creates it allowed that this version refuses are pinned.
+- `test_rule_ruleset_writes.py`: ruleset PUT, PATCH, DELETE, GraphQL, curl, wget and default-branch rows.
+- `test_create_allowed.py`: the one allowed shape and every way off it.
+- `test_trust_check.py`: ownership, mode bits, ACLs, symlinks, no fallback.
+- `test_envelope.py`: the real stdin envelope with stub `doppler` and `gh`: zero sends for refused forms, exactly one for the allowed create.
+- `test_install_config.py`, `test_generic.py` (no maintainer vocabulary on any shipped file).

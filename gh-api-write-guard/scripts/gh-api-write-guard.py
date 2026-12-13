@@ -1,0 +1,889 @@
+#!/usr/bin/env python3
+"""PreToolUse guard: block an agent's `gh api` writes to GitHub objects an authorized human administrator owns.
+
+Blocks any non-GET/HEAD `gh api` call whose path is one of:
+  repos/<o>/<r>/environments/<name>[/...]      (except PUT/DELETE of .../secrets/<NAME>)
+  repos/<o>/<r>/rulesets[/...]
+  repos/<o>/<r>/branches/<b>/protection[/...]
+  orgs/...                                     (all org objects, rulesets included)
+plus `gh api graphql` mutations naming branch protection, rulesets or environments, a repository PATCH that sets
+`default_branch` (or whose body cannot be inspected), and `gh repo edit --default-branch`. Direct `curl` and `wget`
+writes are refused for the same objects: any write to a ruleset path, a GraphQL mutation or opaque GraphQL body,
+and a repository write that sets `default_branch` or has a body the hook cannot read.
+
+An agent can never change or delete an existing ruleset: PUT, PATCH and DELETE are refused through gh api, curl and
+wget, whatever else is on the line. The one write that can pass is CREATING a ruleset, and it is OFF BY DEFAULT: it
+needs an installation file (see CONFIG_PATH and the skill's SKILL.md) holding five values (secret-store project,
+secret-store config, repository owner, ask repository, authority key). Without that file every create is refused.
+With it, a create is allowed only in exactly this single-command shape:
+
+  doppler run --only-secrets GH_TOKEN -p <project> -c <config> -- gh api -X POST repos/<owner>/<repo>/rulesets --input <file>  # ask: <issue URL>
+
+where <project>, <config> and <owner> equal the installation values, the payload file says "target": "branch", the
+`# ask:` URL is a direct URL of an open issue labelled `ask` in the configured ask repository whose text holds the whole
+line `ruleset: <owner>/<repo> <payload-file-name>` naming this pair, and `aec authority check <authority key> --actor
+$AEC_ACTOR` exits 0 with both gates passed. A create adds a ruleset and cannot remove or weaken a check in an existing
+one. The hook checks names, not payload bytes. `gh` and `aec` run only from absolute paths that pass one trust check
+(owned by root or the current user, no group/other write bit and no write-granting ACL on the file or any directory
+above it), never from PATH.
+
+Threat model: the hook lexes the line the way bash does (see lex): operators count only when unquoted, redirections are
+removed, and every word records whether run-time expansion can change it (dynamic) or split it into more words
+(split). Decisions use those roles, never regexes over the text, so a quoted ';' or a body value reading '-X GET' is
+just data. A write whose endpoint is built at run time or is not canonical (%-encoded, dot segments, //) is blocked;
+so is a split word near a protected path, a gh subcommand built at run time, and xargs/eval/exec/source near `api`.
+
+Scope: this guard catches honest and accidental protected writes only. Obfuscated spellings (ANSI-C quoting,
+${IFS} standing in for whitespace, commands built at run time, a script or another client holding a credential with
+administration rights) are OUT OF SCOPE: the real control there is credential permissions. A text parser over shell
+input is not an access control; the hook is a guard rail for the agent's own shell.
+
+Input: Claude Code PreToolUse JSON on stdin (`tool_input.command`). `--version` prints HOOK_VERSION.
+"""
+import json
+import os
+import pwd
+import re
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+HOOK_VERSION = "1.0.0"
+
+VALUE_FLAGS = {"-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "--input",
+               "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"}
+BODY_FLAGS = {"-f", "--raw-field", "-F", "--field", "--input"}
+READ_METHODS = {"GET", "HEAD"}
+
+PROTECTED = [
+    (re.compile(r"^repos/[^/]+/[^/]+/environments/[^/]+(/.*)?$"), "a deployment environment"),
+    (re.compile(r"^repos/[^/]+/[^/]+/rulesets(/.*)?$"), "a repository ruleset"),
+    (re.compile(r"^repos/[^/]+/[^/]+/branches/.+/protection(/.*)?$"), "branch protection"),
+    (re.compile(r"^orgs(/.*)?$"), "an organization object"),
+]
+RULESET_COLLECTION = re.compile(r"^repos/([^/]+)/([^/]+)/rulesets$")
+REPO_ROOT = re.compile(r"^repos/[^/]+/[^/]+$")
+ENV_SECRET = re.compile(r"^repos/[^/]+/[^/]+/environments/[^/]+/secrets/[^/]+$")
+INDIRECT_ALWAYS = re.compile(r"(^|[\s;&|(])(\S*/)?(xargs|parallel|eval|exec|source|-exec|-execdir)(?=[\s<>|;&()]|$)")
+PROTECTED_HINT = re.compile(r"(?i)rulesets|environments|/protection|\borgs\b|graphql|default_branch|default-branch")
+HEREDOC = re.compile(r"<<(?!<)")  # << or <<-, not the <<< here-string
+POSITIONAL = re.compile(r"\$\{?[@*0-9#]")
+GH_HINT = re.compile(r"(?i)\bapi\b|\bgh\b|rulesets|environments|/protection|\borgs/|graphql")
+BARE_GH = ("gh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh")  # names that mean gh when judging whether args are data
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+NON_CANONICAL = re.compile(r"%|//|(^|/)\.\.?(/|$)")
+CWD = os.getcwd()  # main() replaces it with the hook input's cwd, so a relative --input resolves as the shell will
+GRAPHQL_PROTECTED = re.compile(r"(?is)\bmutation\b.*(BranchProtectionRule|Ruleset|Environment)")
+REDIR_OP = re.compile(r"&>>?|<<<|<<-?|<>|[<>]&-?|>>|>\||[<>]")
+EXPANSION_START = re.compile(r"[A-Za-z0-9_{(@*#?!$-]")
+
+
+class Word(str):
+    """One shell word after quote removal. dynamic: part of it is computed at run time ($x, ${..}, $(..), $'..').
+    split: bash may turn it into several words (an unquoted expansion, "$@", or brace expansion {a,b})."""
+    dynamic = split = False
+
+
+class Op(str):
+    """An unquoted control operator: ; & | ( ) or newline. It ends a command."""
+
+
+class Redir(str):
+    """An unquoted redirection operator. The next word is its target (none after `>&-` / `<&-`)."""
+
+
+class Mark(str):
+    """The URL from a `# ask: <URL>` comment; it ends the command on that line."""
+
+
+def lex(cmd):
+    """-> (items, subs): the line as Words/Ops/Redirs/Marks, and the item list of every command substitution
+    ($(..), `..`, <(..), >(..)), which runs too and is checked like the line. Raises ValueError when it cannot
+    follow the line (unbalanced quotes, NUL, ${..} holding quotes or substitutions)."""
+    if "\x00" in cmd:
+        raise ValueError("NUL in command")
+    subs = []
+    return _lex(cmd, 0, False, subs)[0], subs
+
+
+def _brace(cmd, j):
+    """j is just after '${' -> (body, index after the matching '}')."""
+    depth, k = 1, j
+    while k < len(cmd):
+        c = cmd[k]
+        if c in "'\"`" or cmd.startswith("$(", k):
+            raise ValueError("quotes or substitution inside ${..}")  # shortcut: rare in agent commands; fail closed near api
+        if c == "\\":
+            k += 2
+            continue
+        depth += (c == "{") - (c == "}")
+        if depth == 0:
+            return cmd[j:k], k + 1
+        k += 1
+    raise ValueError("unbalanced ${")
+
+
+def _lex(cmd, i, in_sub, subs):
+    """Lex from i. in_sub: inside $(..) / <(..), so an unmatched ')' ends it -> (items, index after it)."""
+    items, buf, n, depth = [], [], len(cmd), 0
+    st = {"word": False, "dyn": False, "split": False}
+    heredocs, want_delim = [], [False]
+
+    def add(text, dyn=False, split=False):
+        buf.append(text)
+        st["word"] = True
+        st["dyn"] = st["dyn"] or dyn
+        st["split"] = st["split"] or split
+
+    def end_word():
+        if st["word"]:
+            w = Word("".join(buf))
+            w.dynamic, w.split = st["dyn"], st["split"]
+            if want_delim[0]:
+                heredocs.append(w)
+                want_delim[0] = False
+            items.append(w)
+        buf.clear()
+        st.update(word=False, dyn=False, split=False, q=False)
+
+    def subst(j, split):  # j just after "$(" / "<(" / ">(": its body is its own command list
+        body, j = _lex(cmd, j, True, subs)
+        subs.append(body)
+        add("$(..)", dyn=True, split=split)
+        return j
+
+    def backtick(j, split):  # j just after the opening backtick
+        k = j
+        while k < n and cmd[k] != "`":
+            k += 2 if cmd[k] == "\\" else 1
+        if k >= n:
+            raise ValueError("unbalanced `")
+        subs.append(_lex(re.sub(r"\\([`$\\])", r"\1", cmd[j:k]), 0, False, subs)[0])
+        add("`..`", dyn=True, split=split)
+        return k + 1
+
+    def dollar(j, quoted):  # cmd[j] == "$" and an expansion follows -> index after what was consumed
+        e = cmd[j + 1]
+        if e == "(":
+            return subst(j + 2, not quoted)
+        if e == "{":
+            body, k = _brace(cmd, j + 2)
+            add("${" + body + "}", dyn=True, split=not quoted or "@" in body)
+            return k
+        add("$", dyn=True, split=not quoted or e == "@")  # the name that follows stays in the text as literal chars
+        return j + 1
+
+    while i < n:
+        c = cmd[i]
+        nxt = cmd[i + 1] if i + 1 < n else ""
+        if c == "\\":
+            if nxt == "\n":  # continuation: removed
+                i += 2
+            elif nxt:
+                add(nxt)
+                i += 2
+            else:
+                add(c)
+                i += 1
+            continue
+        if c == "'":
+            j = cmd.find("'", i + 1)
+            if j < 0:
+                raise ValueError("unbalanced '")
+            add(cmd[i + 1:j])
+            i = j + 1
+            continue
+        if c == "$" and nxt == "'":  # ANSI-C quoting: escapes make the value unknowable here
+            j = i + 2
+            while j < n and cmd[j] != "'":
+                j += 2 if cmd[j] == "\\" else 1
+            if j >= n:
+                raise ValueError("unbalanced $'")
+            add(cmd[i + 2:j], dyn=True)
+            i = j + 1
+            continue
+        if c == '"' or (c == "$" and nxt == '"'):
+            j = i + (2 if c == "$" else 1)
+            add("", dyn=c == "$")  # $"..": locale translation, so run-time
+            while True:
+                if j >= n:
+                    raise ValueError('unbalanced "')
+                d = cmd[j]
+                e = cmd[j + 1] if j + 1 < n else ""
+                if d == '"':
+                    break
+                if d == "\\" and e in '$`"\\\n':
+                    if e != "\n":
+                        add(e)
+                    j += 2
+                elif d == "`":
+                    j = backtick(j + 1, False)
+                elif d == "$" and EXPANSION_START.match(e):
+                    j = dollar(j, True)
+                else:
+                    add(d)
+                    j += 1
+            i = j + 1
+            continue
+        if c == "`":
+            i = backtick(i + 1, True)
+            continue
+        if c == "$" and EXPANSION_START.match(nxt):
+            i = dollar(i, False)
+            continue
+        if c == "#" and not st["word"]:  # a comment runs to the end of the line
+            end = cmd.find("\n", i)
+            end = n if end < 0 else end
+            m = re.fullmatch(r"[ \t]*ask:[ \t]+(\S+)[ \t]*", cmd[i + 1:end])
+            if m:
+                items.append(Mark(m.group(1)))
+            i = end
+            continue
+        if c in " \t\r":
+            end_word()
+            i += 1
+            continue
+        r = REDIR_OP.match(cmd, i) if c in "<>&" else None
+        if r:
+            op = r.group(0)
+            if op in ("<", ">") and cmd[r.end():r.end() + 1] == "(":  # process substitution: a word (/dev/fd/N)
+                i = subst(r.end() + 1, False)
+                continue
+            if st["word"] and not st["dyn"] and "".join(buf).isdigit():  # `2>`: the digits name a descriptor
+                buf.clear()
+                st.update(word=False, dyn=False, split=False, q=False)
+            end_word()
+            items.append(Redir(op))
+            want_delim[0] = op in ("<<", "<<-")
+            i = r.end()
+            continue
+        if c in ";&|()\n":
+            end_word()
+            if in_sub and c == ")" and depth == 0:
+                return items, i + 1
+            depth += (c == "(") - (c == ")")
+            items.append(Op(c))
+            i += 1
+            if c == "\n" and heredocs:  # skip heredoc bodies; only reached when no protected write is near (violations)
+                for delim in heredocs:
+                    while i < n:
+                        end = cmd.find("\n", i)
+                        end = n if end < 0 else end
+                        line, i = cmd[i:end], end + 1
+                        if line.lstrip("\t") == delim:
+                            break
+                heredocs.clear()
+            continue
+        add(c, split=c == "{")  # brace expansion {a,b} makes several words (round-6 redesign)
+        i += 1
+    if in_sub:
+        raise ValueError("unbalanced $(")
+    end_word()
+    return items, i
+
+
+def commands(items):
+    """Split lexed items into commands at control operators."""
+    out = [[]]
+    for x in items:
+        if isinstance(x, Op):
+            out.append([])
+        else:
+            out[-1].append(x)
+    return [c for c in out if c]
+
+
+def words_of(command):
+    """The command's argv: bash removes redirections and their targets before the program runs."""
+    out, skip = [], False
+    for x in command:
+        if skip:
+            skip = False
+        elif isinstance(x, Redir):
+            skip = x not in (">&-", "<&-")
+        elif isinstance(x, Word):
+            out.append(x)
+    return out
+
+
+def normalize(path):
+    path = re.sub(r"^https?://[^/]+/", "", path)
+    path = path.split("?", 1)[0]
+    return path.lstrip("/").rstrip("/")
+
+
+SHORT_VALUE = set("XfFHqtp")  # gh api shorthands that take a value
+SHORT_BOOL = set("i")  # --include
+
+
+def _part(w, text):
+    """A piece of word w (an attached option value, a normalized path) keeps w's run-time flags."""
+    p = Word(text)
+    p.dynamic, p.split = w.dynamic, w.split
+    return p
+
+
+def parse_api(args):
+    """args = the argv Words after `api` -> (method, path Word, [(body flag, value Word)], uncertain).
+    Short options follow pflag: clusters (-iXPUT), attached values (-fname=x, -X=PUT). The method comes from the
+    parsed -X/--method option only, so a body value reading `-X GET` is just a value (Codex round 6).
+    Method "?" when a -X value is built at run time. uncertain: an unknown shorthand, a second positional, or a word
+    the shell may split into more words (so the parse above may not be what gh sees)."""
+    path, opts, unknown, i = None, [], False, 0
+    while i < len(args):
+        a = args[i]
+        unknown = unknown or a.split
+        if a.startswith("--") and len(a) > 2:
+            flag, eq, val = a.partition("=")
+            if flag in VALUE_FLAGS:
+                if eq:
+                    val = _part(a, val)
+                else:
+                    i += 1
+                    val = args[i] if i < len(args) else Word("")
+                    unknown = unknown or val.split
+                opts.append((flag, val))
+            # else a boolean long flag: --paginate, --silent, --include, ...
+        elif a.startswith("-") and len(a) > 1:
+            for k in range(1, len(a)):
+                c = a[k]
+                if c in SHORT_VALUE:
+                    val = a[k + 1:]
+                    if val.startswith("="):
+                        val = val[1:]
+                    if val:
+                        val = _part(a, val)
+                    else:
+                        i += 1
+                        val = args[i] if i < len(args) else Word("")
+                        unknown = unknown or val.split
+                    opts.append(("-" + c, val))
+                    break
+                if c not in SHORT_BOOL:
+                    unknown = True
+                    break
+        elif path is None:
+            path = a
+        else:  # gh api takes one endpoint; a second positional means we misread the line
+            unknown = True
+        i += 1
+    methods = [v for f, v in opts if f in ("-X", "--method")]
+    body = [(f, v) for f, v in opts if f in BODY_FLAGS]
+    if any(m.dynamic for m in methods):
+        method = "?"
+    else:
+        method = (methods[-1] if methods else ("POST" if body else "GET")).upper()
+    path = path if path is not None else Word("")
+    return method, _part(path, normalize(path)), body, unknown
+
+
+
+HOME = pwd.getpwuid(os.getuid()).pw_dir  # never $HOME: the hook's env must not choose the policy
+# The user-owned installation file (outside any repository). It is the only way to turn the ruleset create on.
+CONFIG_PATH = os.path.join(HOME, ".config", "gh-api-write-guard", "install.json")
+CONFIG_KEYS = ("doppler_project", "doppler_config", "owner", "ask_repository", "authority_key")
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
+KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
+# Fixed system locations used only when the installation file sets no path; never resolved through PATH.
+SYSTEM_GH = ("/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh")
+SYSTEM_AEC = ("/opt/homebrew/bin/aec", "/usr/local/bin/aec", "/usr/bin/aec", os.path.join(HOME, ".local", "bin", "aec"))
+DEADLINE_S = 5.0  # whole-hook budget for the lookups and the authority check together
+GATES = ("ask_complete", "poa_rules_hold")
+_started = time.monotonic()
+_used_markers = set()
+
+MAC_ACL_ENTRY = re.compile(r"^\s*\d+:\s+(.+?)\s+(allow|deny)\s+(\S+)\s*$")
+POSIX_ACL_NAMED = re.compile(r"^(user|group):([^:]+):([r-][w-][x-])")
+POSIX_ACL_OTHER = re.compile(r"^(default:|#|(user|group|mask|other)::)")
+MAC_WRITE_PERMS = {"write", "append", "delete", "chown", "writeattr", "writeextattr", "writesecurity",
+                   "add_file", "add_subdirectory", "delete_child"}
+
+
+def _me():
+    return pwd.getpwuid(os.getuid()).pw_name
+
+
+def _remaining():
+    return DEADLINE_S - (time.monotonic() - _started)
+
+
+def _run(argv, env, capture):
+    """Run argv in its own process group within the shared deadline -> (returncode, stdout bytes).
+    Raises TimeoutExpired (after killing the whole group, so a grandchild cannot hold the hook) or OSError."""
+    remaining = _remaining()
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired(argv[0], 0)
+    p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, cwd="/", env=env, start_new_session=True)
+    try:
+        out, _ = p.communicate(timeout=remaining)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate()
+        raise
+    return p.returncode, out
+
+
+# ---- the one trust check: gh, aec and the installation file all pass through it -----------------------------------
+
+def _acl_lines(path):
+    """The raw ACL entry lines of one path (macOS: `ls -lde` entries; Linux: `getfacl -p` lines).
+    Raises OSError when they cannot be read: an unreadable ACL means the path is not trusted."""
+    env = {"HOME": HOME, "PATH": "/usr/bin:/bin"}
+    try:
+        if sys.platform == "darwin":
+            rc, out = _run(["/bin/ls", "-lde", path], env, True)
+            if rc != 0:
+                raise OSError("ls -lde failed")
+            return out.decode("utf-8", "replace").splitlines()[1:]
+        try:
+            attrs = os.listxattr(path)
+        except AttributeError as e:
+            raise OSError("no way to read ACLs on this platform") from e
+        if "system.posix_acl_access" not in attrs:
+            return []
+        getfacl = next((g for g in ("/usr/bin/getfacl", "/bin/getfacl") if os.path.isfile(g)), None)
+        if getfacl is None:
+            raise OSError("the path has an ACL and getfacl is not installed")
+        rc, out = _run([getfacl, "-p", path], env, True)
+        if rc != 0:
+            raise OSError("getfacl failed")
+        return out.decode("utf-8", "replace").splitlines()
+    except subprocess.SubprocessError as e:
+        raise OSError(f"ACL read failed: {type(e).__name__}") from e
+
+
+def _write_grant(line):
+    """True when one ACL entry line grants write to someone other than root or the current user."""
+    line = line.strip()
+    if not line:
+        return False
+    m = MAC_ACL_ENTRY.match(line)
+    if m:
+        who, kind, perms = m.groups()
+        if kind != "allow" or who in (f"user:{_me()}", "user:root"):
+            return False
+        return bool(MAC_WRITE_PERMS & set(perms.split(",")))
+    m = POSIX_ACL_NAMED.match(line)
+    if m:
+        kind, who, perms = m.groups()
+        return "w" in perms and not (kind == "user" and who in (_me(), "root"))
+    if POSIX_ACL_OTHER.match(line):
+        return False
+    raise OSError(f"unreadable ACL entry {line!r}")
+
+
+def untrusted_reason(path):
+    """None when path is an absolute, normalized path whose file and every directory above it (followed lexically
+    and through symlinks) is owned by root or the current user, has no group/other write bit and no write-granting
+    ACL entry. Otherwise the reason. Known limit: a process running as the same user can replace the hook itself."""
+    if not os.path.isabs(path) or os.path.normpath(path) != path:
+        return f"{path} is not an absolute, normalized path"
+    chain = []
+    for start in (path, os.path.realpath(path)):
+        cur = start
+        while True:
+            if cur not in chain:
+                chain.append(cur)
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+    for p in chain:
+        try:
+            st = os.stat(p)
+        except OSError as e:
+            return f"{p} cannot be inspected ({type(e).__name__})"
+        if st.st_uid not in (0, os.getuid()):
+            return f"{p} is not owned by root or the current user"
+        if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            return f"{p} is writable by group or others"
+        try:
+            if any(_write_grant(line) for line in _acl_lines(p)):
+                return f"{p} has an ACL entry that grants write"
+        except OSError as e:
+            return f"{p} has an ACL that cannot be read ({e})"
+    return None
+
+
+def resolve_binary(configured, system):
+    """-> (path, None) or (None, reason). A path the installation file sets is the only candidate: no fallback."""
+    reasons = []
+    for c in ([configured] if configured else list(system)):
+        if not (os.path.isfile(c) and os.access(c, os.X_OK)):
+            reasons.append(f"{c} is not an executable file")
+            continue
+        why = untrusted_reason(c)
+        if why is None:
+            return c, None
+        reasons.append(why)
+    return None, "; ".join(reasons) or "none found"
+
+
+def load_config():
+    """-> (config dict, None) or (None, reason). Off by default: a missing, untrusted, unreadable or malformed
+    installation file refuses every create."""
+    if not os.path.isfile(CONFIG_PATH):
+        return None, f"no installation file at {CONFIG_PATH}; ruleset creation is off"
+    why = untrusted_reason(CONFIG_PATH)
+    if why:
+        return None, f"installation file not trusted: {why}"
+    try:
+        with open(CONFIG_PATH) as f:
+            cfg = json.load(f)
+    except (OSError, ValueError) as e:
+        return None, f"installation file unreadable ({type(e).__name__})"
+    if not isinstance(cfg, dict):
+        return None, "installation file is not a JSON object"
+    checks = {"doppler_project": NAME_RE, "doppler_config": NAME_RE, "owner": NAME_RE,
+              "ask_repository": REPO_RE, "authority_key": KEY_RE}
+    for k in CONFIG_KEYS:
+        v = cfg.get(k)
+        if not isinstance(v, str) or not checks[k].match(v):
+            return None, f"installation file value {k} is missing or malformed"
+    for k in ("gh_path", "aec_path"):
+        if k in cfg and not (isinstance(cfg[k], str) and os.path.isabs(cfg[k])):
+            return None, f"installation file value {k} must be an absolute path"
+    return cfg, None
+
+
+# ---- the single allowed write: create one branch ruleset ----------------------------------------------------------
+
+def _gh(gh, *args):
+    rc, out = _run([gh, "api", *args], {"HOME": HOME, "PATH": "/usr/bin:/bin"}, True)
+    if rc != 0:
+        raise subprocess.CalledProcessError(rc, "gh api")
+    return json.loads(out)
+
+
+def ask_verified(url, cfg, gh, pair):
+    """-> (ok, why). The `# ask: <URL>` marker is accepted only when this hook verifies it itself: the direct URL of
+    an issue in the configured ask repository (never a comment URL), which is open, labelled `ask`, not a pull
+    request, and holds the whole line `pair` naming the repository and payload file. Any lookup error answers no.
+    Known limit: the lookup runs as the default gh login, so it cannot prove who wrote the ask; a token
+    permission is the real control."""
+    repo = cfg["ask_repository"]
+    m = re.match(r"^https://github\.com/" + re.escape(repo) + r"/issues/(\d+)$", url)
+    if not m:
+        if "#issuecomment-" in url:
+            return False, "the ask marker is a comment URL; cite the direct URL of the open ask issue"
+        return False, f"the ask marker must be the direct URL of an issue in {repo}"
+    try:
+        issue = _gh(gh, f"repos/{repo}/issues/{m.group(1)}")
+        if issue.get("state") != "open" or issue.get("pull_request") is not None:
+            return False, "the ask is not an open issue"
+        labels = {lb.get("name") for lb in issue.get("labels") or [] if isinstance(lb, dict)}
+        if "ask" not in labels:
+            return False, "the ask issue is not labelled ask"
+        if pair not in [ln.strip() for ln in (issue.get("body") or "").splitlines()]:
+            return False, f"the ask issue does not hold the line `{pair}`"
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError, TypeError) as e:
+        return False, f"ask lookup failed ({type(e).__name__})"
+    return True, None
+
+
+def authority_allows(aec, key):
+    """-> (ok, why): `aec authority check <key> --actor $AEC_ACTOR` with both gates passed exits 0. A missing
+    AEC_ACTOR, a timeout or any other error answers no."""
+    actor = os.environ.get("AEC_ACTOR", "").strip()
+    if not actor:
+        return False, "AEC_ACTOR is not set in the hook's environment"
+    argv = [aec, "authority", "check", key, "--actor", actor] + [x for g in GATES for x in ("--gate", g + "=pass")]
+    try:
+        rc = _run(argv, {"HOME": HOME, "PATH": "/usr/bin:/bin"}, False)[0]
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, f"aec authority check failed ({type(e).__name__})"
+    return (True, None) if rc == 0 else (False, f"aec authority check refused {key} for {actor}")
+
+
+def payload_is_branch_ruleset(name):
+    """The allowance is for branch rulesets: the --input file must parse and say "target": "branch"."""
+    try:
+        with open(os.path.join(CWD, os.path.expanduser(name))) as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        return False, f"payload {name} unreadable ({type(e).__name__})"
+    if isinstance(data, dict) and data.get("target") == "branch":
+        return True, None
+    return False, f"payload {name} does not say \"target\": \"branch\""
+
+
+def _only_create_args(args):
+    """True for exactly `-X POST|--method POST`, one endpoint and `--input <file>`, in any order; any other flag is no."""
+    flags, positional, k = [], 0, 0
+    while k < len(args):
+        a = args[k]
+        if a in ("-X", "--method", "--input") and k + 1 < len(args):
+            flags.append(a)
+            k += 2
+        elif a.startswith("-"):
+            return False
+        else:
+            positional += 1
+            k += 1
+    return positional == 1 and len(flags) == 2 and "--input" in flags and ("-X" in flags or "--method" in flags)
+
+
+def create_refusal(words, i, method, path, body, uncertain, args, marker, depth, single):
+    """None when this is the one allowed create, else the reason it is refused."""
+    if method != "POST":
+        return "an existing ruleset cannot be changed or removed by an agent"
+    cfg, why = load_config()
+    if cfg is None:
+        return why
+    if not (depth == 0 and single):
+        return "a create is allowed only as the whole command, not nested or chained"
+    wrapper = words[:i - 1]
+    if any(ASSIGNMENT.match(w) for w in wrapper):
+        return "environment assignments on the command line (AEC_ACTOR=, GH_HOST=, GH_TOKEN=) are not allowed"
+    gh_word = words[i - 1] if i >= 1 else None
+    if gh_word is None or gh_word.dynamic or gh_word not in ("gh", cfg.get("gh_path")):
+        return "the command must run gh by name or by the installation's gh path"
+    shape = ("doppler", "run", "--only-secrets", "GH_TOKEN", "-p", cfg["doppler_project"], "-c", cfg["doppler_config"], "--")
+    if tuple(wrapper) != shape or any(w.dynamic or w.split for w in wrapper):
+        return ("wrap the call exactly as `doppler run --only-secrets GH_TOKEN -p <project> -c <config> -- gh api ...` "
+                "with the installation's project and config")
+    if uncertain or any(w.dynamic for w in args):
+        return "the arguments cannot be inspected (run-time expansion or unparsed words)"
+    flags = [f for f, _ in body]
+    if any(f in ("-f", "--raw-field", "-F", "--field") for f in flags):
+        return "field flags (-f, -F) are not allowed; send the payload with --input <file> only"
+    if flags != ["--input"] or body[0][1] in ("", "-"):
+        return "the payload must be --input <file>, not stdin or an empty name"
+    if any(a == "--hostname" or a.startswith("--hostname=") for a in args):
+        return "--hostname redirects the call to another host"
+    if not _only_create_args(args):
+        return "only -X POST, the endpoint and --input <file> are allowed"
+    m = RULESET_COLLECTION.match(path)
+    if m is None or m.group(1) != cfg["owner"]:
+        return f"the repository owner must be {cfg['owner']}"
+    name = str(body[0][1])
+    ok, why = payload_is_branch_ruleset(name)
+    if not ok:
+        return why
+    if not marker:
+        return "the command line must end with `# ask: <direct URL of the open ask issue>`"
+    gh, why = resolve_binary(cfg.get("gh_path"), SYSTEM_GH)
+    if gh is None:
+        return f"gh is not trusted: {why}"
+    pair = f"ruleset: {m.group(1)}/{m.group(2)} {os.path.basename(name)}"
+    ok, why = ask_verified(str(marker), cfg, gh, pair)
+    if not ok:
+        return why
+    aec, why = resolve_binary(cfg.get("aec_path"), SYSTEM_AEC)
+    if aec is None:
+        return f"aec is not trusted: {why}"
+    ok, why = authority_allows(aec, cfg["authority_key"])
+    return None if ok else why
+
+
+# ---- the guard -----------------------------------------------------------------------------------------------------
+
+def _flat(s):
+    # Admission checks see what bash sees: `\`-newline joined and quotes removed.
+    return re.sub(r"[\"'\\]", "", s.replace("\\\n", ""))
+
+
+def violations(cmd, depth=0):
+    if depth > 5:
+        return ["shell nesting too deep to inspect"]
+    flat = _flat(cmd)
+    near = re.search(r"\bapi\b", flat) and PROTECTED_HINT.search(flat)
+    if near and HEREDOC.search(cmd.replace("\\\n", "")):  # `<\`-newline`<` is still << (Codex round 10 P1)
+        # DESIGN RESET option (a): heredoc bodies, delimiters and their expansion rules kept diverging from bash,
+        # so a heredoc anywhere near a protected gh api path fails closed instead of being parsed.
+        return ["a heredoc near a gh api call on a protected path cannot be inspected; "
+                "write the body to a file and run the literal command"]
+    try:
+        items, subs = lex(cmd)
+    except ValueError as e:  # bash cannot run most of these either; fail closed only near a protected write
+        if near:
+            return [f"gh api near a protected path cannot be parsed ({e}); run the literal command alone"]
+        return []
+    if re.search(r"\bapi\b", flat) and INDIRECT_ALWAYS.search(flat):
+        return ["gh api fed by xargs/eval/exec/source cannot be inspected"]
+    cmds = commands(items)
+    single = len(cmds) == 1 and not subs  # allowance: the gh api call is the whole line
+    found = []
+    for c in cmds:
+        found += check_command(c, depth, single)
+    for body in subs:  # a substitution runs too; its output only ever reaches the line as a dynamic word
+        for c in commands(body):
+            found += check_command(c, depth + 1, False)
+    return found
+
+
+CURL_WRITE_FLAGS = re.compile(r"^(-d|-F|-T|--data(-\w+)?|--json|--form|--upload-file|--post-data|--post-file|--body-data|--body-file)(=|$)")
+CURL_OPAQUE_FLAGS = re.compile(r"^(-T|--upload-file|--body-file|--post-file)(=|$)")
+CLIENT_REPO_URL = re.compile(r"(?:^|/)(repos/[^/\s?#]+/[^/\s?#]+|graphql)/?(?:[?#].*)?$")
+
+
+def client_write_refusals(words):
+    """A direct curl or wget write is refused when it targets a ruleset path (any method, POST included), sets the
+    default branch or sends a body the hook cannot read to a repository URL, or sends a ruleset/branch-protection/
+    environment mutation or an opaque body to GraphQL. Reads and writes elsewhere stay open.
+    Known limit: a script, a config file (curl -K) or any other client is not parsed; credential permissions are the boundary."""
+    if not any(not w.dynamic and os.path.basename(w) in ("curl", "wget") for w in words):
+        return []
+    text = " ".join(words)
+    method = None
+    for k, w in enumerate(words):
+        m = re.match(r"^(?:-X|--request=|--method=)(.+)$", w)
+        if m:
+            method = (m.group(1), w.dynamic)
+        elif w in ("-X", "--request", "--method") and k + 1 < len(words):
+            method = (words[k + 1], words[k + 1].dynamic)
+    has_body = any(CURL_WRITE_FLAGS.match(w) for w in words)
+    ruleset = re.search(r"(?i)rulesets", text) is not None
+    if method and method[1]:
+        return (["a curl/wget method computed at run time near a ruleset path cannot be inspected; run the literal command"]
+                if ruleset else [])
+    verb = method[0].upper() if method else None
+    write = has_body or verb not in (None, "GET", "HEAD")
+    if not write:
+        return []
+    if ruleset:
+        return ["curl/wget write to a repository ruleset (agents may not change, remove or create one this way)"]
+    url = next((CLIENT_REPO_URL.search(w) for w in words if CLIENT_REPO_URL.search(w)), None)
+    if url is None:
+        if re.search(r"default[_-]branch", text) and any(w.dynamic for w in words):
+            return ["curl/wget write that sets default_branch to a URL built at run time"]
+        return []
+    opaque = False
+    for k, w in enumerate(words[1:], 1):
+        if w.startswith("@") or w == "-" or "=@" in w or CURL_OPAQUE_FLAGS.match(w):
+            opaque = True
+        if w.dynamic and (CURL_WRITE_FLAGS.match(w) or CURL_WRITE_FLAGS.match(words[k - 1])):  # a body built at run time
+            opaque = True
+    if url.group(1) == "graphql":
+        if GRAPHQL_PROTECTED.search(text) or opaque:
+            return ["curl/wget GraphQL write that mutates branch protection, rulesets or environments, or whose body cannot be inspected"]
+        return []
+    if re.search(r"default[_-]branch", text) or opaque:
+        return ["curl/wget write to a repository that sets default_branch or has a body that cannot be inspected"]
+    return []
+
+
+def repo_edit_default_branch(words):
+    """`gh repo edit ... --default-branch` anywhere in the words (gh found by name, never through a wrapper's data)."""
+    for k, w in enumerate(words):
+        if not w.dynamic and os.path.basename(w) == "gh" and words[k + 1:k + 3] == ["repo", "edit"]:
+            if any(a == "--default-branch" or a.startswith("--default-branch=") for a in words[k + 3:]):
+                return True
+    return False
+
+
+def repo_root_refusal(method, body):
+    """A repository write (PATCH, or an unknown method) is refused when it sets default_branch or its body cannot be read."""
+    if method in READ_METHODS or method == "DELETE":
+        return None
+    for f, v in body:
+        if f == "--input":
+            return "a repository write whose body comes from a file or stdin cannot be inspected"
+        if f in ("-F", "--field") and "=@" in v:
+            return "a repository write whose field reads a file cannot be inspected"
+        if f in ("-f", "--raw-field", "-F", "--field"):
+            if "=" not in v:
+                return "a repository write with a field that has no value cannot be inspected"
+            if v.startswith("default_branch"):
+                return "setting the default branch"
+        if v.dynamic and f in BODY_FLAGS:
+            return "a repository write with a body built at run time cannot be inspected"
+    return None
+
+
+def check_command(command, depth, single):
+    words = words_of(command)
+    if not words:
+        return []
+    marker = command[-1] if isinstance(command[-1], Mark) else None
+    if marker in _used_markers:  # one marker covers one command
+        marker = None
+    elif marker:
+        _used_markers.add(marker)
+    found = []
+    text = " ".join(words)
+    # When the command itself is gh (after NAME= assignments), its arguments are data (--body, --title, -f ...):
+    # gh never runs them as shell. Any wrapper (env, doppler, sudo) keeps the recursion.
+    head = next((k for k, w in enumerate(words) if not ASSIGNMENT.match(w)), len(words))
+    is_gh = head < len(words) and not words[head].dynamic and words[head] in BARE_GH
+    found += client_write_refusals(words)
+    if repo_edit_default_branch(words):
+        found.append("gh repo edit --default-branch (the default branch is an administrator's to change)")
+    for w in ([] if is_gh else words):  # nested shell body, e.g. sh -c '...' or doppler run -- bash -c '...'
+        if ("api" in _flat(w) or re.search(r"\b(curl|wget)\b|\brepo\s+edit\b", w)) and re.search(r"\s", w):
+            if POSITIONAL.search(w) and PROTECTED_HINT.search(text):  # bash -c 'gh api "$@"' _ <protected args>
+                found.append("a nested shell reading its arguments near a protected path cannot be inspected")
+            found += violations(w, depth + 1)
+    i = next((k for k, w in enumerate(words) if w == "api" and not w.dynamic), None)
+    if i is None:
+        head = next((w for w in words if not ASSIGNMENT.match(w)), None)
+        after_gh = any(not w.dynamic and os.path.basename(w) == "gh" and k + 1 < len(words) and words[k + 1].dynamic
+                       for k, w in enumerate(words))
+        if GH_HINT.search(text) and ((head is not None and head.dynamic) or after_gh):
+            found.append("a gh command built at run time cannot be inspected; run the literal command")
+        return found
+    args = words[i + 1:]
+    method, path, body, uncertain = parse_api(args)
+    if uncertain and PROTECTED_HINT.search(text):
+        return found + ["unquoted expansions or unparsed arguments in a gh api call near a protected path; "
+                        "quote them (\"$var\") or run the literal command"]
+    if method in READ_METHODS:
+        return found
+    if path.dynamic or NON_CANONICAL.search(path):
+        return found + [f"{method} {path}: a write endpoint must be literal and canonical"]
+    if RULESET_COLLECTION.match(path) and method in ("POST", "?"):
+        why = create_refusal(words, i, method, path, body, uncertain, args, marker, depth, single)
+        return found if why is None else found + [f"{method} {path} (a repository ruleset): {why}"]
+    if REPO_ROOT.match(path):
+        why = repo_root_refusal(method, body)
+        return found + ([f"{method} {path}: {why}"] if why else [])
+    if path == "graphql":
+        queries = [v for f, v in body if f != "--input" and v.startswith("query=")]
+        if any(f == "--input" or (f in ("-F", "--field") and "=@" in v) for f, v in body) \
+                or any(q.dynamic for q in queries):
+            found.append("graphql query from a file, stdin or a variable cannot be inspected")
+        elif any(GRAPHQL_PROTECTED.search(q) for q in queries):
+            found.append(f"{method} graphql mutation on branch protection/rulesets/environments")
+        return found
+    if method in ("PUT", "DELETE") and ENV_SECRET.match(path):
+        return found
+    for rx, what in PROTECTED:
+        if rx.match(path):
+            return found + [f"{method} {path} ({what})"]
+    return found
+
+
+def main():
+    if "--version" in sys.argv[1:]:
+        print(HOOK_VERSION)
+        return 0
+    try:
+        data = json.load(sys.stdin)
+    except json.JSONDecodeError:
+        return 0
+    cmd = (data.get("tool_input") or {}).get("command") if isinstance(data, dict) else None
+    if not isinstance(cmd, str):
+        return 0
+    global CWD
+    CWD = data.get("cwd") or CWD
+    found = violations(cmd)
+    if not found:
+        return 0
+    sys.stderr.write(
+        "gh-api-write-guard: blocked " + "; ".join(found) + ".\n"
+        "Environments, rulesets, branch protection, org settings and the default branch are for the installation's "
+        "authorized human administrator to change. An agent may never change or delete an existing ruleset. "
+        "When the installation enables it (see the skill's SKILL.md), the one allowed write is creating a branch ruleset "
+        "as `doppler run --only-secrets GH_TOKEN -p <project> -c <config> -- gh api -X POST repos/<owner>/<repo>/rulesets "
+        "--input <file>` ending `# ask: <direct URL of the open ask issue>`. "
+        "Probe permissions with GET only. "
+        "Environment secrets: use `gh secret set --env <name>` or PUT .../environments/<name>/secrets/<NAME>.\n")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
