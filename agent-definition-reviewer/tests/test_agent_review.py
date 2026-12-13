@@ -274,10 +274,59 @@ class TestParsing(Repo):
                 self.assertIn("'description'", r.stderr)
                 self.assertNotIn("'v'", r.stderr)
 
-    def test_a_value_moved_onto_its_key_line_is_not_a_change(self):
-        p = self.write("eng/reviewer.md", AGENT.replace("tools: Read, Grep\n", "tools: Read\nmcpServers:\n  {github: {command: gh}}\n"))
+    def test_layout_edits_are_changes(self):
+        base = AGENT.replace("tools: Read, Grep\n", "tools: Read\nexample: |-\n  one\n\n  two\nmcpServers:\n  {github: {command: gh}}\n").replace(
+            "Review the diff and report findings.", "    code block\n\nReview the diff.")
+        cases = {
+            "blank line in a literal block": base.replace("  one\n\n  two", "  one\n  two"),
+            "value moved onto its key line": base.replace("mcpServers:\n  {github", "mcpServers: {github"),
+            "indented code block in the body": base.replace("    code block", "code block"),
+        }
+        for label, edited in cases.items():
+            with self.subTest(label):
+                p = self.write("eng/reviewer.md", base)
+                self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 0)
+                stamped = p.read_text()
+                head, sep, rest = stamped.partition("\n---\n")
+                e_head, _, e_rest = edited.partition("\n---\n")
+                b_head, _, b_rest = base.partition("\n---\n")
+                p.write_text(head.replace(b_head, e_head) + sep + e_rest)
+                self.assertNotEqual(p.read_text(), stamped)
+                self.assertEqual(self.status("eng/reviewer.md"), "changed")
+
+    def test_frontmatter_this_reader_does_not_model_is_malformed(self):
+        for label, text in {
+            "explicit key after a bookkeeping field": AGENT.replace("tools: Read, Grep\n", "? tools\n: Read\n"),
+            "explicit name key": AGENT.replace("name: Code Reviewer\n", "? name\n: Code Reviewer\n"),
+            "multi-line double-quoted description": AGENT.replace(
+                "description: >\n  Reviews code changes for correctness. Use after code is written.", 'description: "Reviews\n  #alpha\n  code"'),
+            "anchored flow list": AGENT.replace(
+                "description: >\n  Reviews code changes for correctness. Use after code is written.", "description: &desc [Review]"),
+        }.items():
+            with self.subTest(label):
+                self.write("eng/reviewer.md", text)
+                r = self.run_tool("check", "eng/reviewer.md")
+                self.assertEqual((r.returncode, r.stdout.split()[:1]), (1, ["malformed"]), r.stderr)
+
+    def test_plain_description_folded_onto_indented_lines_is_read(self):
+        text = AGENT.replace("description: >\n  Reviews code changes for correctness. Use after code is written.",
+                             "description: Reviews code changes\n             for correctness. Use after code is written.")
+        self.write("eng/reviewer.md", text)
+        self.assertEqual(self.status("eng/reviewer.md"), "unreviewed")
+        self.write("eng/reviewer.md", text.replace("             for", "  # note\n             for"))
+        self.assertEqual(self.run_tool("check", "eng/reviewer.md").stdout.split()[:1], ["malformed"])
+
+    def test_restamp_replaces_separated_stamp_lines_in_place(self):
+        p = self.write("eng/reviewer.md", AGENT)
         self.run_tool("stamp", "eng/reviewer.md")
-        p.write_text(p.read_text().replace("mcpServers:\n  {github", "mcpServers: {github"))
+        text = p.read_text()
+        hash_line = next(l for l in text.split("\n") if l.startswith("reviewed_hash:"))
+        text = text.replace(hash_line + "\n", "").replace("tools: Read, Grep\n", "")
+        text = text.replace("\n---\n\n#", "\ntools: Read, Grep\n" + hash_line + "\n  # after the hash\n---\n\n#")
+        p.write_text(text.replace("Review the diff", "Read the diff"))
+        self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 0)
+        lines = p.read_text().split("\n")
+        self.assertTrue(lines[lines.index("tools: Read, Grep") + 1].startswith("reviewed_hash:"))
         self.assertEqual(self.status("eng/reviewer.md"), "ok")
 
     def test_restamp_in_place_keeps_an_indented_comment_with_its_field(self):
