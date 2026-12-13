@@ -135,8 +135,12 @@ jobs:
           update-environment: false # the other steps keep 3.12
 
       - name: agent-definition-reviewer tests (python 3.9)
-        # Its hook runs whatever python3 is on PATH; macOS ships 3.9. The tests run the script with this interpreter.
-        run: '"${{ steps.python39.outputs.python-path }}" -B -m unittest discover -s agent-definition-reviewer/tests -p "test_*.py"'
+        # Its hook runs whatever python3 is on PATH; macOS ships 3.9. 3.9 goes first on PATH so the hooks the tests
+        # install run under it too.
+        run: |
+          py39="${{ steps.python39.outputs.python-path }}"
+          PATH="$(dirname "$py39"):$PATH" python3 -c 'import sys; assert sys.version_info[:2] == (3, 9), sys.version'
+          PATH="$(dirname "$py39"):$PATH" python3 -B -m unittest discover -s agent-definition-reviewer/tests -p 'test_*.py'
 
       - name: plan-labels tests
         # Real temp git repos (index, merges, worktrees, the pre-commit hook); -B keeps bytecode out of the skill.

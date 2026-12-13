@@ -25,45 +25,22 @@ tools: Read, Grep
 Review the diff and report findings.
 """
 
-# What agency-agents' add-metadata.py does to the same file: re-wraps the
-# description, adds contributors, bumps the version. Not a content change.
-AGENT_METADATA_REWRITE = """---
-name: Code Reviewer
-description: >
-  Reviews code changes for correctness.   Use after code is written.
-version: 1.0.1
-author: someone
-contributors:
-  - "someone-else"
-tools: Read, Grep
----
-Review the diff and report findings.
-""".replace("---\nReview", "---\n\n# Code Reviewer\n\nReview")
+# What agency-agents' add-metadata.py does to the same file: bumps the version, adds contributors (owned fields
+# only; every other line is written back as is). Not a content change.
+AGENT_METADATA_REWRITE = AGENT.replace("version: 1.0.0\nauthor: someone\n",
+                                       'version: 1.0.1\nauthor: someone\ncontributors:\n  - "someone-else"  # added\n')
 
-# The shape agency-agents' build_front_matter actually writes: quoted scalars,
-# a re-folded description, its fixed key order, unknown keys (the stamp) after tools.
-AGENT_REAL_METADATA_SHAPE = '''---
-name: "Code Reviewer"
-description: >
-  Reviews code changes for correctness. Use after code
-  is written.
-version: 1.1.0
+# A fuller metadata shape: every bookkeeping field, a stamp appended at the end, one fewer blank line before the body.
+AGENT_REAL_METADATA_SHAPE = AGENT.replace("version: 1.0.0\nauthor: someone\n", '''version: 1.1.0
 author: someone
 contributors:
   - "someone"
-  - "another"
+  - another
 source: bernierllc/agency-agents
 division: eng
-color: blue
-tools: Read, Grep
-vibe: Calm and exact.
-{stamp}
----
-
-# Code Reviewer
-
-Review the diff and report findings.
-'''
+color: "#1A5276"
+emoji: 🔍
+''').replace("tools: Read, Grep\n", "tools: Read, Grep\nvibe: Calm and exact.\n{stamp}\n").replace("---\n\n#", "---\n#")
 
 
 class Repo(unittest.TestCase):
@@ -208,15 +185,6 @@ class TestCheckAndStamp(Repo):
         self.assertEqual(r.stdout.split(), ["a/two.md"])
 
 
-class TestVendoredParser(unittest.TestCase):
-    def test_frontmatter_py_matches_the_repo_copy(self):
-        upstream = SKILL.parent / "scripts/frontmatter.py"
-        if not upstream.is_file():
-            self.skipTest("not inside claude-skills")
-        self.assertEqual((SKILL / "scripts/frontmatter.py").read_text(), upstream.read_text(),
-                         "copy scripts/frontmatter.py into agent-definition-reviewer/scripts/ again")
-
-
 class TestParsing(Repo):
     def test_quotes_inside_a_value_are_content(self):
         p = self.write("eng/reviewer.md", AGENT.replace("Review the diff", "Review").replace(
@@ -225,22 +193,20 @@ class TestParsing(Repo):
         p.write_text(p.read_text().replace("'My Files'", "My Files"))
         self.assertEqual(self.status("eng/reviewer.md"), "changed")
 
-    def test_re_quoting_a_value_is_not_a_change(self):
-        p = self.write("eng/reviewer.md", AGENT)
-        self.run_tool("stamp", "eng/reviewer.md")
-        # add-metadata.py re-quotes only name and description; every other key is compared as written
-        p.write_text(p.read_text().replace("name: Code Reviewer", 'name: "Code Reviewer"').replace(
-            "description: >\n  Reviews", "description: >-\n  Reviews"))
-        self.assertEqual(self.status("eng/reviewer.md"), "ok")
-
-    def test_add_metadata_escaped_quote_rewrite_is_not_a_change(self):
-        p = self.write("eng/reviewer.md", AGENT.replace("description: >\n  Reviews code changes for correctness.",
-                                                         'description: Reviews "risky" code changes.'))
-        self.run_tool("stamp", "eng/reviewer.md")
-        p.write_text(p.read_text().replace('description: Reviews "risky" code changes. Use after code is written.',
-                                           'description: "Reviews \\"risky\\" code changes. Use after code is written."'))
-        self.assertIn('\\"risky\\"', p.read_text())
-        self.assertEqual(self.status("eng/reviewer.md"), "ok")
+    def test_re_quoting_re_spacing_or_line_endings_are_changes(self):
+        for label, edit in {
+            "quoted key": lambda t: t.replace("tools: Read", "'tools': Read"),
+            "spacing after the colon": lambda t: t.replace("tools: Read", "tools:    Read"),
+            "re-quoted name": lambda t: t.replace("name: Code Reviewer", 'name: "Code Reviewer"'),
+            "body line ending": lambda t: t.replace("Review the diff and report findings.\n", "Review the diff and report findings.\r\n"),
+        }.items():
+            with self.subTest(label):
+                p = self.write("eng/reviewer.md", AGENT)
+                self.run_tool("stamp", "eng/reviewer.md")
+                stamped = p.read_bytes().decode()
+                p.write_bytes(edit(stamped).encode())
+                self.assertNotEqual(p.read_bytes().decode(), stamped)
+                self.assertEqual(self.status("eng/reviewer.md"), "changed")
 
     def test_structured_fields_keep_their_structure(self):
         base = AGENT.replace("tools: Read, Grep\n", "tools: # read-only\n  - Read\n  - Grep\nmcpServers:\n  github:\n    command: gh\n")
@@ -260,19 +226,6 @@ class TestParsing(Repo):
                 self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 0)
                 p.write_text(p.read_text().replace(start.split("\n---\n")[0], edited.split("\n---\n")[0]))
                 self.assertEqual(self.status("eng/reviewer.md"), "changed")
-
-    def test_invalid_name_or_description_is_malformed_and_names_the_key(self):
-        for label, text in {
-            "unterminated quote": AGENT.replace("description: >\n  Reviews", 'description: "Reviews'),
-            "bad escape": AGENT.replace("description: >\n  Reviews", 'description: "Reviews \\q'),
-            "flow list": AGENT.replace("description: >\n  Reviews code changes for correctness. Use after code is written.", "description: [Reviews]"),
-        }.items():
-            with self.subTest(label):
-                self.write("eng/reviewer.md", text)
-                r = self.run_tool("check", "eng/reviewer.md")
-                self.assertEqual((r.returncode, r.stdout.split()[0]), (1, "malformed"))
-                self.assertIn("'description'", r.stderr)
-                self.assertNotIn("'v'", r.stderr)
 
     def test_layout_edits_are_changes(self):
         base = AGENT.replace("tools: Read, Grep\n", "tools: Read\nexample: |-\n  one\n\n  two\nmcpServers:\n  {github: {command: gh}}\n").replace(
@@ -298,23 +251,39 @@ class TestParsing(Repo):
         for label, text in {
             "explicit key after a bookkeeping field": AGENT.replace("tools: Read, Grep\n", "? tools\n: Read\n"),
             "explicit name key": AGENT.replace("name: Code Reviewer\n", "? name\n: Code Reviewer\n"),
-            "multi-line double-quoted description": AGENT.replace(
-                "description: >\n  Reviews code changes for correctness. Use after code is written.", 'description: "Reviews\n  #alpha\n  code"'),
-            "anchored flow list": AGENT.replace(
-                "description: >\n  Reviews code changes for correctness. Use after code is written.", "description: &desc [Review]"),
+            "explicit name key with a comment": AGENT.replace("name: Code Reviewer\n", "? name # note\n: Code Reviewer\n"),
+            "indented mapping": AGENT.replace("name: Code Reviewer\ndescription: >\n  Reviews", "  name: Code Reviewer\n  description: >\n    Reviews"),
+            "anchor in a bookkeeping field": AGENT.replace("version: 1.0.0", "version: &cap Read").replace("tools: Read, Grep", "tools: *cap"),
+            "tag in a bookkeeping field": AGENT.replace("author: someone", "author: !!str someone"),
+            "multi-line stamp value": AGENT.replace("tools: Read, Grep\n", "tools: Read, Grep\nreviewed_hash: >-\n  stale\n"),
+            "plain stamp value folded onto the next line": AGENT.replace("tools: Read, Grep\n", "tools: Read, Grep\nreviewed_hash: sha256:0\n  stale\n"),
+            "empty description": AGENT.replace("description: >\n  Reviews code changes for correctness. Use after code is written.", 'description: ""'),
         }.items():
             with self.subTest(label):
-                self.write("eng/reviewer.md", text)
+                p = self.write("eng/reviewer.md", text)
                 r = self.run_tool("check", "eng/reviewer.md")
                 self.assertEqual((r.returncode, r.stdout.split()[:1]), (1, ["malformed"]), r.stderr)
+                self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 2)
+                self.assertEqual(p.read_text(), text)
 
-    def test_plain_description_folded_onto_indented_lines_is_read(self):
-        text = AGENT.replace("description: >\n  Reviews code changes for correctness. Use after code is written.",
-                             "description: Reviews code changes\n             for correctness. Use after code is written.")
-        self.write("eng/reviewer.md", text)
-        self.assertEqual(self.status("eng/reviewer.md"), "unreviewed")
-        self.write("eng/reviewer.md", text.replace("             for", "  # note\n             for"))
-        self.assertEqual(self.run_tool("check", "eng/reviewer.md").stdout.split()[:1], ["malformed"])
+    def test_plain_bookkeeping_value_folded_onto_indented_lines_is_read(self):
+        p = self.write("eng/reviewer.md", AGENT.replace("author: someone\n", "author: someone\nvibe:  Calm and\n       exact.\n"))
+        self.run_tool("stamp", "eng/reviewer.md")
+        self.assertEqual(self.status("eng/reviewer.md"), "ok")
+        p.write_text(p.read_text().replace("       exact.", "       exact, &x precise."))
+        self.assertEqual(self.status("eng/reviewer.md"), "ok")  # bookkeeping text, not an anchor
+
+    def test_any_yaml_spelling_of_name_and_description_is_read(self):
+        for label, description in {
+            "plain value on the next lines": "description:\n  Reviews code\n  changes.",
+            "plain value folded with a comment line": "description: Reviews code\n  # note\n  changes.",
+            "multi-line double-quoted": 'description: "Reviews\n  code"',
+            "block literal": "description: |\n  Reviews code.",
+        }.items():
+            with self.subTest(label):
+                self.write("eng/reviewer.md", AGENT.replace(
+                    "description: >\n  Reviews code changes for correctness. Use after code is written.", description))
+                self.assertEqual(self.status("eng/reviewer.md"), "unreviewed")
 
     def test_restamp_replaces_separated_stamp_lines_in_place(self):
         p = self.write("eng/reviewer.md", AGENT)
