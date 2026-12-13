@@ -227,6 +227,25 @@ class TestParsing(Repo):
         p.write_text(p.read_text().replace("args: [1, 2]", "args: [2, 1]"))
         self.assertEqual(self.status("eng/reviewer.md"), "changed", "list order is content")
 
+    def test_a_link_cancelled_by_dotdot_is_still_a_link(self):
+        """`alias/..` names the parent of the link's target, not the directory holding alias: never written through."""
+        self.write(".gemini/agents/sub/keep.md", "x\n")
+        gem = self.write(".gemini/agents/agent.md", AGENT)
+        self.write("agent.md", AGENT)
+        os.symlink(".gemini/agents/sub", self.root / "alias")
+        self.assertEqual(self.run_tool("stamp", "alias/../agent.md").returncode, 2)
+        self.assertEqual(gem.read_text(), AGENT)
+        self.assertEqual(self.status("alias/../agent.md"), "malformed")
+
+    def test_a_file_reached_through_a_linked_directory_is_never_opened(self):
+        target = self.write("elsewhere/reviewer.md", AGENT)
+        os.symlink("elsewhere", self.root / "shadow")
+        target.chmod(0)
+        self.addCleanup(target.chmod, 0o644)
+        r = self.run_tool("check", "shadow/reviewer.md")
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(r.stdout.split()[0], "malformed")
+
     def test_a_directory_named_like_a_glob_is_that_directory(self):
         self.write("eng[old]/reviewer.md", AGENT)
         self.write("engo/other.md", AGENT)
