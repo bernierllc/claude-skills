@@ -809,6 +809,16 @@ class BlenderClayDepth(unittest.TestCase):
                          {n: before[n] for n in ("clay.png", "depth.png")})
         self.assertTrue((out / "camera.json").is_dir())
 
+    def test_save_must_be_a_separate_blend(self):
+        out = self.t / "save-collision"
+        for save in (out / "camera.json", out / "scene.png"):
+            with self.subTest(save=save.name):
+                r = run_blender("--massing", str(FIXTURES / "massing.json"), "--camera", str(FIXTURES / "camera.json"),
+                                "--out", str(out), "--save", str(save))
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("must be a .blend path", r.stderr + r.stdout)
+                self.assertFalse(save.exists())
+
     def test_save_creates_its_directory(self):
         r = run_blender("--massing", str(FIXTURES / "massing.json"), "--camera", str(FIXTURES / "camera.json"),
                         "--out", str(self.t / "o"), "--save", str(self.t / "new/dir/scene.blend"))

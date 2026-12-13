@@ -57,7 +57,7 @@ blender -b --python-exit-code 1 -P "$S/blender_clay_depth.py" -- \
 
 Writes `clay.png` (grey clay on white, studio light, shadows and cavity), `depth.png` (white near, black far,
 linear between the nearest and farthest surface the render shows, with a 2% margin so the farthest surface stays above the black background; a view with under a millimetre of relief is all white), and `camera.json` (the camera used, plus the depth
-range and Blender version). The three are written together: a failed run, including a failed `--save`, leaves the previous ones in `--out` as they were. `--save` keeps the scene so the user can adjust it in Blender.
+range and Blender version). The three are written together: a failed run, including a failed `--save`, leaves the previous ones in `--out` as they were. `--save` (a `.blend` path) keeps the scene so the user can adjust it in Blender.
 
 **Massing spec** (from a plan, when no 3D model exists). Metres; footprint points in plan order;
 wall `i` runs from point `i` to point `i+1`; `offset` is measured along the wall from its start point;

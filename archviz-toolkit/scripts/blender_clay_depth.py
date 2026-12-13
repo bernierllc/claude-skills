@@ -338,6 +338,8 @@ def main():
     for n in names:
         if (out / n).is_dir():
             fail(f"{out / n} is a directory; remove it or choose another --out")
+    if a.save and (a.save.suffix.lower() != ".blend" or a.save.resolve() in {out / n for n in names}):
+        fail(f"--save {a.save} must be a .blend path other than the outputs")
     # Render into a private directory and publish the three together, so a failed rerun cannot leave
     # a new clay.png beside the previous camera's depth.png and camera.json.
     stage = Path(tempfile.mkdtemp(prefix=".archviz-", dir=out))
