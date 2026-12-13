@@ -296,6 +296,58 @@ class TestParsing(Repo):
         self.git("commit", "-qm", "link")
         self.assertEqual(self.run_tool("check", "--since", "HEAD^").returncode, 2)
 
+    def test_an_ignore_file_that_is_a_directory_is_refused(self):
+        self.write("demo.md", AGENT)
+        self.write(".agent-review-ignore/x", "*.md\n")
+        self.git("add", "-A")
+        self.assertEqual(self.run_tool("check", "--staged").returncode, 2)
+        self.git("commit", "-qm", "dir")
+        self.assertEqual(self.run_tool("check", "--since", "HEAD^").returncode, 2)
+        self.assertEqual(self.run_tool("check", "--since", "HEAD").returncode, 2)
+
+    def test_stamp_refuses_a_bad_ignore_file_even_with_a_stale_cache(self):
+        self.write("demo.md", AGENT)
+        os.symlink("elsewhere", self.root / ".agent-review-ignore")
+        self.assertEqual(self.run_tool("stamp", "demo.md", today="2099-01-01").returncode, 2)
+
+    def test_an_ignored_link_that_replaced_a_tracked_directory_hides_its_paths(self):
+        self.write("alias/old.md", AGENT)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "dir")
+        shutil.rmtree(self.root / "alias")
+        self.write("real/new.md", AGENT)
+        os.symlink("real", self.root / "alias")
+        self.write(".gitignore", "/alias\n")
+        r = self.run_tool("check", "alias/new.md")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("git-ignored", r.stderr)
+        self.assertNotIn("alias/", self.run_tool("check", "--all", "--paths-only").stdout)
+
+    def test_a_linked_md_directory_is_found_outside_git(self):
+        shutil.rmtree(self.root / ".git")
+        (self.root / "real").mkdir()
+        os.symlink("real", self.root / "alias.md")
+        r = self.run_tool("check", "--all")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("malformed", r.stdout)
+
+    def test_a_repo_whose_name_ends_in_a_space(self):
+        repo = self.root / "spaced "
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        (repo / "demo.md").write_text(AGENT)
+        env = {**os.environ, "AGENT_REVIEW_TODAY": CACHE_DAY}
+        tool = [sys.executable, "-I", str(self.skill / "scripts/agent_review.py")]
+        r = subprocess.run(tool + ["check", "demo.md"], cwd=repo, capture_output=True, text=True, env=env)
+        self.assertEqual(r.stdout.split()[:1], ["unreviewed"], r.stdout + r.stderr)
+        r = subprocess.run(tool + ["check", "--all", "--paths-only"], cwd=repo, capture_output=True, text=True, env=env)
+        self.assertIn("demo.md", r.stdout)
+
+    def test_keys_that_differ_only_by_type_are_malformed(self):
+        self.write("demo.md", AGENT.replace("---\n", "---\n12: a\n'12': b\n", 1))
+        self.assertEqual(self.status("demo.md"), "malformed")
+        self.assertEqual(self.run_tool("stamp", "demo.md").returncode, 2)
+
     def test_a_file_that_is_not_markdown_is_never_an_agent(self):
         txt = self.write("agent.txt", AGENT)
         r = self.run_tool("check", "agent.txt")
