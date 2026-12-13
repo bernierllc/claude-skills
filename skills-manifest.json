@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-13T22:04:14.986776+00:00",
+  "generatedAt": "2026-12-13T22:12:41.529559+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.1.0",
@@ -12,7 +12,7 @@
       "version": "1.0.0",
       "description": "Use when an agent definition (a Claude Code subagent Markdown file with `name` and `description` frontmatter) is added or changed, when a commit is blocked with `agent-definition-reviewer:`, when asked to review, modernize or audit agent definitions one at a time or in bulk, or when its guidance cache is 30 or more days old. Reviews each definition against cached vendor guidance (Claude, Codex, Gemini), edits it, and stamps `reviewed_against` and `reviewed_hash` in its frontmatter; a pre-commit hook blocks commits of unreviewed or changed definitions.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:4e5b7c855c1dcd3a6de2beb4d3cf3274d2c68dab4fbd82401ab8ab67f9f2dcc8"
+      "contentDigest": "sha256:d1f8c46742d554251bf247e2ee79601e77cd22cf67001b225d1e96e0069f0b6b"
     },
     "algorithmic-art": {
       "version": "1.2.0",

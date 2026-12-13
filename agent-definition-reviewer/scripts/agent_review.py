@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
+sys.dont_write_bytecode = True  # no __pycache__ in the installed skill tree, where `git add -A` would stage it
 sys.path.insert(0, str(Path(__file__).resolve().parent / "vendor"))
 import yaml  # noqa: E402  vendored PyYAML 6.0.2 (vendor/README.md), so the hook needs no pip install
 
@@ -430,8 +431,24 @@ def diffed_files(diff_args, rev, base, parents=()):
     rules, here = ignore_rules(rev), modes(rev)
     base_modes, parent_modes = (modes(base) if base else ({}, {})), [modes(p) for p in parents]
 
+    def respelled(side, claimed=frozenset()):
+        """{new path: old path} for names respelled in the other Unicode form: the one entry gone from `side` and the
+        one entry new on this side that share a spelling. Twins, or a name git already paired as a rename, are never
+        guessed between, so no old entry is the baseline of two new ones."""
+        olds, news = {}, {}
+        for p in side[0]:
+            if p not in here[0] and p not in claimed:
+                olds.setdefault(git_spelling(p), []).append(p)
+        for p in here[0]:
+            if p not in side[0] and p not in claimed:
+                news.setdefault(git_spelling(p), []).append(p)
+        return {n[0]: olds[s][0] for s, n in news.items() if len(n) == 1 and len(olds.get(s, ())) == 1}
+
+    renamed = {p for new, old, _ in entries if old != new for p in (old, new)}
+    base_respelled, parent_respelled = respelled(base_modes, renamed), [respelled(m) for m in parent_modes]
+
     def prior(side, r_rules, path):
-        mode, oid = side[0].get(find(side, path), (None, None))
+        mode, oid = side[0].get(path, (None, None))
         # never checked as an agent on that side: not a regular file there, or excluded by that side's own rules
         if r_rules is None or mode not in REGULAR or excluded(path, r_rules):
             return None
@@ -448,11 +465,12 @@ def diffed_files(diff_args, rev, base, parents=()):
         if oid is None:
             die(f"cannot read {new} at {rev or 'the index'}")
         text = LINK if mode == "120000" else blob(oid)
-        if added and base is not None:  # respelled in the other Unicode form: git reports a deletion and an addition
-            gone = find(base_modes, new)
-            old = gone if gone is not None and gone not in here[0] else None
+        if added:  # respelled in the other Unicode form: git reports a deletion and an addition
+            old = base_respelled.get(new)
         priors = [None if old is None or base is None else prior(base_modes, base_rules, old)]
-        priors += [prior(m, r, new) for m, r in zip(parent_modes, parent_rules)]
+        for m, r, pairs in zip(parent_modes, parent_rules, parent_respelled):
+            p = new if new in m[0] else pairs.get(new)
+            priors.append(None if p is None else prior(m, r, p))
         out.append((new, text, priors, new))
     return out
 
@@ -637,7 +655,11 @@ def cmd_check(args):
     blocking = NEEDS_REVIEW_AT_COMMIT | {"malformed"} | (set() if diff_mode else {"outdated"})
     todo = [p for p, s in rows if s in blocking]
     if args.paths_only:
-        sys.stdout.write("".join(p + "\0" for p in todo) if args.null else "".join(p + "\n" for p in todo))
+        if args.null:  # bytes, so no stream encoding can split or refuse a record
+            sys.stdout.flush()
+            sys.stdout.buffer.write(b"".join(p.encode("utf-8", "surrogateescape") + b"\0" for p in todo))
+        else:
+            sys.stdout.write("".join(p + "\n" for p in todo))
         return 1 if todo else 0
     out = sys.stderr if args.staged else sys.stdout
     for path, status in rows:

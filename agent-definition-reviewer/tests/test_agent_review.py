@@ -1014,6 +1014,58 @@ class TestHook(Repo):
         self.git("commit", "-qnm", "respelled and emptied")
         self.assertEqual(self.run_tool("check", "--since", "HEAD^").returncode, 1)
 
+    @unittest.skipUnless(sys.platform == "darwin", "git precomposes Unicode names only on macOS")
+    def test_a_parent_name_kept_in_a_merge_is_no_baseline_for_its_twin(self):
+        import unicodedata
+        nfc = "eng/caf\u00e9.md"
+        nfd = unicodedata.normalize("NFD", nfc)
+        self.git("config", "core.precomposeUnicode", "false")
+        self.git("checkout", "-qb", "side")
+        self.write(nfd, AGENT)
+        self.git("add", "-A")
+        self.git("commit", "-qnm", "side adds an unreviewed decomposed name")
+        self.git("checkout", "-q", "main")
+        self.write("other.txt", "x\n")
+        self.git("add", "-A")
+        self.git("commit", "-qnm", "main moves on")
+        self.git("merge", "--no-ff", "--no-commit", "side")
+        self.cacheinfo(nfc, AGENT)  # the parent's entry stays; its twin is new
+        self.git("config", "core.precomposeUnicode", "true")
+        r = self.run_tool("check", "--staged", "--paths-only")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.split(), [nfc])
+
+    @unittest.skipUnless(sys.platform == "darwin", "git precomposes Unicode names only on macOS")
+    def test_one_name_respelled_into_two_entries_checks_the_one_git_did_not_pair(self):
+        nfd, nfc, sign = "eng/A\u030a.md", "eng/\u00c5.md", "eng/\u212b.md"  # one spelling under precomposition
+        self.git("config", "core.precomposeUnicode", "false")
+        self.write(nfd, AGENT)
+        self.git("add", "-A")
+        self.git("commit", "-qnm", "an unreviewed decomposed name")
+        self.git("rm", "-q", "--cached", nfd)
+        self.cacheinfo(nfc, AGENT)
+        self.cacheinfo(sign, AGENT)
+        self.git("config", "core.precomposeUnicode", "true")
+        r = self.run_tool("check", "--staged", "--paths-only")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(len(r.stdout.split()), 1, r.stdout)
+        self.git("commit", "-qnm", "two spellings")
+        self.assertEqual(self.run_tool("check", "--since", "HEAD^").returncode, 1)
+
+    def test_running_the_tool_writes_no_bytecode_into_the_skill(self):
+        self.write("eng/x.md", AGENT)
+        self.run_tool("check", "--all")
+        self.assertEqual(list(self.skill.rglob("*.pyc")), [])
+
+    def test_paths_only_z_writes_utf8_bytes_whatever_the_stream_encoding(self):
+        name = "eng/caf\u00e9\nb.md"
+        self.write(name, AGENT)
+        for enc in ("utf-16", "ascii"):
+            env = {**os.environ, "AGENT_REVIEW_TODAY": CACHE_DAY, "PYTHONIOENCODING": enc}
+            r = subprocess.run([sys.executable, str(self.skill / "scripts/agent_review.py"), "check", "--all",  # no -I: it ignores PYTHONIOENCODING
+                                "--paths-only", "-z"], cwd=self.root, capture_output=True, env=env)
+            self.assertEqual(r.stdout, name.encode() + b"\0", (enc, r.stderr))
+
     def test_moving_a_gemini_definition_out_needs_a_review(self):
         self.commit_unreviewed(".gemini/agents/x.md")
         (self.root / ".claude/agents").mkdir(parents=True)
