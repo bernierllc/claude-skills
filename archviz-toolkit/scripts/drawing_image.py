@@ -24,13 +24,14 @@ def is_high_bit(img):
 
 def same_file(a, b):
     """True when two paths would name one file: through symlinks, hard links and a case-insensitive disk."""
+    a, b = Path(a).resolve(), Path(b).resolve()  # "new-dir/../x" aliases x once new-dir is created
     if os.path.exists(a) and os.path.exists(b):
         return os.path.samefile(a, b)
     if os.path.exists(a) or os.path.exists(b):
         return False  # the disk already said: an alias of an existing file exists too
     # shortcut: two new names that differ only in case or Unicode form count as one, which refuses a rare valid pair on a case-sensitive disk.
     nfd = lambda s: unicodedata.normalize("NFD", s)  # noqa: E731
-    key = lambda p: nfd(nfd(str(Path(p).resolve())).casefold())  # noqa: E731  Unicode canonical caseless match
+    key = lambda p: nfd(nfd(str(p)).casefold())  # noqa: E731  Unicode canonical caseless match
     return key(a) == key(b)
 
 

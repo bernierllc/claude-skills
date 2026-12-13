@@ -385,7 +385,7 @@ def main():
     else:
         if a.model.suffix.lower() not in (".obj", ".stl") and (a.up is not None or a.scale is not None):
             fail(f"--up and --scale apply to .obj and .stl only; {a.model.suffix} records its own axes and units")
-        if a.save and os.path.exists(a.save) and os.path.samefile(a.save, a.model):
+        if a.save and a.save.resolve().exists() and os.path.samefile(a.save.resolve(), a.model):  # resolve: "new/../m.blend" is m.blend once new exists
             fail("--save would overwrite the source model; save to another path")
         if a.scale is not None and not a.scale > 0:  # also refuses nan
             fail(f"--scale must be positive, not {a.scale:g}")

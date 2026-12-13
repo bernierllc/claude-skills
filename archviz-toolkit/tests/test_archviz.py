@@ -260,6 +260,7 @@ class PrepDrawingEdges(unittest.TestCase):
         self.assertTrue(same(self.t / "new.png", self.t / "NEW.png"))
         self.assertTrue(same(self.t / "\u039c\u03b1\u0390\u03bf\u03c5.png", self.t / "\u039c\u0391\u03aa\u0301\u039f\u03a5.PNG"),
                         "case and Unicode form differing together")
+        self.assertTrue(same(self.src, self.t / "new-dir" / ".." / self.src.name), "an alias through a directory not yet made")
         if not (self.t / "ELEV.png").exists():  # a case-sensitive disk: an existing file and a new case variant differ
             self.assertFalse(same(self.src, self.t / "ELEV.png"))
 
@@ -758,7 +759,8 @@ class BlenderClayDepth(unittest.TestCase):
         before = (self.t / "scene.blend").read_bytes()
         cases = {"scale_glb": ["--model", str(glb), "--scale", "0.001"], "up_glb": ["--model", str(glb), "--up", "Z"],
                  "scale_zero": ["--model", str(obj), "--scale", "0"],
-                 "save_over_model": ["--model", str(self.t / "scene.blend"), "--save", str(self.t / "scene.blend")]}
+                 "save_over_model": ["--model", str(self.t / "scene.blend"), "--save", str(self.t / "scene.blend")],
+                 "save_over_model_via_new_dir": ["--model", str(self.t / "scene.blend"), "--save", str(self.t / "new-dir" / ".." / "scene.blend")]}
         for name, args in cases.items():
             with self.subTest(name):
                 r = run_blender(*args, "--camera", str(FIXTURES / "camera.json"), "--out", str(self.t / f"flag_{name}"))
