@@ -64,7 +64,13 @@ def export(doc, ext, staged, final):
         objs = list(visible_shapes(tops, set()))
         if not objs:
             fail("no visible objects with a shape")
-        Mesh.export(objs, staged)
+        world = []  # Mesh.export uses each object's own placement, which drops the App::Part containers above it
+        for o in objs:
+            shape = o.Shape.copy()
+            shape.Placement = o.getGlobalPlacement()
+            world.append(doc.addObject("Part::Feature", "archviz_world"))  # never saved: the document is not written
+            world[-1].Shape = shape
+        Mesh.export(world, staged)
     elif ext == ".ifc":
         try:
             from importers import exportIFC  # FreeCAD 1.0+

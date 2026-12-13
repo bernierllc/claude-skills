@@ -790,6 +790,31 @@ class BlenderClayDepth(unittest.TestCase):
         self.assertEqual({n: (out / n).read_bytes() for n in before}, before)
         self.assertEqual(sorted(p.name for p in out.iterdir()), sorted(before), "no staging left behind")
 
+    def test_failed_save_or_blocked_output_keeps_the_previous_outputs(self):
+        out = self.t / "keep"
+        args = ["--massing", str(FIXTURES / "massing.json"), "--camera", str(FIXTURES / "camera.json"), "--out", str(out)]
+        self.assertEqual(run_blender(*args).returncode, 0)
+        before = {n: (out / n).read_bytes() for n in ("clay.png", "depth.png", "camera.json")}
+        blocker = self.t / "file"
+        blocker.write_text("x")  # --save under a regular file cannot be created
+        r = run_blender(*args, "--save", str(blocker / "scene.blend"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual({n: (out / n).read_bytes() for n in before}, before)
+        (out / "camera.json").unlink()
+        (out / "camera.json").mkdir()
+        r = run_blender(*args)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("is a directory", r.stderr + r.stdout)
+        self.assertEqual({n: (out / n).read_bytes() for n in ("clay.png", "depth.png")},
+                         {n: before[n] for n in ("clay.png", "depth.png")})
+        self.assertTrue((out / "camera.json").is_dir())
+
+    def test_save_creates_its_directory(self):
+        r = run_blender("--massing", str(FIXTURES / "massing.json"), "--camera", str(FIXTURES / "camera.json"),
+                        "--out", str(self.t / "o"), "--save", str(self.t / "new/dir/scene.blend"))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        self.assertTrue((self.t / "new/dir/scene.blend").is_file())
+
     def test_camera_facing_away_fails(self):
         cam = dict(json.loads((FIXTURES / "camera.json").read_text()), target=[60, -60, 1.6])
         Path(self.t / "away.json").write_text(json.dumps(cam))
@@ -868,6 +893,11 @@ doc = FreeCAD.newDocument("parts")
 hidden = doc.addObject("App::Part", "Hidden"); far = doc.addObject("Part::Box", "Far"); hidden.addObject(far)
 far.Placement.Base = FreeCAD.Vector(50000, 0, 0); hidden.Visibility = False
 shown = doc.addObject("App::Part", "Shown"); box = doc.addObject("Part::Box", "Box"); shown.addObject(box)
+outer = doc.addObject("App::Part", "Outer"); inner = doc.addObject("App::Part", "Inner"); outer.addObject(inner)
+body = doc.addObject("PartDesign::Body", "Body"); inner.addObject(body)
+pad = doc.addObject("PartDesign::AdditiveBox", "Pad"); body.addObject(pad)
+outer.Placement = FreeCAD.Placement(FreeCAD.Vector(30000, 0, 0), FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), 90))
+inner.Placement.Base = FreeCAD.Vector(3000, 0, 0)
 doc.recompute()
 doc.saveAs(os.environ["ARCHVIZ_FCSTD"])
 """)
@@ -876,8 +906,14 @@ doc.saveAs(os.environ["ARCHVIZ_FCSTD"])
         r = self.export(self.t / "parts.obj")
         self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
         verts = [tuple(map(float, ln.split()[1:4])) for ln in (self.t / "parts.obj").read_text().splitlines() if ln.startswith("v ")]
-        self.assertEqual(len(set(verts)), 8, "the visible box alone: no hidden part, origin planes or second copy")
-        self.assertLess(max(v[0] for v in verts), 100)
+        self.assertEqual(len(set(verts)), 16, "the two visible boxes once each: no hidden part, origin planes or second copy")
+        near = [v for v in verts if v[0] < 100]
+        nested = [v for v in verts if v[0] >= 100]
+        self.assertEqual(len(set(near)), 8, "Box sits at the origin")
+        # Inner's 3000 mm along X, turned 90 degrees by Outer, lands on +Y; Outer then moves it to x = 30000.
+        self.assertEqual({round(v[0]) for v in nested}, {29990, 30000})
+        self.assertEqual({round(v[1]) for v in nested}, {3000, 3010})
+        self.assertLess(max(v[0] for v in verts), 40000, "the hidden part stays out")
 
     def test_unsupported_output(self):
         r = self.export(self.t / "house.dwg")

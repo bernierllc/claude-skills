@@ -290,6 +290,25 @@ def render_depth(scene, path):
     return near, far
 
 
+def publish(stage, out, names):
+    """Move the staged files into out together; if one move fails, put the previous files back."""
+    kept, placed = [], []
+    try:
+        for n in names:
+            if os.path.lexists(out / n):  # files only: main refused directories before rendering
+                os.replace(out / n, stage / f"previous-{n}")
+                kept.append(n)
+        for n in names:
+            os.replace(stage / n, out / n)
+            placed.append(n)
+    except OSError as e:
+        for n in placed:
+            os.unlink(out / n)
+        for n in kept:
+            os.replace(stage / f"previous-{n}", out / n)
+        fail(f"cannot write the outputs into {out} ({e}); the previous ones are unchanged")
+
+
 def main():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     ap = argparse.ArgumentParser(prog="blender_clay_depth.py")
@@ -316,6 +335,9 @@ def main():
     a.out.mkdir(parents=True, exist_ok=True)
     out = a.out.resolve()
     names = ("clay.png", "depth.png", "camera.json")
+    for n in names:
+        if (out / n).is_dir():
+            fail(f"{out / n} is a directory; remove it or choose another --out")
     # Render into a private directory and publish the three together, so a failed rerun cannot leave
     # a new clay.png beside the previous camera's depth.png and camera.json.
     stage = Path(tempfile.mkdtemp(prefix=".archviz-", dir=out))
@@ -324,13 +346,13 @@ def main():
         near, far = render_depth(scene, stage / "depth.png")
         (stage / "camera.json").write_text(json.dumps(dict(cam, depth_near=round(near, 4), depth_far=round(far, 4),
                                                              blender=bpy.app.version_string), indent=2) + "\n")
-        for n in names:
-            os.replace(stage / n, out / n)
+        scene.render.filepath = str(out / "clay.png")  # what --save keeps
+        if a.save:  # before publishing, so a failed save leaves the previous outputs too
+            a.save.resolve().parent.mkdir(parents=True, exist_ok=True)
+            bpy.ops.wm.save_as_mainfile(filepath=str(a.save.resolve()))
+        publish(stage, out, names)
     finally:
-        shutil.rmtree(stage, ignore_errors=True)  # best-effort: only our staging copies remain in it
-    scene.render.filepath = str(out / "clay.png")  # what --save keeps
-    if a.save:
-        bpy.ops.wm.save_as_mainfile(filepath=str(a.save.resolve()))
+        shutil.rmtree(stage, ignore_errors=True)  # best-effort: only staging copies and replaced old outputs remain
     print(f"wrote {out / 'clay.png'}, {out / 'depth.png'}, {out / 'camera.json'}")
 
 
