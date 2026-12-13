@@ -11,7 +11,8 @@ Architecture diagrams are text and relationships. Keep them as source that diffs
 they compile before anyone reads them. The judgment (which question a diagram answers, which view,
 what evidence backs each box) belongs to the **Software Architecture Diagrammer** agent in
 bernierllc/agency-agents (`engineering/engineering-architecture-diagrammer.md`); this skill is the
-mechanical half that agents forget: render, check, ship.
+mechanical half that agents forget: render, check, ship. The agent checks for this skill and asks for
+`aec install skill diagrams-as-code` when it is missing.
 
 ## Rules
 
@@ -19,13 +20,14 @@ mechanical half that agents forget: render, check, ship.
 2. **Mermaid by default** for Markdown on GitHub/GitLab (rendered natively). **D2** when layout or nesting needs it; GitHub does not render D2, so commit the SVG from `--render-to`.
 3. **Compile before you claim done.** Run the check (below) after every diagram edit and before opening a PR. A diagram that does not compile is a broken doc.
 4. **Every diagram says what it is:** a title, a scope, labeled and directional arrows (what flows, which protocol), and a legend for any color or line style that carries meaning.
-5. **No secrets, internal hostnames, IPs or customer data** in any diagram.
+5. **No secret values or customer data** in any diagram; refer to credentials by name. Internal hostnames and IPs only when the audience is cleared for them (the agent's rule 2 owns this).
 6. **No image models** (Nano Banana, DALL-E, Midjourney, etc.) for architecture content: they garble labels and invent connections.
 
 ## Check
 
 ```bash
-python3 "$(aec info skill diagrams-as-code --path 2>/dev/null || echo .claude/skills/diagrams-as-code)/scripts/check_diagrams.py"
+d=.claude/skills/diagrams-as-code; [ -d "$d" ] || d="$HOME/.claude/skills/diagrams-as-code"   # project install, else global
+python3 "$d/scripts/check_diagrams.py"
 ```
 
 - No arguments: every diagram in the files git tracks (plus untracked, not-ignored files) in the current repo. Pass paths to narrow it.
@@ -54,7 +56,8 @@ Add a job that installs the renderers your diagrams use and runs the same script
 ## Verify the skill
 
 ```bash
-bash "$(aec info skill diagrams-as-code --path 2>/dev/null || echo .claude/skills/diagrams-as-code)/scripts/selftest.sh"
+d=.claude/skills/diagrams-as-code; [ -d "$d" ] || d="$HOME/.claude/skills/diagrams-as-code"
+bash "$d/scripts/selftest.sh"
 ```
 
 Good fixtures must compile, each bad fixture must fail, and `--render-to` must write one SVG per diagram. It needs `mmdc` and `d2` installed, so it is not in this repo's CI selftest list.
