@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-11T08:54:18.247025+00:00",
+  "generatedAt": "2026-12-13T18:11:40.167396+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.1.0",
@@ -87,6 +87,12 @@
       "description": "Use when installing or changing the PreToolUse guard that blocks destructive shell commands (recursive rm outside scratch dirs, git reset --hard, force or all-branch pushes, git branch -D, git clean without -n, stash drop, database resets, curl writes, production-mutating platform CLI calls). The guard ships with its own vendored shell parser and one test file per rule, and is deployed as an immutable, root-owned release named directly in managed settings.",
       "author": "Bernier LLC",
       "contentDigest": "sha256:a827e739385093da37a464c9ab4e3c113460d44ea1c3f72ec237b30e43b991c0"
+    },
+    "diagrams-as-code": {
+      "version": "1.0.0",
+      "description": "Use when creating, editing or reviewing software or systems architecture diagrams (C4 context/container views, sequence, state, ER, data-flow, deployment) in a repo, or when a Mermaid or D2 diagram fails to render. Keeps diagrams as Mermaid or D2 source next to the code, compiles every diagram (standalone .mmd/.d2 files and ```mermaid/```d2 fences in Markdown) with the real renderer through scripts/check_diagrams.py, and shows how to render SVGs with the renderers for hosts that cannot render the source. Never generate architecture diagrams with an image model.",
+      "author": "Bernier LLC",
+      "contentDigest": "sha256:014fdda678d38c95e6d003eb8ffeacfc6657ddb9e8960561763f3cd5b8957e80"
     },
     "gslides": {
       "version": "1.1.0",
