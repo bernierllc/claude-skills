@@ -208,6 +208,82 @@ class TestCheckAndStamp(Repo):
         self.assertEqual(r.stdout.split(), ["a/two.md"])
 
 
+class TestVendoredParser(unittest.TestCase):
+    def test_frontmatter_py_matches_the_repo_copy(self):
+        upstream = SKILL.parent / "scripts/frontmatter.py"
+        if not upstream.is_file():
+            self.skipTest("not inside claude-skills")
+        self.assertEqual((SKILL / "scripts/frontmatter.py").read_text(), upstream.read_text(),
+                         "copy scripts/frontmatter.py into agent-definition-reviewer/scripts/ again")
+
+
+class TestParsing(Repo):
+    def test_quotes_inside_a_value_are_content(self):
+        p = self.write("eng/reviewer.md", AGENT.replace("Review the diff", "Review").replace(
+            "tools: Read, Grep", "argument-hint: Run ls 'My Files'"))
+        self.run_tool("stamp", "eng/reviewer.md")
+        p.write_text(p.read_text().replace("'My Files'", "My Files"))
+        self.assertEqual(self.status("eng/reviewer.md"), "changed")
+
+    def test_re_quoting_a_value_is_not_a_change(self):
+        p = self.write("eng/reviewer.md", AGENT)
+        self.run_tool("stamp", "eng/reviewer.md")
+        p.write_text(p.read_text().replace("tools: Read, Grep", "tools: 'Read, Grep'").replace("name: Code Reviewer", 'name: "Code Reviewer"'))
+        self.assertEqual(self.status("eng/reviewer.md"), "ok")
+
+    def test_quoted_keys_are_read(self):
+        p = self.write("eng/reviewer.md", AGENT.replace("description:", "'description':"))
+        self.assertEqual(self.status("eng/reviewer.md"), "unreviewed")
+        self.run_tool("stamp", "eng/reviewer.md")
+        p.write_text(p.read_text().replace("Use after code is written.", "Use always."))
+        self.assertEqual(self.status("eng/reviewer.md"), "changed")
+
+    def test_indented_dashes_in_a_block_scalar_are_not_the_delimiter(self):
+        text = AGENT.replace("tools: Read, Grep\n", "tools: Read, Grep\nexample: |\n  before\n  ---\n  after\n")
+        p = self.write("eng/reviewer.md", text)
+        self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 0)
+        out = p.read_text()
+        self.assertIn("  ---\n  after\nreviewed_against:", out)
+        self.assertEqual(self.status("eng/reviewer.md"), "ok")
+        p.write_text(out.replace("  after", "  changed"))
+        self.assertEqual(self.status("eng/reviewer.md"), "changed")
+
+    def test_stamp_keeps_crlf_and_bom(self):
+        p = self.root / "eng/reviewer.md"
+        p.parent.mkdir(parents=True)
+        p.write_bytes(("\ufeff" + AGENT).replace("\n", "\r\n").encode())
+        self.assertEqual(self.run_tool("stamp", "eng/reviewer.md").returncode, 0)
+        raw = p.read_bytes().decode()
+        self.assertTrue(raw.startswith("\ufeff---\r\n"))
+        self.assertNotIn("\n", raw.replace("\r\n", ""), "every line ending is still CRLF")
+        self.assertIn("reviewed_hash: sha256:", raw)
+        self.assertEqual(self.status("eng/reviewer.md"), "ok")
+
+    def test_a_bare_date_is_not_a_stamp(self):
+        p = self.write("eng/reviewer.md", AGENT)
+        self.run_tool("stamp", "eng/reviewer.md")
+        p.write_text(p.read_text().replace("agent-guidance/", ""))
+        self.assertEqual(self.status("eng/reviewer.md"), "unreviewed")
+
+    def test_since_reads_head_not_the_working_tree(self):
+        self.git("checkout", "-q", "-b", "feat")
+        self.write("eng/reviewer.md", AGENT)
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "unreviewed agent")
+        self.run_tool("stamp", "eng/reviewer.md")  # stamped on disk only
+        self.write(".agent-review-ignore", "eng/*\n")  # and an uncommitted ignore
+        r = self.run_tool("check", "--since", "main", "--paths-only")
+        self.assertEqual(r.stdout.split(), ["eng/reviewer.md"])
+
+    def test_all_skips_a_tracked_file_deleted_in_the_working_tree(self):
+        self.commit_unreviewed = TestHook.commit_unreviewed.__get__(self)
+        self.commit_unreviewed("eng/gone.md")
+        (self.root / "eng/gone.md").unlink()
+        self.write("eng/reviewer.md", AGENT)
+        r = self.run_tool("check", "--all", "--paths-only")
+        self.assertEqual((r.returncode, r.stdout.split()), (1, ["eng/reviewer.md"]))
+
+
 class TestCache(Repo):
     def test_stale_cache_blocks_stamp_and_is_named_in_check(self):
         self.write("eng/reviewer.md", AGENT)
@@ -229,6 +305,16 @@ class TestCache(Repo):
         text = (self.skill / "guidance/cache.md").read_text()
         self.assertIn("version: 2027-02-02\n", text)
         self.assertIn("checked: 2027-02-02\n", text)
+
+    def test_a_second_change_on_the_same_day_outdates_that_days_stamps(self):
+        self.write("eng/reviewer.md", AGENT)
+        self.run_tool("stamp", "eng/reviewer.md")
+        self.run_tool("cache", "--checked", "--changed")
+        self.assertIn(f"version: {CACHE_DAY}.1\n", (self.skill / "guidance/cache.md").read_text())
+        self.assertEqual(self.status("eng/reviewer.md"), "outdated")
+        self.run_tool("stamp", "eng/reviewer.md")
+        self.assertIn(f"reviewed_against: agent-guidance/{CACHE_DAY}.1\n", (self.root / "eng/reviewer.md").read_text())
+        self.assertEqual(self.status("eng/reviewer.md"), "ok")
 
 
 class TestHook(Repo):
@@ -276,13 +362,47 @@ class TestHook(Repo):
         self.git("add", "-A")
         self.assertNotEqual(self.commit("real edit").returncode, 0)
 
-    def test_hook_skips_a_merge_in_progress(self):
+    def merge_setup(self):
+        """main and side both edit eng/reviewer.md (unreviewed, committed without the hook); side also adds an agent."""
+        self.commit_unreviewed("eng/reviewer.md")
+        self.git("checkout", "-q", "-b", "side")
+        p = self.root / "eng/reviewer.md"
+        p.write_text(p.read_text().replace("report findings", "report side findings"))
+        self.write("eng/side.md", AGENT.replace("Code Reviewer", "Side"))
+        self.git("add", "-A")
+        self.git("commit", "-q", "--no-verify", "-m", "side work")
+        self.git("checkout", "-q", "main")
+        p.write_text(p.read_text().replace("report findings", "report main findings"))
+        self.git("commit", "-q", "--no-verify", "-am", "main work")
+        self.git("merge", "-q", "--no-commit", "side", check=False)
+        return p
+
+    def test_merge_passes_files_identical_to_a_parent_and_checks_conflict_resolutions(self):
+        p = self.merge_setup()
+        p.write_text(p.read_text().split("<<<<<<<")[0] + "Review the diff and report merged findings.\n")
+        self.git("add", "eng/reviewer.md")
+        r = self.run_tool("check", "--staged", "--paths-only")
+        self.assertEqual(r.stdout.split(), ["eng/reviewer.md"], "eng/side.md matches side; the resolution matches no parent")
+        p.write_text(self.git("show", "side:eng/reviewer.md").stdout)  # take side's version
+        self.git("add", "eng/reviewer.md")
+        self.assertEqual(self.run_tool("check", "--staged").returncode, 0)
+
+    def test_untracked_ignore_file_does_not_hide_staged_agents(self):
         self.write("eng/reviewer.md", AGENT)
         self.git("add", "eng/reviewer.md")
-        (self.root / ".git/MERGE_HEAD").write_text(self.git("rev-parse", "HEAD").stdout)
-        r = self.run_tool("check", "--staged")
-        self.assertEqual(r.returncode, 0)
-        self.assertIn("merge in progress", r.stderr)
+        self.write(".agent-review-ignore", "*.md\n")
+        self.assertNotEqual(self.commit().returncode, 0)
+        self.git("add", ".agent-review-ignore")
+        self.assertEqual(self.commit().returncode, 0, "a committed ignore entry is a reviewed decision")
+
+    def test_breaking_an_existing_agent_is_malformed(self):
+        self.commit_unreviewed("eng/reviewer.md")
+        p = self.root / "eng/reviewer.md"
+        p.write_text(p.read_text().replace("tools: Read, Grep\n---", "tools: Read, Grep\n"))
+        self.git("add", "eng/reviewer.md")
+        r = self.commit()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("malformed", r.stderr)
 
     def test_hook_ignores_commits_without_agent_files(self):
         self.write("notes.txt", "x")
