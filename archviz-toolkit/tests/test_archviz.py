@@ -50,6 +50,19 @@ def facade(windows):
     return img
 
 
+def png16(colour_type, channels, sample, trns=None, size=8):
+    """A 16-bit PNG filled with one sample; Pillow cannot write 16-bit colour itself."""
+    import struct
+    import zlib
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    raw = b"".join(b"\0" + sample * size for _ in range(size))
+    assert len(sample) == 2 * channels
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 16, colour_type, 0, 0, 0))
+            + (chunk(b"tRNS", trns) if trns else b"") + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
 def quiet(fn, *a):
     with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
         return fn(*a)
@@ -100,41 +113,24 @@ class PrepDrawing(unittest.TestCase):
         self.assertEqual(line.getpixel((40, 19)), 0)
         self.assertEqual(line.getpixel((40, 5)), 255)
 
-    def test_sixteen_bit_greyscale_keeps_its_lines(self):
-        img = Image.new("I", (100, 100), 60000)
-        ImageDraw.Draw(img).line((10, 50, 90, 50), fill=1000, width=3)
-        buf = io.BytesIO()
-        img.save(buf, "PNG")
-        src = Image.open(io.BytesIO(buf.getvalue()))
-        self.assertTrue(src.mode.startswith("I"), src.mode)
-        line, _ = prep_drawing.prep(src)
-        self.assertEqual(line.getpixel((50, 50)), 0, "the line survives")
-        self.assertEqual(line.getpixel((50, 10)), 255)
-        self.assertEqual(overlay_check.check(src, src.copy())[2], 1.0)
-
-    def test_low_contrast_high_bit_drawings_keep_their_lines(self):
-        for mode, bg, ink in (("I", 4010, 3900), ("F", 0.9, 0.2)):
-            with self.subTest(mode=mode):
-                src = Image.new(mode, (100, 100), bg)
-                ImageDraw.Draw(src).line((10, 50, 90, 50), fill=ink, width=3)
-                line, _ = prep_drawing.prep(src)
-                self.assertEqual(line.getpixel((50, 50)), 0, "the line survives")
-                self.assertEqual(line.getpixel((50, 10)), 255)
-                self.assertEqual(overlay_check.check(src, src.copy())[2], 1.0)
-
-    def test_sixteen_bit_colour_key_is_refused(self):
-        img = Image.new("I", (100, 100), 60000)
-        ImageDraw.Draw(img).line((10, 50, 90, 50), fill=1000, width=3)
-        buf = io.BytesIO()
-        img.save(buf, "PNG", transparency=60000)
-        src = Path(tempfile.mkdtemp()) / "keyed.png"
-        src.write_bytes(buf.getvalue())
-        self.assertIn("transparency", Image.open(src).info)
-        err = io.StringIO()
-        with redirect_stderr(err), redirect_stdout(io.StringIO()):
-            self.assertEqual(prep_drawing.main([str(src), str(src.with_name("out.png"))]), 1)
-            self.assertEqual(overlay_check.main([str(src), str(src), str(src.parent / "ov")]), 1)
-        self.assertIn("transparent colour key", err.getvalue())
+    def test_high_bit_images_are_refused(self):
+        for mode, bg in (("I", 60000), ("F", 0.9)):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "8-bit"):
+                prep_drawing.prep(Image.new(mode, (20, 20), bg))
+        d = Path(tempfile.mkdtemp())
+        files = {"grey16.png": png16(0, 1, b"\xea\x60"), "rgb16.png": png16(2, 3, b"\x30\x39\x5b\xa0\x87\x07"),
+                 "rgb16-key.png": png16(2, 3, b"\x30\x39\x5b\xa0\x87\x07", trns=b"\x30\x39\x5b\xa0\x87\x07")}
+        for name, data in files.items():
+            src = d / name
+            src.write_bytes(data)
+            Image.open(src).load()  # a valid PNG
+            with self.subTest(name):
+                err = io.StringIO()
+                with redirect_stderr(err), redirect_stdout(io.StringIO()):
+                    self.assertEqual(prep_drawing.main([str(src), str(d / "out.png")]), 1)
+                    self.assertEqual(overlay_check.main([str(src), str(src), str(d / "ov")]), 1)
+                self.assertEqual(err.getvalue().count("export the drawing as an 8-bit PNG"), 2, err.getvalue())
+        self.assertFalse((d / "out.png").exists())
 
     def test_missing_source(self):
         self.assertEqual(quiet(prep_drawing.main, ["/nonexistent.png", "/tmp/x.png"]), 1)
@@ -321,6 +317,16 @@ class GeminiRender(unittest.TestCase):
                 rec.unlink()
                 self.assertEqual(rc, 1)
                 call.assert_not_called()
+
+    def test_occupied_record_path_is_refused_before_the_call(self):
+        out = Path(self.t) / "pass.png"
+        Path(f"{out}.json").mkdir()
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k"}), \
+                mock.patch.object(gemini_render, "call") as call, redirect_stderr(io.StringIO()):
+            rc = gemini_render.main([str(out), "--prompt", "p"])
+        self.assertEqual(rc, 1)
+        call.assert_not_called()
+        self.assertFalse(out.exists())
 
     def test_record_hashes_the_bytes_that_were_sent(self):
         out = Path(self.t) / "pass.png"

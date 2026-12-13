@@ -38,7 +38,7 @@ uv run "$S/prep_drawing.py" elevation.png work/linework.png \
 
 - `--crop` keeps one view; `--mask` (repeatable, source coordinates) blanks title blocks, dimension strings and legends the model would otherwise render as objects.
 - `work/linework.png` is black lines on white: the reference image, and the input to a control model's own Canny or lineart preprocessor. `work/edges.png` is a thresholded edge map, white on black, for a quick look; condition a control pipeline on its own preprocessor's output, not on this file.
-- 16-bit and float greyscale drawings are stretched from their own darkest to lightest value; 16-bit colour is read at 8 bits. A 16-bit image with a transparent colour key is refused: export it with an alpha channel or at 8 bits.
+- 16-bit and float images are refused (here and in `overlay_check.py`): export the drawing as an 8-bit PNG or JPEG.
 - Raise `--threshold` (default 200) for faint pencil scans; lower it when hatching survives as grey mush.
 - `--despeckle N` removes every dark mark thinner than N px, rounded up to odd, and that includes thin lines. Use it only on scans whose lines are thicker than N; open the linework afterwards.
 

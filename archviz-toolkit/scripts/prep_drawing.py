@@ -16,6 +16,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
+from drawing_image import flatten, open_drawing  # noqa: E402  (sibling script)
+
 
 def box(text):
     vals = [int(v) for v in text.split(",")]
@@ -23,22 +25,6 @@ def box(text):
         raise argparse.ArgumentTypeError("expected x0,y0,x1,y1")
     return tuple(vals)
 
-
-def flatten(img):
-    """Composite transparency onto white; a CAD export's transparent background would otherwise read as black."""
-    if img.mode.startswith("I") or img.mode == "F":  # high-bit greyscale: Pillow's own 8-bit conversion clips above 255
-        if "transparency" in img.info:  # the key is a high-bit value, so it cannot survive the rescale
-            raise ValueError("a 16-bit image with a transparent colour key; export it with an alpha channel or at 8 bits")
-        img = img.convert("F")
-        lo, hi = img.getextrema()  # stretch the image's own range: a faint scan may use a sliver of 0-65535
-        if hi <= lo:
-            return Image.new("L", img.size, 255)
-        s = 255 / (hi - lo)
-        img = img.point(lambda v: v * s - lo * s).convert("L")
-    if img.mode in ("RGBA", "LA") or "transparency" in img.info:  # alpha, palette or PNG colour-key transparency
-        img = img.convert("RGBA")
-        return Image.alpha_composite(Image.new("RGBA", img.size, "white"), img).convert("RGB")
-    return img
 
 
 def prep(img, crop=None, masks=(), threshold=200, min_size=0):
@@ -78,9 +64,9 @@ def main(argv=None):
         print(f"prep_drawing: no such file: {a.src}", file=sys.stderr)
         return 1
     try:
-        line, edges = prep(Image.open(a.src), a.crop, a.mask, a.threshold, a.despeckle)
+        line, edges = prep(open_drawing(a.src), a.crop, a.mask, a.threshold, a.despeckle)
     except ValueError as e:
-        print(f"prep_drawing: {a.src}: {e}", file=sys.stderr)
+        print(f"prep_drawing: {e}", file=sys.stderr)
         return 1
     a.out.parent.mkdir(parents=True, exist_ok=True)
     line.save(a.out)

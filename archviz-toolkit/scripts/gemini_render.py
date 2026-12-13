@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -107,9 +108,11 @@ def main(argv=None):
             print(f"gemini_render: no such file: {path}", file=sys.stderr)
             return 1
     record = Path(f"{a.out}.json")
-    # A link would make the record write land on the image (or anywhere else); refuse before the paid call.
-    if a.out.is_symlink() or record.is_symlink() or (a.out.exists() and record.exists() and a.out.samefile(record)):
-        print(f"gemini_render: {a.out} or {record} is a link; write to plain new files", file=sys.stderr)
+    # Both outputs must be writable plain files before the paid call: a link would land the record on the image,
+    # and a directory would leave an image without its record.
+    if any(p.is_symlink() or (p.exists() and not p.is_file()) for p in (a.out, record)) \
+            or (a.out.exists() and record.exists() and a.out.samefile(record)):
+        print(f"gemini_render: {a.out} or {record} is a link or not a file; write to plain new files", file=sys.stderr)
         return 1
     inputs = [p for p, _ in a.image] + ([a.prompt_file] if a.prompt_file else [])
     # samefile compares file identity, so hard links, symlinks and case-insensitive aliases all count.
@@ -158,9 +161,7 @@ def main(argv=None):
     except binascii.Error as e:
         print(f"gemini_render: response image is not valid base64 ({e}); interaction {resp.get('id')}", file=sys.stderr)
         return 1
-    a.out.parent.mkdir(parents=True, exist_ok=True)
-    a.out.write_bytes(png)
-    record = {
+    meta = {
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "output": str(a.out), "model": a.model, "api_revision": API_REVISION, "endpoint": ENDPOINT,
         "aspect": a.aspect, "size": a.size, "interaction_id": resp.get("id"),
@@ -168,7 +169,22 @@ def main(argv=None):
                    for i, ((p, r), h) in enumerate(zip(a.image, hashes), 1)],
         "prompt": text,
     }
-    Path(f"{a.out}.json").write_text(json.dumps(record, indent=2) + "\n")
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    # Stage both files, then move them into place, so a failed write leaves neither half.
+    staged = []
+    try:
+        for dest, data in ((a.out, png), (record, (json.dumps(meta, indent=2) + "\n").encode())):
+            fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.")
+            staged.append((Path(tmp), dest))
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+        for tmp, dest in staged:
+            os.replace(tmp, dest)
+    except OSError as e:
+        for tmp, _ in staged:
+            tmp.unlink(missing_ok=True)
+        print(f"gemini_render: could not write {a.out} and its record ({e}); interaction {resp.get('id')}", file=sys.stderr)
+        return 1
     print(f"wrote {a.out} and {a.out}.json")
     return 0
 
