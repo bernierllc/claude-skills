@@ -1,5 +1,6 @@
 """Shared by prep_drawing.py and overlay_check.py: open a drawing and flatten its transparency."""
 import os
+import unicodedata
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -25,8 +26,11 @@ def same_file(a, b):
     """True when two paths would name one file: through symlinks, hard links and a case-insensitive disk."""
     if os.path.exists(a) and os.path.exists(b):
         return os.path.samefile(a, b)
-    # shortcut: two new names that differ only in case count as one, which refuses a rare valid pair on a case-sensitive disk.
-    return str(Path(a).resolve()).casefold() == str(Path(b).resolve()).casefold()
+    if os.path.exists(a) or os.path.exists(b):
+        return False  # the disk already said: an alias of an existing file exists too
+    # shortcut: two new names that differ only in case or Unicode form count as one, which refuses a rare valid pair on a case-sensitive disk.
+    key = lambda p: unicodedata.normalize("NFC", str(Path(p).resolve())).casefold()  # noqa: E731
+    return key(a) == key(b)
 
 
 def open_drawing(path):

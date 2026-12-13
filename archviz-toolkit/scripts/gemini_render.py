@@ -208,10 +208,11 @@ def publish(a, body, key, hashes, text, out_fh, rec_fh):
     try:
         resp = call(body, key)
     except urllib.error.HTTPError as e:
-        try:
-            why = e.read().decode(errors="replace")[:2000]
-        except (OSError, http.client.HTTPException) as body_err:  # the error body itself was cut off
-            why = f"(body unreadable: {type(body_err).__name__})"
+        with e:
+            try:
+                why = " ".join(e.read().decode(errors="replace").split())[:2000]  # one line, however the JSON is indented
+            except (OSError, http.client.HTTPException) as body_err:  # the error body itself was cut off
+                why = f"(body unreadable: {type(body_err).__name__})"
         print(f"gemini_render: HTTP {e.code}: {why}", file=sys.stderr)
         return 1
     except urllib.error.URLError as e:

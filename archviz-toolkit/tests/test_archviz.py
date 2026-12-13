@@ -254,8 +254,19 @@ class PrepDrawingEdges(unittest.TestCase):
         with Image.open(self.src) as im:
             self.assertEqual(im.size, (400, 300), "source untouched")
 
+    def test_case_and_unicode_rules_for_output_names(self):
+        same, nfc, nfd = drawing_image.same_file, "fa\u00e7ade.png", "fac\u0327ade.png"
+        self.assertTrue(same(self.t / nfc, self.t / nfd), "two new names in composed and decomposed form")
+        self.assertTrue(same(self.t / "new.png", self.t / "NEW.png"))
+        if not (self.t / "ELEV.png").exists():  # a case-sensitive disk: an existing file and a new case variant differ
+            self.assertFalse(same(self.src, self.t / "ELEV.png"))
+
     def test_despeckle_has_no_hidden_ceiling(self):
-        self.assertEqual(quiet(prep_drawing.main, [str(self.src), str(self.t / "l.png"), "--despeckle", "500"]), 0)
+        self.assertEqual(quiet(prep_drawing.main, [str(self.src), str(self.t / "l.png"), "--despeckle", "500",
+                                                   "--edges", str(self.t / "e.png")]), 0)
+        with Image.open(self.t / "l.png") as line, Image.open(self.t / "e.png") as edges:
+            self.assertEqual(line.getextrema(), (255, 255), "a window wider than the image removes every mark")
+            self.assertEqual(edges.getextrema(), (0, 0))
 
     def test_oversized_scan_fails_with_a_message(self):
         err = io.StringIO()
@@ -372,9 +383,17 @@ class GeminiRender(unittest.TestCase):
                 self.assertEqual(len(err.strip().splitlines()), 1, err)
                 self.assertFalse(Path(self.t, "o.png").exists())
 
+    def test_pretty_printed_http_error_is_one_closed_line(self):
+        body = b'{\n  "error": {\n    "code": 429,\n    "message": "quota exhausted"\n  }\n}\n'
+        boom = urllib.error.HTTPError("u", 429, "busy", {}, io.BytesIO(body))
+        rc, err, _ = self.run_main([str(Path(self.t, "o.png")), "--prompt", "p"], side_effect=boom)
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
+        self.assertIn("quota exhausted", err)
+        self.assertTrue(boom.fp.closed, "the response is closed, not left to the garbage collector")
+
     def test_http_error_with_a_truncated_body_exits_1_on_one_line(self):
         boom = urllib.error.HTTPError("u", 503, "busy", {}, None)
-        self.addCleanup(boom.close)  # else its ResourceWarning lands in a later test's stderr
         with mock.patch.object(boom, "read", side_effect=http.client.IncompleteRead(b"x")):
             rc, err, _ = self.run_main([str(Path(self.t, "o.png")), "--prompt", "p"], side_effect=boom)
         self.assertEqual(rc, 1)
@@ -818,6 +837,15 @@ class BlenderClayDepth(unittest.TestCase):
         self.assertNotEqual(rec["ifc_x_axis"], [1.0, 0.0], "Bonsai turned the model")
         with Image.open(self.t / "turned/depth.png") as d:
             self.assertGreater(d.convert("L").getextrema()[1], 0, "the camera sees the wall")
+        self.assertNotIn("ifc_coordinates", rec, "the record is in Blender coordinates")
+        moved = [a - b for a, b in zip(cam["location"], rec["ifc_offset_m"])]
+        self.assertGreater(max(abs(a - b) for a, b in zip(moved, rec["location"])), 1,
+                           "the camera was turned with the model, not only shifted")
+        # camera.json replays to the same view.
+        r = run_blender("--model", str(ifc), "--camera", str(self.t / "turned/camera.json"), "--out", str(self.t / "turned2"))
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        with Image.open(self.t / "turned/depth.png") as a, Image.open(self.t / "turned2/depth.png") as b:
+            self.assertLessEqual(ImageChops.difference(a.convert("L"), b.convert("L")).getextrema()[1], 2)
 
     def test_fractional_camera_values_round_trip(self):
         cam = dict(json.loads((FIXTURES / "camera.json").read_text()), shift_x=0.12345678)
@@ -1317,6 +1345,19 @@ b.Visibility = False
         r = self.export(self.t / "garbage.obj")
         self.assertNotEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
         self.assertFalse((self.t / "garbage.obj").exists())
+
+    def test_a_broken_object_in_a_hidden_part_does_not_block_the_export(self):
+        self.build("hiddenbroken", """
+part = doc.addObject("App::Part", "Old")
+b = doc.addObject("Part::Box", "B"); part.addObject(b)
+c = doc.addObject("Part::Cut", "Cut"); c.Base = b; c.Tool = None; part.addObject(c)
+b.Visibility = False; part.Visibility = False
+doc.addObject("Part::Box", "Keep")
+""")
+        out = self.t / "hiddenbroken.obj"
+        r = self.export(out)
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        self.assertIn("v ", out.read_text())
 
     def test_ifc_leaves_hidden_roots_out(self):
         self.build("hidden", """

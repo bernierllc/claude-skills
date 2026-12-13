@@ -32,7 +32,7 @@ def main():
         fail(f"no such file: {src}")
     doc = FreeCAD.openDocument(os.path.abspath(src))
     doc.recompute()
-    broken = [o.Label for o in doc.Objects if "Invalid" in o.State and o.Visibility]
+    broken = [o.Label for o in doc.Objects if "Invalid" in o.State and o.Visibility and not in_hidden_container(o)]
     if broken:  # a failed recompute leaves the shape stale or empty: the export would not match the model
         fail(f"these visible objects fail to recompute; fix them in FreeCAD first: {', '.join(broken)}")
     out = os.path.abspath(out)
@@ -47,6 +47,11 @@ def main():
         export(doc, ext, os.path.join(tmp, os.path.basename(out)), out)
     finally:
         shutil.rmtree(tmp)
+
+
+def in_hidden_container(o):
+    """A child keeps its own Visibility when its group or App::Part is hidden; the export leaves it out all the same."""
+    return any(not p.Visibility for p in o.InListRecursive if p.hasExtension("App::GroupExtension"))
 
 
 def visible_shapes(objs, seen):

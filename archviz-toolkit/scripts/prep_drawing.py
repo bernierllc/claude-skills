@@ -57,9 +57,12 @@ def prep(img, crop=None, masks=(), threshold=200, min_size=0, invert=False):
     if min_size:
         # Morphological opening: removes every dark mark thinner than k px, thin lines included.
         k = min_size | 1
-        # Pad with white so marks at the border are judged against paper, not against the edge pixels.
-        pad = ImageOps.expand(line, k, fill=255).filter(ImageFilter.MaxFilter(k)).filter(ImageFilter.MinFilter(k))
-        line = pad.crop((k, k, k + line.width, k + line.height))
+        if k > min(line.size):  # no k x k square fits, so every mark goes; the filters would take minutes
+            line = Image.new("L", line.size, 255)
+        else:
+            # Pad with white so marks at the border are judged against paper, not against the edge pixels.
+            pad = ImageOps.expand(line, k, fill=255).filter(ImageFilter.MaxFilter(k)).filter(ImageFilter.MinFilter(k))
+            line = pad.crop((k, k, k + line.width, k + line.height))
     edges = ImageOps.invert(line).filter(ImageFilter.FIND_EDGES).point(lambda p: 255 if p > 0 else 0)
     return line, edges
 
