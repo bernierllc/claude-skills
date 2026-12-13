@@ -31,7 +31,7 @@ uv run -q "$d/scripts/check_diagrams.py"   # or: pipx run "$d/scripts/check_diag
 ```
 
 - No arguments: every diagram in the whole repo you are in (files git tracks plus untracked, not-ignored ones), even when run from a subdirectory. The checker skips its own test fixtures. Pass paths (for example `docs`) to narrow it.
-- Markdown is parsed as CommonMark (markdown-it-py, which `uv run`/`pipx run` installs from the script's inline metadata), so fences in list items and blockquotes count, and a fence inside another code block, an indented code block or an HTML comment does not. An unclosed diagram fence is a failure.
+- Markdown is parsed as CommonMark (markdown-it-py, which `uv run`/`pipx run` installs from the script's inline metadata), so fences in list items and blockquotes count, and a fence inside another code block, an indented code block or an HTML comment does not. An unclosed diagram fence is a failure, even where CommonMark would close it at the end of a list item or blockquote: the check is stricter than CommonMark there.
 - The check renders into a temporary directory and keeps nothing; it never writes into the repo.
 - Exit 0 all compiled; 1 a diagram failed (`FAIL path:line` with the renderer's parse error); 2 a usage error (a path that does not exist, no path outside a git repo, markdown-it-py missing) or a renderer is missing (never a pass).
 
@@ -43,6 +43,8 @@ For a host that cannot render the source (D2 anywhere, Mermaid outside GitHub/Gi
 d2 docs/architecture/deploy.d2 docs/architecture/deploy.svg
 mmdc -i docs/architecture/seq.mmd -o docs/architecture/seq.svg
 ```
+
+For a diagram fenced in Markdown: `mmdc` takes the Markdown file itself (`mmdc -i docs/architecture.md -o docs/architecture.md.out.md` writes one SVG per Mermaid fence and a copy of the Markdown that links them); for D2, copy the fence body into a `.d2` file in the same directory as the Markdown, so relative imports still resolve, and render that.
 
 A D2 file with layers, scenarios or steps writes a directory with one SVG per board. Re-render whenever the source changes.
 
@@ -61,7 +63,8 @@ CI runners do not have your skills installed, so commit a copy of the checker (o
 
 ```bash
 d="$(git rev-parse --show-toplevel 2>/dev/null)/.claude/skills/diagrams-as-code"; [ -d "$d" ] || d="$HOME/.claude/skills/diagrams-as-code"
-mkdir -p scripts && cp "$d/scripts/check_diagrams.py" scripts/check_diagrams.py
+root="$(git rev-parse --show-toplevel)"
+mkdir -p "$root/scripts" && cp "$d/scripts/check_diagrams.py" "$root/scripts/check_diagrams.py"
 ```
 
 Then add a job that installs only the renderers your diagrams use and runs it, so a broken diagram fails the PR instead of the docs site:

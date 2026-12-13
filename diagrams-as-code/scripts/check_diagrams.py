@@ -45,10 +45,14 @@ class UsageError(Exception):
     pass
 
 
-def git(*args: str) -> str:
-    r = subprocess.run(["git", *args], capture_output=True, text=True)
+def git(*args: str) -> bytes:
+    # Bytes, not text mode: universal newlines would rewrite a \r at the end of a path.
+    try:
+        r = subprocess.run(["git", *args], capture_output=True)
+    except OSError as e:
+        raise UsageError(f"could not run git: {e}") from None
     if r.returncode != 0:
-        raise UsageError(f"git {args[0]} failed: {r.stderr.strip()}")
+        raise UsageError(f"git {args[0]} failed: {os.fsdecode(r.stderr).strip()}")
     return r.stdout
 
 
@@ -64,9 +68,9 @@ def find_files(paths: list[str]) -> list[Path]:
         top = git("rev-parse", "--show-toplevel")
     except UsageError as e:
         raise UsageError(f"not in a git repo and no PATH given ({e})") from None
-    root = Path(top[:-1] if top.endswith("\n") else top)  # only git's terminator: a path may end in a space
+    root = Path(os.fsdecode(top[:-1] if top.endswith(b"\n") else top))  # only git's terminator: a path may end in a space
     listed = git("-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-    files = (root / f for f in listed.split("\0") if f)
+    files = (root / os.fsdecode(f) for f in listed.split(b"\0") if f)
     # A tracked file deleted in the working tree has nothing to check.
     return [f for f in files if f.is_file() and OWN_FIXTURES not in f.resolve().parents]
 
@@ -79,7 +83,7 @@ def extract(path: Path, md) -> list[tuple[str, int, str | None]]:
     if suffix not in MARKDOWN:
         return []
     text = path.read_text(encoding="utf-8")
-    lines = text.splitlines()
+    lines = re.split(r"\r\n?|\n", text)  # markdown-it's line breaks; splitlines() also splits on U+2028 etc.
     found: list[tuple[str, int, str | None]] = []
     for t in md.parse(text):
         lang = (t.info.split() or [""])[0].lower() if t.type == "fence" else ""
@@ -88,7 +92,11 @@ def extract(path: Path, md) -> list[tuple[str, int, str | None]]:
         start, end = t.map
         # CommonMark closes an unclosed fence at the end of its container; for a diagram that is a
         # broken document (the rest of the section became diagram text), so report it.
-        closed = end - start >= 2 and lines[end - 1].lstrip(" \t>").startswith(t.markup)
+        # CommonMark closer: the fence character, at least as many as the opener, then only blanks.
+        # shortcut: container prefix is stripped loosely (any leading blanks/>), so a 4+-space-indented
+        # closer on a container's last line counts as closed; parse indentation if that ever matters.
+        closer = re.escape(t.markup[0]) + "{%d,}[ \t]*" % len(t.markup)
+        closed = end - start >= 2 and re.fullmatch(closer, lines[end - 1].lstrip(" \t>")) is not None
         found.append((lang, start + 1, t.content if closed else None))
     return found
 
