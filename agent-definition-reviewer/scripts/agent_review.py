@@ -43,6 +43,7 @@ OTHER_LINE_BREAKS = re.compile(r"\r(?!$)|[\x85\u2028\u2029]")
 
 
 LINK = object()  # stands in for a .md symlink's content: agent definitions must be regular files
+GEMINI = object()  # stands in for a working-tree file Gemini CLI reaches: noted, never read
 
 
 class FrontmatterError(Exception):
@@ -355,14 +356,40 @@ def decode(data):
 
 
 def in_gemini(rel):
-    """Under a `.gemini` directory, in the path or in the directory it is relative to: the repository root, or the
-    working directory outside git (a checkout of `~/.gemini`, or `~/.gemini/agents` itself)."""
+    """Under a `.gemini` directory by name, in the path or in the directory it is relative to: the repository root, or
+    the working directory outside git (a checkout of `~/.gemini`, or `~/.gemini/agents` itself). Text only, so it reads
+    a commit or the index and the working tree alike; `reached_by_gemini` adds what links lead to on disk."""
     here = GIT_CWD or os.getcwd()
-    if any(part.lower() == ".gemini" for part in Path(rel).parts + Path(here).parts + Path(os.path.realpath(here)).parts):
-        return True
-    # `~/.gemini` may be a link into a dotfiles checkout: a file there is Gemini's however it was reached
-    home = Path(os.path.realpath(Path.home() / ".gemini"))
-    return home in Path(os.path.realpath(Path(here) / rel)).parents
+    return any(part.lower() == ".gemini" for part in Path(rel).parts + Path(here).parts + Path(os.path.realpath(here)).parts)
+
+
+_GEMINI_REACH = None
+
+
+def gemini_reach():
+    """The real paths Gemini CLI reaches from `~/.gemini`: that directory, and everything a link inside its `agents`
+    directory leads to, followed until no new link appears (a dotfiles checkout linked in at any level)."""
+    global _GEMINI_REACH
+    if _GEMINI_REACH is None:
+        home = Path.home() / ".gemini"
+        reach, todo = {os.path.realpath(home)}, [os.path.realpath(home / "agents")]
+        while todo:
+            top = todo.pop()
+            if top in reach:
+                continue
+            reach.add(top)
+            for dirpath, dirs, names in os.walk(top):  # never follows a link itself: each one is queued once
+                for name in dirs + names:
+                    if os.path.islink(os.path.join(dirpath, name)):
+                        todo.append(os.path.realpath(os.path.join(dirpath, name)))
+        _GEMINI_REACH = reach
+    return _GEMINI_REACH
+
+
+def reached_by_gemini(path):
+    """True when a working-tree file is, or is inside, something Gemini CLI reaches from `~/.gemini`."""
+    real = os.path.realpath(path)
+    return any(real == r or real.startswith(r.rstrip(os.sep) + os.sep) for r in gemini_reach())
 
 
 def excluded(rel, patterns):
@@ -540,8 +567,10 @@ def eligibility(rel, base, patterns):
         return "skipped"
     if in_gemini(rel):
         return "gemini"
-    if linked(rel, base):
+    if linked(rel, base):  # before anything resolves a link: a symlink is malformed wherever it leads
         return "link"
+    if reached_by_gemini(base / rel):
+        return "gemini"
     return None if (base / rel).is_file() else "missing"
 
 
@@ -618,7 +647,7 @@ def cmd_check(args):
         for rel in select(args.paths, args.all, root, base):
             why, p, shown = eligibility(rel, base, patterns), base / rel, os.path.relpath(base / rel, cwd)
             if why in ("gemini", "link"):  # noted or reported below, never opened
-                files.append((shown, None if why == "gemini" else LINK, [], rel, []))
+                files.append((shown, GEMINI if why == "gemini" else LINK, [], rel, []))
             elif why is None:  # "missing": a tracked file deleted in the working tree has nothing to check
                 files.append((shown, p.read_bytes(), [], rel, []))
     else:
@@ -627,7 +656,7 @@ def cmd_check(args):
     for path, text, priors, rel, formerly in files:
         if skipped(rel, patterns):
             continue
-        if in_gemini(rel):
+        if text is GEMINI or in_gemini(rel):
             print(f"agent-definition-reviewer: skipped {path}: Gemini CLI rejects frontmatter keys it does not know, "
                   "so it cannot carry a stamp", file=sys.stderr)
             continue

@@ -771,6 +771,38 @@ class TestParsing(Repo):
                 self.assertEqual(r.returncode, 2, r.stderr)
                 self.assertEqual(p.read_text(), AGENT)
 
+    def run_with_home(self, home, *args):
+        env = {**os.environ, "AGENT_REVIEW_TODAY": CACHE_DAY, "HOME": str(home)}
+        return subprocess.run([sys.executable, "-I", str(self.skill / "scripts/agent_review.py"), *args],
+                              cwd=self.root, capture_output=True, text=True, env=env)
+
+    def test_links_inside_home_gemini_agents_are_followed_to_their_end(self):
+        """`~/.gemini` a real directory, its `agents` linked into this repo, and a link there leading further in."""
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / ".gemini").mkdir()
+            first = self.write("config/agents/first.md", AGENT)
+            nested = self.write("team/nested.md", AGENT)
+            os.symlink(self.root / "config/agents", home / ".gemini/agents")
+            os.symlink(self.root / "team", self.root / "config/agents/team")
+            self.write("eng/plain.md", AGENT)
+            for rel, p in (("config/agents/first.md", first), ("team/nested.md", nested)):
+                with self.subTest(rel):
+                    self.assertEqual(self.run_with_home(home, "stamp", rel).returncode, 2)
+                    self.assertEqual(p.read_text(), AGENT)
+                    self.assertIn("Gemini CLI", self.run_with_home(home, "check", rel).stderr)
+            self.assertEqual(self.run_with_home(home, "stamp", "eng/plain.md").returncode, 0, "a file Gemini never reaches")
+
+    def test_a_link_into_home_gemini_is_a_link_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / ".gemini/agents").mkdir(parents=True)
+            (home / ".gemini/agents/x.md").write_text(AGENT)
+            os.symlink(home / ".gemini/agents/x.md", self.root / "alias.md")
+            r = self.run_with_home(home, "check", "alias.md")
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertEqual(r.stdout.split()[0], "malformed")
+
     def test_a_path_below_an_ignored_link_is_never_listed(self):
         """Nothing below a symlink is read while naming the path, so an unreadable target directory cannot crash it."""
         with tempfile.TemporaryDirectory() as outside:
@@ -1146,6 +1178,20 @@ class TestHook(Repo):
         self.git("mv", ".gemini/agents/x.md", ".claude/agents/x.md")
         r = self.run_tool("check", "--staged", "--paths-only")
         self.assertEqual(r.stdout.split(), [".claude/agents/x.md"])
+
+    def test_snapshot_checks_never_ask_the_working_tree_about_gemini(self):
+        """A staged agent stays checked when its working-tree directory is swapped for a link into `~/.gemini`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / ".gemini/agents").mkdir(parents=True)
+            self.write("eng/reviewer.md", AGENT)
+            self.git("add", "eng/reviewer.md")
+            shutil.rmtree(self.root / "eng")
+            os.symlink(home / ".gemini/agents", self.root / "eng")
+            env = {**os.environ, "AGENT_REVIEW_TODAY": CACHE_DAY, "HOME": str(home)}
+            r = subprocess.run([sys.executable, "-I", str(self.skill / "scripts/agent_review.py"), "check", "--staged",
+                                "--paths-only"], cwd=self.root, capture_output=True, text=True, env=env)
+            self.assertEqual(r.stdout.split(), ["eng/reviewer.md"], r.stderr)
 
     def test_hook_runs_from_a_subdirectory(self):
         self.write("eng/reviewer.md", AGENT)
