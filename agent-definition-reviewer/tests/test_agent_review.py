@@ -755,6 +755,37 @@ class TestParsing(Repo):
                 self.assertEqual(p.read_text(), AGENT)
                 self.assertIn("Gemini CLI", self.run_tool("check", "reviewer.md", cwd=cwd).stderr)
 
+    def test_home_gemini_linked_into_a_dotfiles_repo_is_out_of_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, dotfiles = Path(tmp) / "home", Path(tmp) / "dotfiles"
+            (dotfiles / "gemini" / "agents").mkdir(parents=True)
+            home.mkdir()
+            os.symlink(dotfiles / "gemini", home / ".gemini")
+            subprocess.run(["git", "init", "-q", str(dotfiles)], check=True)
+            p = dotfiles / "gemini" / "agents" / "reviewer.md"
+            p.write_text(AGENT)
+            env = {**os.environ, "AGENT_REVIEW_TODAY": CACHE_DAY, "HOME": str(home)}
+            for given in (str(home / ".gemini/agents/reviewer.md"), "gemini/agents/reviewer.md"):
+                r = subprocess.run([sys.executable, "-I", str(self.skill / "scripts/agent_review.py"), "stamp", given],
+                                   cwd=dotfiles, capture_output=True, text=True, env=env)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertEqual(p.read_text(), AGENT)
+
+    def test_a_path_below_an_ignored_link_is_never_listed(self):
+        """Nothing below a symlink is read while naming the path, so an unreadable target directory cannot crash it."""
+        with tempfile.TemporaryDirectory() as outside:
+            private = Path(outside) / "private"
+            private.mkdir()
+            os.symlink(outside, self.root / "alias")
+            (self.root / ".gitignore").write_text("alias\n")
+            private.chmod(0)
+            try:
+                r = self.run_tool("check", "alias/private/reviewer.md")
+            finally:
+                private.chmod(0o700)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertIn("git-ignored", r.stderr)
+
     def test_stamp_leaves_a_stamp_key_line_inside_a_quoted_value_alone(self):
         text = AGENT.replace("description: >\n  Reviews code changes", 'description: "Reviews  \nreviewed_against: code  \n  changes"\nx: >\n  y')
         p = self.write("eng/reviewer.md", text)

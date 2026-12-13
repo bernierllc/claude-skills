@@ -358,8 +358,11 @@ def in_gemini(rel):
     """Under a `.gemini` directory, in the path or in the directory it is relative to: the repository root, or the
     working directory outside git (a checkout of `~/.gemini`, or `~/.gemini/agents` itself)."""
     here = GIT_CWD or os.getcwd()
-    return any(part.lower() == ".gemini"
-               for part in Path(rel).parts + Path(here).parts + Path(os.path.realpath(here)).parts)
+    if any(part.lower() == ".gemini" for part in Path(rel).parts + Path(here).parts + Path(os.path.realpath(here)).parts):
+        return True
+    # `~/.gemini` may be a link into a dotfiles checkout: a file there is Gemini's however it was reached
+    home = Path(os.path.realpath(Path.home() / ".gemini"))
+    return home in Path(os.path.realpath(Path(here) / rel)).parents
 
 
 def excluded(rel, patterns):
@@ -388,7 +391,10 @@ def repo_path(given, base):
     # on a case-insensitive disk `.GEMINI` opens `.gemini`: the rules must see the name the disk has
     cur, spelled = base, []
     for i, part in enumerate(rel.parts):
-        names = [] if cur.is_symlink() or not cur.is_dir() else os.listdir(cur)
+        if cur.is_symlink():  # never look past a link: eligibility reports (or the ignore rules skip) the path
+            spelled += rel.parts[i:]
+            break
+        names = os.listdir(cur) if cur.is_dir() else []
         if names and part not in names:
             disk = [n for n in names if git_spelling(n) == git_spelling(part)] if precomposed() else []
             if len(disk) == 1:  # git lists this name composed; the disk keeps it as created
