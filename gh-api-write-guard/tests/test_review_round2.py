@@ -236,6 +236,15 @@ def test_round8_curl_bypasses_refuse(cmd):
     "K=x; curl -X PUT https://ghe.example/repos/o/r/branches/main/$K -d @x",
     "S=x; curl -X POST https://ghe.example/api/graphql$S -d @q",
     "curl -X PATCH localhost:3000/repos/o/r -d @q",
+    # round 10: a computed segment outside the last one, userinfo and IPv6 scheme-less operands, quoted or spaced words
+    "R=repos/o/r; curl -X PATCH \"https://api.octo.ghe.com/${R}\" -d x=1",
+    "A=repos/o; curl -X PATCH \"https://api.octo.ghe.com/${A}/r\" -d x=1",
+    "A=repos/o; curl -X PATCH \"https://api.octo.ghe.com/x/${A}/r\" -d x=1",
+    "curl -X PATCH u:p=@api.octo.ghe.com/repos/o/r -d x=1",
+    "curl -X PATCH :p@api.octo.ghe.com/repos/o/r -d x=1",
+    "curl -X PATCH '[::1]:3000/repos/o/r' -d x=1",
+    "curl -X PATCH --url '[::1]/repos/o/r' -d x=1",
+    "curl -X PATCH \" https://ghe.corp.example/repos/o/r\" -d x=1",
 ])
 def test_round9_computed_api_paths_refuse(cmd):
     assert check(cmd), cmd
@@ -247,10 +256,10 @@ def test_round9_computed_api_paths_refuse(cmd):
     "curl -X POST -o /tmp/graphql -d x https://example.com/h",
     "curl -X POST -d text=/graphql https://example.com/h",
     "curl -X POST -H 'Referer: /graphql' -d x https://example.com/h",
-    "curl -X POST 'https://hooks.example.com/${ID}' -d x",
+    "curl -X POST 'https://hooks.example.com/services/${ID}' -d x",
     "curl -X POST 'http://[::1]:8080/x' -d x",
     "curl -X POST 'https://example.com/a%20b' -d x",
-    "T=abc; curl -X POST https://hooks.example.com/$T -d x",
+    "T=abc; curl -X POST https://hooks.example.com/services/$T -d x",
 ])
 def test_round9_ordinary_writes_stay_open(cmd):
     assert not check(cmd), cmd

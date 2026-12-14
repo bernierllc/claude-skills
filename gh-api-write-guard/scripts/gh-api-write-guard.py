@@ -813,7 +813,7 @@ CLIENT_URL_BARE = re.compile(r"^((?=[^/]*\w)[\w.-]*\.[\w.-]*(?::\d*)?)(/.*)$")
 
 def _url_operand(w):
     """The URL a word carries: --url=<u> and --expand-url=<u> hold it after the equals sign (GAWG-29)."""
-    return re.sub(r"^--(?:expand-)?url=", "", str(w))
+    return re.sub(r"^--(?:expand-)?url=", "", str(w).strip().strip("'\""))
 
 
 def _client_url_odd(w):
@@ -832,10 +832,17 @@ def _client_url_odd(w):
     api_shaped = re.match(r"(?i)/(?:api|repos|orgs|repositories)/", path) or re.search(r"(?i)/branches/|graphql", path)
     return (not host.isascii() or re.search(r"[%\[\]{}]|//", path) is not None
             or re.search(r"(?:^|/)\.\.?(?:/|$)", path) is not None
-            or (re.search(r"[$`]", path) is not None and api_shaped is not None))
+            or (re.search(r"[$`]", path) is not None and (api_shaped is not None or _computed_outside_last_segment(path))))
 
 
-CLIENT_URL_START = re.compile(r"^(?:[A-Za-z][\w+.-]*://)?\w[^\s/=]*/")
+def _computed_outside_last_segment(path):
+    """GAWG-38: a computed value may be the last path segment (a webhook token); anywhere else it can carry repos/o/r."""
+    segs = path.strip("/").split("/")
+    return len(segs) < 2 or any(re.search(r"[$`]", s) for s in segs[:-1])
+
+
+# optional userinfo, then a host (a name or an IPv6 literal), then a slash (GAWG-39)
+CLIENT_URL_START = re.compile(r"^(?:[A-Za-z][\w+.-]*://)?(?:[^\s/@]*@)?(?:\[[0-9A-Fa-f:.]+\]|\w[^\s/=@]*)(?::\d*)?/")
 
 
 def _client_repo_url(w):
