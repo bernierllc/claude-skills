@@ -813,7 +813,8 @@ CLIENT_URL_BARE = re.compile(r"^((?=[^/]*\w)[\w.-]*\.[\w.-]*(?::\d*)?)(/.*)$")
 
 def _url_operand(w):
     """The URL a word carries: --url=<u> and --expand-url=<u> hold it after the equals sign (GAWG-29)."""
-    return re.sub(r"^--(?:expand-)?url=", "", str(w).strip().strip("'\""))
+    u = re.sub(r"^--(?:expand-)?url=", "", str(w).strip().strip("'\""))
+    return u.strip().strip("'\"").strip()  # the value of --url= may itself carry spaces or quotes (GAWG-43)
 
 
 def _client_url_odd(w):
@@ -836,13 +837,22 @@ def _client_url_odd(w):
 
 
 def _computed_outside_last_segment(path):
-    """GAWG-38: a computed value may be the last path segment (a webhook token); anywhere else it can carry repos/o/r."""
+    """GAWG-38: a computed value may be the last path segment (a webhook token); anywhere else it can carry repos/o/r.
+    Deliberate over-refusal (GAWG-41): /items/$ID/comments on a local API is refused too, because the hook cannot tell the
+    two apart. Known limit: a computed last segment can still expand to ../repos/o/r/..., reachable only on a GitHub
+    Enterprise host with a literal prefix."""
     segs = path.strip("/").split("/")
     return len(segs) < 2 or any(re.search(r"[$`]", s) for s in segs[:-1])
 
 
-# optional userinfo, then a host (a name or an IPv6 literal), then a slash (GAWG-39)
-CLIENT_URL_START = re.compile(r"^(?:[A-Za-z][\w+.-]*://)?(?:[^\s/@]*@)?(?:\[[0-9A-Fa-f:.]+\]|\w[^\s/=@]*)(?::\d*)?/")
+# A URL operand starts a scheme://[userinfo@]host[:port]/ or a scheme-less host/. Userinfo may hold @ and = (GAWG-39, 44).
+# Without a scheme, userinfo counts only before a dotted or bracketed host, so -F name=@dir/repos/o/r and @file operands
+# are not URLs (GAWG-42). A host may be computed ($BASE/repos/o/r, GAWG-45) or an IPv6 literal with a zone id.
+_CLIENT_HOST = r"(?:\[[0-9A-Fa-f:.]+(?:%\w+)?\]|[\w$`][^\s/=@]*)"
+CLIENT_URL_START = re.compile(
+    r"^(?:[A-Za-z][\w+.-]*://(?:[^\s/]*@)?" + _CLIENT_HOST + r"(?::\d*)?/"
+    r"|(?:[^\s/]*@)?(?:\[[0-9A-Fa-f:.]+(?:%\w+)?\]|\w[^\s/=@]*\.[^\s/=@]*)(?::\d*)?/"
+    r"|" + _CLIENT_HOST + r"(?::\d*)?/)")
 
 
 def _client_repo_url(w):

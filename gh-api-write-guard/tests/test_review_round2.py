@@ -245,9 +245,26 @@ def test_round8_curl_bypasses_refuse(cmd):
     "curl -X PATCH '[::1]:3000/repos/o/r' -d x=1",
     "curl -X PATCH --url '[::1]/repos/o/r' -d x=1",
     "curl -X PATCH \" https://ghe.corp.example/repos/o/r\" -d x=1",
+    # round 11: spaces or quotes inside --url=, several @ in userinfo, an IPv6 zone id, a computed host, pinned over-refusals
+    "curl -X PATCH --url=\" ghe.corp.example/repos/o/r\" -d x=1",
+    "curl -X PATCH --url=\" https://ghe.corp.example/repos/o/r\" -d x=1",
+    "curl -X PATCH -d x u@v@ghe.corp.example/repos/o/r",
+    "curl -X PATCH -d x '[fe80::1%25eth0]/repos/o/r'",
+    "curl -X PATCH $BASE/repos/o/r -d x",
+    "curl -X PATCH \"${BASE}/repos/o/r\" -d x",
+    "curl -X POST https://hooks.example.com/${ID} -d x",
+    "curl -X POST http://localhost:3000/items/$ID/comments -d x=1",
 ])
 def test_round9_computed_api_paths_refuse(cmd):
     assert check(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "curl -X POST https://example.com/upload -F archive=@build/repos/o/r",
+    "curl -X POST https://example.com/h --data-binary @work/repos/acme/widgets",
+])
+def test_round11_file_operands_stay_open(cmd):
+    assert not check(cmd), cmd
 
 
 @pytest.mark.parametrize("cmd", [
