@@ -36,6 +36,9 @@ def setup_module(_):
     aec = _stub("aec", '[ "$5" = admin_agent ] && exit 0; exit 1')
     # doppler: drop everything up to `--`, then run the rest like the real one does
     _stub("doppler", 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"')
+    # curl and wget count as sends too: a refused client write must never reach them
+    for client in ("curl", "wget"):
+        _stub(client, f'echo "SEND {client} $*" >> "{SENDS}"')
     write_config(dict(CONFIG, gh_path=gh, aec_path=aec), INSTALL)
     # the hook takes the installation path from the account database, so drive its real main() with that one value moved
     with open(DRIVER, "w") as f:
@@ -78,6 +81,14 @@ def test_the_allowed_create_sends_exactly_once():
     f"{WRAP}gh api -X POST {N}/rulesets --input {PAYLOAD}",
     f"gh repo edit acme-org/widgets --default-branch dev",
     f"curl -X POST -d @{PAYLOAD} https://api.github.com/{N}/rulesets",
+    f"wget --method=PUT --body-file={PAYLOAD} https://api.github.com/{N}/rulesets/1",
+    f"wget --post-file={PAYLOAD} https://api.github.com/{N}/rulesets",
+    f"curl -X PATCH -d'{{\"default_branch\":\"dev\"}}' https://api.github.com/repos/acme-org/widgets",
+    f"curl -sS -d@{PAYLOAD} https://api.github.com/repos/acme-org/widgets",
+    f"curl -X \"$M\" https://api.github.com/repos/acme-org/widgets",
+    f"gh api -X PATCH repos/acme-org/widgets -f default_branch=dev",
+    f"gh api graphql -f 'query=mutation {{ createRuleset(input: {{}}) {{ clientMutationId }} }}'",
+    f"gh api graphql -f \"$F\"",
     f"{WRAP}gh api -X PUT {N}/rulesets/1 --input {PAYLOAD} # ask: {ASK_URL}",
 ])
 def test_refused_forms_send_nothing(command):

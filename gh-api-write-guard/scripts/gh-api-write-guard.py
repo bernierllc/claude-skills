@@ -74,6 +74,7 @@ GH_HINT = re.compile(r"(?i)\bapi\b|\bgh\b|rulesets|environments|/protection|\bor
 BARE_GH = ("gh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh")  # names that mean gh when judging whether args are data
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 NON_CANONICAL = re.compile(r"%|//|(^|/)\.\.?(/|$)")
+MAX_PAYLOAD = 1 << 20  # a ruleset payload is small; the hook reads at most this many bytes
 CWD = os.getcwd()  # main() replaces it with the hook input's cwd, so a relative --input resolves as the shell will
 GRAPHQL_PROTECTED = re.compile(r"(?is)\bmutation\b.*(BranchProtectionRule|Ruleset|Environment)")
 REDIR_OP = re.compile(r"&>>?|<<<|<<-?|<>|[<>]&-?|>>|>\||[<>]")
@@ -276,7 +277,9 @@ def _lex(cmd, i, in_sub, subs):
                             break
                 heredocs.clear()
             continue
-        add(c, split=c == "{")  # brace expansion {a,b} makes several words (round-6 redesign)
+        # brace expansion {a,b} makes several words (round-6 redesign); an unquoted glob character may match files,
+        # so the word the program sees is unknowable here (GAWG-02)
+        add(c, dyn=c in "*?[", split=c == "{")  # glob: dynamic but not split, so a jq filter like .[].name still reads
         i += 1
     if in_sub:
         raise ValueError("unbalanced $(")
@@ -476,22 +479,55 @@ def _write_grant(line):
     raise OSError(f"unreadable ACL entry {line!r}")
 
 
+def _trust_chain(path):
+    """Every path whose owner or mode decides who can change what `path` resolves to: the path, each directory above
+    it, and each symlink met on the way with the directories of its target, one hop at a time (GAWG-04)."""
+    chain = []
+
+    def add(p):
+        while True:
+            if p not in chain:
+                chain.append(p)
+            q = os.path.dirname(p)
+            if q == p:
+                return
+            p = q
+
+    add(path)
+    cur, pending, hops = os.sep, [x for x in path.split(os.sep) if x], 0
+    while pending:
+        part = pending.pop(0)
+        if part == ".":
+            continue
+        if part == "..":
+            cur = os.path.dirname(cur)
+            continue
+        nxt = os.path.join(cur, part)
+        if os.path.islink(nxt):
+            hops += 1
+            if hops > 40:
+                raise OSError("too many symbolic links")
+            add(nxt)
+            target = os.readlink(nxt)
+            if os.path.isabs(target):
+                cur = os.sep
+            pending = [x for x in target.split(os.sep) if x] + pending
+            continue
+        cur = nxt
+        add(cur)
+    return chain
+
+
 def untrusted_reason(path):
     """None when path is an absolute, normalized path whose file and every directory above it (followed lexically
     and through symlinks) is owned by root or the current user, has no group/other write bit and no write-granting
     ACL entry. Otherwise the reason. Known limit: a process running as the same user can replace the hook itself."""
     if not os.path.isabs(path) or os.path.normpath(path) != path:
         return f"{path} is not an absolute, normalized path"
-    chain = []
-    for start in (path, os.path.realpath(path)):
-        cur = start
-        while True:
-            if cur not in chain:
-                chain.append(cur)
-            parent = os.path.dirname(cur)
-            if parent == cur:
-                break
-            cur = parent
+    try:
+        chain = _trust_chain(path)
+    except OSError as e:
+        return f"{path} cannot be resolved ({type(e).__name__})"
     for p in chain:
         try:
             st = os.stat(p)
@@ -509,12 +545,30 @@ def untrusted_reason(path):
     return None
 
 
+PACKAGE_PREFIXES = ("/opt/homebrew", "/usr/local")  # their own .git is the package manager's
+
+
+def _in_work_tree(path):
+    """True when a directory above the resolved path holds .git (a repository file is not an installed binary)."""
+    d = os.path.dirname(os.path.realpath(path))
+    while True:
+        if d not in PACKAGE_PREFIXES and os.path.lexists(os.path.join(d, ".git")):
+            return True
+        parent = os.path.dirname(d)
+        if parent == d:
+            return False
+        d = parent
+
+
 def resolve_binary(configured, system):
     """-> (path, None) or (None, reason). A path the installation file sets is the only candidate: no fallback."""
     reasons = []
     for c in ([configured] if configured else list(system)):
         if not (os.path.isfile(c) and os.access(c, os.X_OK)):
             reasons.append(f"{c} is not an executable file")
+            continue
+        if configured and _in_work_tree(c):
+            reasons.append(f"{c} is inside a git working tree; use an installed binary, not a repository file")
             continue
         why = untrusted_reason(c)
         if why is None:
@@ -602,9 +656,17 @@ def authority_allows(aec, key):
 def payload_is_branch_ruleset(name):
     """The allowance is for branch rulesets: the --input file must parse and say "target": "branch"."""
     try:
-        with open(os.path.join(CWD, os.path.expanduser(name))) as f:
-            data = json.load(f)
-    except (OSError, ValueError) as e:
+        fd = os.open(os.path.join(CWD, os.path.expanduser(name)), os.O_RDONLY | os.O_NONBLOCK)  # a FIFO must not stall the hook
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return False, f"payload {name} is not a regular file"
+            raw = os.read(fd, MAX_PAYLOAD + 1)
+        finally:
+            os.close(fd)
+        if len(raw) > MAX_PAYLOAD:
+            return False, f"payload {name} is larger than {MAX_PAYLOAD} bytes"
+        data = json.loads(raw)
+    except (OSError, ValueError, RecursionError, MemoryError) as e:  # shortcut: a ruleset is small; deep nesting fails closed
         return False, f"payload {name} unreadable ({type(e).__name__})"
     if isinstance(data, dict) and data.get("target") == "branch":
         return True, None
@@ -612,19 +674,8 @@ def payload_is_branch_ruleset(name):
 
 
 def _only_create_args(args):
-    """True for exactly `-X POST|--method POST`, one endpoint and `--input <file>`, in any order; any other flag is no."""
-    flags, positional, k = [], 0, 0
-    while k < len(args):
-        a = args[k]
-        if a in ("-X", "--method", "--input") and k + 1 < len(args):
-            flags.append(a)
-            k += 2
-        elif a.startswith("-"):
-            return False
-        else:
-            positional += 1
-            k += 1
-    return positional == 1 and len(flags) == 2 and "--input" in flags and ("-X" in flags or "--method" in flags)
+    """True only for the literal shape `-X POST <endpoint> --input <file>` (after `api`), in that order (GAWG-02)."""
+    return len(args) == 5 and args[0] == "-X" and args[1] == "POST" and not args[2].startswith("-") and args[3] == "--input"
 
 
 def create_refusal(words, i, method, path, body, uncertain, args, marker, depth, single):
@@ -661,9 +712,6 @@ def create_refusal(words, i, method, path, body, uncertain, args, marker, depth,
     if m is None or m.group(1) != cfg["owner"]:
         return f"the repository owner must be {cfg['owner']}"
     name = str(body[0][1])
-    ok, why = payload_is_branch_ruleset(name)
-    if not ok:
-        return why
     if not marker:
         return "the command line must end with `# ask: <direct URL of the open ask issue>`"
     gh, why = resolve_binary(cfg.get("gh_path"), SYSTEM_GH)
@@ -671,6 +719,9 @@ def create_refusal(words, i, method, path, body, uncertain, args, marker, depth,
         return f"gh is not trusted: {why}"
     pair = f"ruleset: {m.group(1)}/{m.group(2)} {os.path.basename(name)}"
     ok, why = ask_verified(str(marker), cfg, gh, pair)
+    if not ok:
+        return why
+    ok, why = payload_is_branch_ruleset(name)  # only after the ask is verified: nothing is opened for an unasked create
     if not ok:
         return why
     aec, why = resolve_binary(cfg.get("aec_path"), SYSTEM_AEC)
@@ -716,8 +767,10 @@ def violations(cmd, depth=0):
     return found
 
 
-CURL_WRITE_FLAGS = re.compile(r"^(-d|-F|-T|--data(-\w+)?|--json|--form|--upload-file|--post-data|--post-file|--body-data|--body-file)(=|$)")
-CURL_OPAQUE_FLAGS = re.compile(r"^(-T|--upload-file|--body-file|--post-file)(=|$)")
+# A short cluster may carry the option and its value (-d<value>, -sSd, -Fname=x), so any -d/-F/-T letter counts (GAWG-01).
+CURL_WRITE_FLAGS = re.compile(r"^(?:-[A-Za-z0-9]*[dFT]|(?:--data(?:-\w+)?|--json|--form|--upload-file|--post-data|--post-file|--body-data|--body-file)(?:=|$))")
+CURL_OPAQUE_FLAGS = re.compile(r"^(?:-T|(?:--upload-file|--body-file|--post-file)(?:=|$))")
+CURL_ATTACHED_FILE = re.compile(r"^-[A-Za-z0-9]*[dFT](?:@|-$)")
 CLIENT_REPO_URL = re.compile(r"(?:^|/)(repos/[^/\s?#]+/[^/\s?#]+|graphql)/?(?:[?#].*)?$")
 
 
@@ -739,8 +792,10 @@ def client_write_refusals(words):
     has_body = any(CURL_WRITE_FLAGS.match(w) for w in words)
     ruleset = re.search(r"(?i)rulesets", text) is not None
     if method and method[1]:
-        return (["a curl/wget method computed at run time near a ruleset path cannot be inspected; run the literal command"]
-                if ruleset else [])
+        if ruleset or any(CLIENT_REPO_URL.search(w) for w in words):
+            return ["a curl/wget method computed at run time near a repository or GraphQL URL cannot be inspected; "
+                    "run the literal command"]
+        return []
     verb = method[0].upper() if method else None
     write = has_body or verb not in (None, "GET", "HEAD")
     if not write:
@@ -754,7 +809,7 @@ def client_write_refusals(words):
         return []
     opaque = False
     for k, w in enumerate(words[1:], 1):
-        if w.startswith("@") or w == "-" or "=@" in w or CURL_OPAQUE_FLAGS.match(w):
+        if w.startswith("@") or w == "-" or "=@" in w or CURL_OPAQUE_FLAGS.match(w) or CURL_ATTACHED_FILE.match(w):
             opaque = True
         if w.dynamic and (CURL_WRITE_FLAGS.match(w) or CURL_WRITE_FLAGS.match(words[k - 1])):  # a body built at run time
             opaque = True
@@ -836,6 +891,8 @@ def check_command(command, depth, single):
     if path.dynamic or NON_CANONICAL.search(path):
         return found + [f"{method} {path}: a write endpoint must be literal and canonical"]
     if RULESET_COLLECTION.match(path) and method in ("POST", "?"):
+        if any(isinstance(x, Redir) for x in command):
+            return found + [f"{method} {path} (a repository ruleset): redirections are not allowed on a create"]
         why = create_refusal(words, i, method, path, body, uncertain, args, marker, depth, single)
         return found if why is None else found + [f"{method} {path} (a repository ruleset): {why}"]
     if REPO_ROOT.match(path):
@@ -843,8 +900,10 @@ def check_command(command, depth, single):
         return found + ([f"{method} {path}: {why}"] if why else [])
     if path == "graphql":
         queries = [v for f, v in body if f != "--input" and v.startswith("query=")]
+        # a field whose name is computed at run time could be `query` (GAWG-01)
         if any(f == "--input" or (f in ("-F", "--field") and "=@" in v) for f, v in body) \
-                or any(q.dynamic for q in queries):
+                or any(q.dynamic for q in queries) \
+                or any(v.dynamic and not re.match(r"^[A-Za-z_]\w*=", v) for f, v in body if f != "--input"):
             found.append("graphql query from a file, stdin or a variable cannot be inspected")
         elif any(GRAPHQL_PROTECTED.search(q) for q in queries):
             found.append(f"{method} graphql mutation on branch protection/rulesets/environments")
@@ -870,7 +929,11 @@ def main():
         return 0
     global CWD
     CWD = data.get("cwd") or CWD
-    found = violations(cmd)
+    try:
+        found = violations(cmd)
+    except Exception as e:  # shortcut: any parser failure on a command that mentions gh api, curl or wget fails closed (GAWG-03)
+        found = [f"the command could not be inspected ({type(e).__name__})"] if re.search(
+            r"\bapi\b|\b(curl|wget)\b|\brepo\s+edit\b", cmd) else []
     if not found:
         return 0
     sys.stderr.write(

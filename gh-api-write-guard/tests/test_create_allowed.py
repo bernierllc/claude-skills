@@ -4,6 +4,7 @@ import copy
 import json
 import os
 import shlex
+from unittest import mock
 
 import pytest
 from guardlib import (ASK_URL, AEC_STUB, CONFIG, CONFIG_FILE, FIX, GH_STUB, ISSUE, MARKED, N, WRAP, G, calls, check,
@@ -183,10 +184,11 @@ def test_hook_does_not_find_gh_or_aec_through_path():
     try:
         for p in (G.SYSTEM_GH, G.SYSTEM_AEC):
             assert shadow not in p
-        cmd = MARKED
-        result = check(cmd, config=bare)
+        # no fixed-list gh or aec exists in this test, so the real one on this machine is never run
+        with mock.patch.object(G, "SYSTEM_GH", (os.path.join(FIX, "no-such-gh"),)), \
+                mock.patch.object(G, "SYSTEM_AEC", (os.path.join(FIX, "no-such-aec"),)):
+            result = check(MARKED, config=bare)
     finally:
         os.environ["PATH"] = old
     assert not os.path.exists(os.path.join(FIX, "evil.log"))
-    if not any(os.path.isfile(p) for p in G.SYSTEM_GH):
-        assert result, "no trusted gh on this machine: the create must refuse"
+    assert result and "gh is not trusted" in " ".join(result), "no trusted gh: the create must refuse"
