@@ -172,6 +172,23 @@ def test_curl_wget_write_by_destination_refuses(cmd):
     assert check(cmd)
 
 
+# Round 6: curl 8.3 expand-* options, an empty port, scheme-less computed hosts, a leading space
+@pytest.mark.parametrize("cmd", [
+    "curl --expand-request DELETE https://api.github.com/repos/o/r/rulesets/1",
+    "curl --expand-request=DELETE https://api.github.com/repos/o/r/rulesets/1",
+    "curl --expand-data x=1 https://api.github.com/repos/o/r",
+    "curl --expand-json '{}' https://api.github.com/repos/o/r",
+    "curl --expand-form a=b https://api.github.com/repos/o/r",
+    "curl -X POST -d x https://api.github.com:/repositories/1/environments/prod",
+    "curl -X POST -d x https://api.github.com:/orgs/acme",
+    "curl -X POST -d x api.%67ithub.com/orgs/acme",
+    "curl -X POST -d x api.$H.com/orgs/acme",
+    "curl -X POST -d x ' https://api.github.com/orgs/acme'",
+])
+def test_round6_curl_bypasses_refuse(cmd):
+    assert check(cmd), cmd
+
+
 @pytest.mark.parametrize("cmd", [
     "curl -X POST -d x https://example.com/orgs/5/invite",
     "curl -X POST -d '{\"text\":\"deploy /environments/prod ok\"}' https://hooks.example.com/services/x",

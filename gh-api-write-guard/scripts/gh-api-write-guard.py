@@ -782,21 +782,26 @@ def violations(cmd, depth=0):
 
 
 # A short cluster may carry the option and its value (-d<value>, -sSd, -Fname=x), so any -d/-F/-T letter counts (GAWG-01).
-CURL_WRITE_FLAGS = re.compile(r"^(?:-[A-Za-z0-9]*[dFT]|(?:--data(?:-\w+)?|--json|--form|--form-string|--form-escape|--upload-file|--post-data|--post-file|--body-data|--body-file)(?:=|$))")
+CURL_WRITE_FLAGS = re.compile(r"^(?:-[A-Za-z0-9]*[dFT]|(?:--data(?:-\w+)?|--json|--form|--expand-(?:data|data-\w+|json|form)|--form-string|--form-escape|--upload-file|--post-data|--post-file|--body-data|--body-file)(?:=|$))")
 CLIENT_REPO_URL = re.compile(r"(?:^|/)(repos/[^/\s?#]+/[^/\s?#]+|repositories/[^/\s?#]+|graphql)/?(?:[?#].*)?$")
 # Protected paths on any host (a GitHub Enterprise host has its own name), plus any URL aimed at a GitHub host.
 CLIENT_PROTECTED_TEXT = re.compile(r"(?i)rulesets|/branches/\S+/protection|/repos/[^/\s]+/[^/\s]+/environments/")
-CLIENT_GITHUB_URL = re.compile(r"(?i)^\S*(?:://|@|^)[\w.-]*github[\w.-]*(?::\d+)?(?:[/?#]|$)")
-CLIENT_URL_AUTHORITY = re.compile(r"^[A-Za-z][\w+.-]*://([^/]*)")
+CLIENT_GITHUB_URL = re.compile(r"(?i)^\s*\S*(?:://|@|^)[\w.-]*github[\w.-]*(?::\d*)?(?:[/?#]|$)")
+# an empty port (host:/) is legal; a scheme-less host/path word counts too, since curl and wget guess the scheme
+CLIENT_URL_AUTHORITY = re.compile(r"^(?:[A-Za-z][\w+.-]*://([^/]*)|([^/\s@=-][^/\s]*\.[^/\s]*)/)")
 # GNU getopt_long accepts a unique prefix of a long option, so --meth=DELETE and --js count as a method or body option.
-CLIENT_WRITE_LONGS = ("request", "method", "data", "json", "form", "form-string", "upload-file", "post-data", "post-file",
+CLIENT_WRITE_LONGS = ("request", "expand-request", "expand-data", "expand-json", "expand-form", "method", "data", "json", "form", "form-string", "upload-file", "post-data", "post-file",
                       "body-data", "body-file")
 
 
 def _client_url_unreadable(w):
     """A URL whose host is computed at run time or globbed cannot be judged (GAWG-19, GAWG-20)."""
     m = CLIENT_URL_AUTHORITY.match(w)
-    return bool(m) and (m.group(1) == "" or re.search(r"[\[\]{}$`%]", m.group(1)) is not None)
+    if not m:
+        return False
+    if m.group(1) is not None:
+        return m.group(1) == "" or re.search(r"[\[\]{}$`%]", m.group(1)) is not None
+    return re.search(r"[\[\]{}$`%]", m.group(2)) is not None
 
 
 def client_write_refusals(words):
@@ -810,10 +815,10 @@ def client_write_refusals(words):
     # Every transfer counts (--next starts another), and -X may sit in a cluster (-sSX DELETE, -sSXDELETE) (GAWG-06).
     methods = []
     for k, w in enumerate(words):
-        m = re.match(r"^(?:--request=|--method=)(.+)$", w) or re.match(r"^-[A-Za-z0-9]*X(.+)$", w)
+        m = re.match(r"^(?:--request=|--method=|--expand-request=)(.+)$", w) or re.match(r"^-[A-Za-z0-9]*X(.+)$", w)
         if m:
             methods.append((str(m.group(1)), w.dynamic))
-        elif (w in ("--request", "--method") or re.match(r"^-[A-Za-z0-9]*X$", w)) and k + 1 < len(words):
+        elif (w in ("--request", "--method", "--expand-request") or re.match(r"^-[A-Za-z0-9]*X$", w)) and k + 1 < len(words):
             methods.append((str(words[k + 1]), words[k + 1].dynamic))
     has_body = any(CURL_WRITE_FLAGS.match(w) for w in words) or any(
         w.startswith("--") and len(w) > 3 and any(l.startswith(w[2:].split("=", 1)[0]) for l in CLIENT_WRITE_LONGS)
