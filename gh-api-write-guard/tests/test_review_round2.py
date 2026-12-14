@@ -189,6 +189,29 @@ def test_round6_curl_bypasses_refuse(cmd):
     assert check(cmd), cmd
 
 
+# Round 7: punctuation in a short cluster, rewritable paths on any host, curl variables, non-ASCII hosts
+@pytest.mark.parametrize("cmd", [
+    "curl -#XDELETE https://api.github.com/repos/o/r/rulesets/1",
+    "curl -#X DELETE https://api.github.com/repos/o/r/rulesets/1",
+    "curl -sS#X DELETE https://acme.ghe.com/repos/o/r/branches/main/protection",
+    "curl -#d x https://api.github.com/graphql",
+    "curl -#F a=b https://api.github.com/repos/o/r/rulesets",
+    "curl -#T f https://api.github.com/repos/o/r/rulesets/1",
+    "curl -X PATCH https://acme.ghe.com/repos/o/r/. -d x",
+    "curl -X PATCH https://acme.ghe.com/repos/o/./r -d x",
+    "curl -X PATCH https://acme.ghe.com/repos/o/r// -d x",
+    "curl -X PATCH https://acme.ghe.com/Repos/o/r -d x",
+    "curl -X POST https://acme.ghe.com/api/GraphQL -d x",
+    "curl -X POST https://acme.ghe.com/repo%73/o/r -d x",
+    "curl -X DELETE https://acme.ghe.com/api/v3/ruleset%73/1",
+    "curl -X DELETE --variable a=https://api.gith --variable b=ub.com/repos/o/r/rule --expand-url '{{a}}{{b}}'",
+    "curl -X PATCH --variable p=repos/o/r --expand-url 'https://acme.ghe.com/{{p}}' -d x",
+    "curl -X POST -d x https://api.ｇｉｔｈｕｂ.com/orgs/acme",
+])
+def test_round7_curl_bypasses_refuse(cmd):
+    assert check(cmd), cmd
+
+
 @pytest.mark.parametrize("cmd", [
     "curl -X POST -d x https://example.com/orgs/5/invite",
     "curl -X POST -d '{\"text\":\"deploy /environments/prod ok\"}' https://hooks.example.com/services/x",

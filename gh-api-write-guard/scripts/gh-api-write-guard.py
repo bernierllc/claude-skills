@@ -782,8 +782,8 @@ def violations(cmd, depth=0):
 
 
 # A short cluster may carry the option and its value (-d<value>, -sSd, -Fname=x), so any -d/-F/-T letter counts (GAWG-01).
-CURL_WRITE_FLAGS = re.compile(r"^(?:-[A-Za-z0-9]*[dFT]|(?:--data(?:-\w+)?|--json|--form|--expand-(?:data|data-\w+|json|form)|--form-string|--form-escape|--upload-file|--post-data|--post-file|--body-data|--body-file)(?:=|$))")
-CLIENT_REPO_URL = re.compile(r"(?:^|/)(repos/[^/\s?#]+/[^/\s?#]+|repositories/[^/\s?#]+|graphql)/?(?:[?#].*)?$")
+CURL_WRITE_FLAGS = re.compile(r"^(?:-[^-\s]*[dFT]|(?:--data(?:-\w+)?|--json|--form|--expand-(?:data|data-\w+|json|form)|--form-string|--form-escape|--upload-file|--post-data|--post-file|--body-data|--body-file)(?:=|$))")
+CLIENT_REPO_URL = re.compile(r"(?i)(?:^|/)(repos/[^/\s?#]+/[^/\s?#]+|repositories/[^/\s?#]+|graphql)/?(?:[?#].*)?$")
 # Protected paths on any host (a GitHub Enterprise host has its own name), plus any URL aimed at a GitHub host.
 CLIENT_PROTECTED_TEXT = re.compile(r"(?i)rulesets|/branches/\S+/protection|/repos/[^/\s]+/[^/\s]+/environments/")
 CLIENT_GITHUB_URL = re.compile(r"(?i)^\s*\S*(?:://|@|^)[\w.-]*github[\w.-]*(?::\d*)?(?:[/?#]|$)")
@@ -804,6 +804,21 @@ def _client_url_unreadable(w):
     return re.search(r"[\[\]{}$`%]", m.group(2)) is not None
 
 
+CLIENT_URL_WORD = re.compile(r"^(?:[A-Za-z][\w+.-]*://)?([^\s/@=-][^\s/]*)(/.*)?$")
+
+
+def _client_url_odd(w):
+    """GAWG-25/26/27: a URL word whose path could be rewritten before it is sent (percent escapes, dot segments, a doubled
+    slash, a curl {{variable}}) or whose host is not plain ASCII is refused on a write, as the gh side does for NON_CANONICAL."""
+    if "{{" in w:
+        return True
+    m = CLIENT_URL_WORD.match(w)
+    if not m or not (m.group(2) or "://" in w):
+        return False
+    host, path = m.group(1), m.group(2) or ""
+    return (not host.isascii() or "%" in path or "//" in path or re.search(r"(?:^|/)\.\.?(?:/|$|[?#])", path) is not None)
+
+
 def client_write_refusals(words):
     """A direct curl or wget write is refused when it targets a ruleset path (any method, POST included), sets the
     default branch or sends a body the hook cannot read to a repository URL, or sends a ruleset/branch-protection/
@@ -815,10 +830,10 @@ def client_write_refusals(words):
     # Every transfer counts (--next starts another), and -X may sit in a cluster (-sSX DELETE, -sSXDELETE) (GAWG-06).
     methods = []
     for k, w in enumerate(words):
-        m = re.match(r"^(?:--request=|--method=|--expand-request=)(.+)$", w) or re.match(r"^-[A-Za-z0-9]*X(.+)$", w)
+        m = re.match(r"^(?:--request=|--method=|--expand-request=)(.+)$", w) or re.match(r"^-[^-\s]*X(.+)$", w)
         if m:
             methods.append((str(m.group(1)), w.dynamic))
-        elif (w in ("--request", "--method", "--expand-request") or re.match(r"^-[A-Za-z0-9]*X$", w)) and k + 1 < len(words):
+        elif (w in ("--request", "--method", "--expand-request") or re.match(r"^-[^-\s]*X$", w)) and k + 1 < len(words):
             methods.append((str(words[k + 1]), words[k + 1].dynamic))
     has_body = any(CURL_WRITE_FLAGS.match(w) for w in words) or any(
         w.startswith("--") and len(w) > 3 and any(l.startswith(w[2:].split("=", 1)[0]) for l in CLIENT_WRITE_LONGS)
@@ -826,7 +841,8 @@ def client_write_refusals(words):
     # GAWG-19/20/21: a write is judged by where it goes. A GitHub host, a protected path or a host that cannot be read
     # is refused; a write to an unrelated literal host stays open.
     ruleset = (CLIENT_PROTECTED_TEXT.search(text) is not None
-               or any(CLIENT_GITHUB_URL.search(w) or _client_url_unreadable(w) for w in words))
+               or any(CLIENT_GITHUB_URL.search(w) or _client_url_unreadable(w) or _client_url_odd(w) for w in words)
+               or any(w in ("--variable", "--expand-url") or w.startswith(("--variable=", "--expand-url=")) for w in words))
     if any(dyn for _, dyn in methods):
         if ruleset or any(CLIENT_REPO_URL.search(w) for w in words):
             return ["a curl/wget method computed at run time near a repository or GraphQL URL cannot be inspected; "
