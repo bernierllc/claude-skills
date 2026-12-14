@@ -58,14 +58,14 @@ BODY_FLAGS = {"-f", "--raw-field", "-F", "--field", "--input"}
 READ_METHODS = {"GET", "HEAD"}
 
 PROTECTED = [
-    (re.compile(r"^repos/[^/]+/[^/]+/environments/[^/]+(/.*)?$"), "a deployment environment"),
-    (re.compile(r"^repos/[^/]+/[^/]+/rulesets(/.*)?$"), "a repository ruleset"),
-    (re.compile(r"^repos/[^/]+/[^/]+/branches/.+/protection(/.*)?$"), "branch protection"),
-    (re.compile(r"^orgs(/.*)?$"), "an organization object"),
-]
-RULESET_COLLECTION = re.compile(r"^repos/([^/]+)/([^/]+)/rulesets$")
-REPO_ROOT = re.compile(r"^repos/[^/]+/[^/]+$")
-ENV_SECRET = re.compile(r"^repos/[^/]+/[^/]+/environments/[^/]+/secrets/[^/]+$")
+    (re.compile(r"^repos/[^/]+/[^/]+/environments/[^/]+(/.*)?$", re.I), "a deployment environment"),
+    (re.compile(r"^repos/[^/]+/[^/]+/rulesets(/.*)?$", re.I), "a repository ruleset"),
+    (re.compile(r"^repos/[^/]+/[^/]+/branches/.+/protection(/.*)?$", re.I), "branch protection"),
+    (re.compile(r"^orgs(/.*)?$", re.I), "an organization object"),
+]  # case-insensitive: a server that folds the case of a fixed segment must not get past the guard (GAWG-23)
+RULESET_COLLECTION = re.compile(r"^repos/([^/]+)/([^/]+)/rulesets$", re.I)
+REPO_ROOT = re.compile(r"^repos/[^/]+/[^/]+$", re.I)
+ENV_SECRET = re.compile(r"^repos/[^/]+/[^/]+/environments/[^/]+/secrets/[^/]+$", re.I)
 INDIRECT_ALWAYS = re.compile(r"(^|[\s;&|(])(\S*/)?(xargs|parallel|eval|exec|source|-exec|-execdir)(?=[\s<>|;&()]|$)")
 PROTECTED_HINT = re.compile(r"(?i)rulesets|environments|/protection|\borgs\b|graphql|default_branch|default-branch")
 HEREDOC = re.compile(r"<<(?!<)")  # << or <<-, not the <<< here-string
@@ -74,7 +74,7 @@ GH_HINT = re.compile(r"(?i)\bapi\b|\bgh\b|rulesets|environments|/protection|\bor
 BARE_GH = ("gh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh")  # names that mean gh when judging whether args are data
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 NON_CANONICAL = re.compile(r"%|//|#|(^|/)\.\.?(/|$)")  # gh drops a #fragment before sending, so it would hide the path (GAWG-16)
-REPO_BY_ID = re.compile(r"^repositories(/|$)")  # the repository-ID alias of repos/<o>/<r>; its writes are refused (GAWG-17)
+REPO_BY_ID = re.compile(r"^repositories(/|$)", re.I)  # the repository-ID alias of repos/<o>/<r>; its writes are refused (GAWG-17)
 MAX_PAYLOAD = 1 << 20  # a ruleset payload is small; the hook reads at most this many bytes
 CWD = os.getcwd()  # main() replaces it with the hook input's cwd, so a relative --input resolves as the shell will
 GRAPHQL_PROTECTED = re.compile(r"(?is)\bmutation\b.*(BranchProtectionRule|Ruleset|Environment)")
@@ -782,12 +782,21 @@ def violations(cmd, depth=0):
 
 
 # A short cluster may carry the option and its value (-d<value>, -sSd, -Fname=x), so any -d/-F/-T letter counts (GAWG-01).
-CURL_WRITE_FLAGS = re.compile(r"^(?:-[A-Za-z0-9]*[dFT]|(?:--data(?:-\w+)?|--json|--form|--upload-file|--post-data|--post-file|--body-data|--body-file)(?:=|$))")
+CURL_WRITE_FLAGS = re.compile(r"^(?:-[A-Za-z0-9]*[dFT]|(?:--data(?:-\w+)?|--json|--form|--form-string|--form-escape|--upload-file|--post-data|--post-file|--body-data|--body-file)(?:=|$))")
 CLIENT_REPO_URL = re.compile(r"(?:^|/)(repos/[^/\s?#]+/[^/\s?#]+|repositories/[^/\s?#]+|graphql)/?(?:[?#].*)?$")
-CLIENT_PROTECTED_TEXT = re.compile(r"(?i)rulesets|/protection|/environments/|/orgs/")
-CLIENT_ODD_REPO_URL = re.compile(r"(?i)/repos/.*(%|/\.\.?(?:[/?#]|$))")  # an encoded or dot-segment repo URL hides its path
+# Protected paths on any host (a GitHub Enterprise host has its own name), plus any URL aimed at a GitHub host.
+CLIENT_PROTECTED_TEXT = re.compile(r"(?i)rulesets|/branches/\S+/protection|/repos/[^/\s]+/[^/\s]+/environments/")
+CLIENT_GITHUB_URL = re.compile(r"(?i)^\S*(?:://|@|^)[\w.-]*github[\w.-]*(?::\d+)?(?:[/?#]|$)")
+CLIENT_URL_AUTHORITY = re.compile(r"^[A-Za-z][\w+.-]*://([^/]*)")
 # GNU getopt_long accepts a unique prefix of a long option, so --meth=DELETE and --js count as a method or body option.
-CLIENT_WRITE_LONGS = ("request", "method", "data", "json", "form", "upload-file", "post-data", "post-file", "body-data", "body-file")
+CLIENT_WRITE_LONGS = ("request", "method", "data", "json", "form", "form-string", "upload-file", "post-data", "post-file",
+                      "body-data", "body-file")
+
+
+def _client_url_unreadable(w):
+    """A URL whose host is computed at run time or globbed cannot be judged (GAWG-19, GAWG-20)."""
+    m = CLIENT_URL_AUTHORITY.match(w)
+    return bool(m) and (m.group(1) == "" or re.search(r"[\[\]{}$`%]", m.group(1)) is not None)
 
 
 def client_write_refusals(words):
@@ -809,7 +818,10 @@ def client_write_refusals(words):
     has_body = any(CURL_WRITE_FLAGS.match(w) for w in words) or any(
         w.startswith("--") and len(w) > 3 and any(l.startswith(w[2:].split("=", 1)[0]) for l in CLIENT_WRITE_LONGS)
         for w in words)  # abbreviated long options count as writes (conservative)
-    ruleset = CLIENT_PROTECTED_TEXT.search(text) is not None or CLIENT_ODD_REPO_URL.search(text) is not None
+    # GAWG-19/20/21: a write is judged by where it goes. A GitHub host, a protected path or a host that cannot be read
+    # is refused; a write to an unrelated literal host stays open.
+    ruleset = (CLIENT_PROTECTED_TEXT.search(text) is not None
+               or any(CLIENT_GITHUB_URL.search(w) or _client_url_unreadable(w) for w in words))
     if any(dyn for _, dyn in methods):
         if ruleset or any(CLIENT_REPO_URL.search(w) for w in words):
             return ["a curl/wget method computed at run time near a repository or GraphQL URL cannot be inspected; "
@@ -819,7 +831,7 @@ def client_write_refusals(words):
     if not write:
         return []
     if ruleset:
-        return ["curl/wget write to a ruleset, branch protection, environment, organization or encoded repository path (agents may not do this)"]
+        return ["curl/wget write to a GitHub host, a ruleset, branch protection, an environment, or a URL whose host cannot be read (use gh api, where the body is inspected)"]
     # DESIGN RESET option (a), review round 3: three rounds kept finding body, method and transfer-splitting gaps in
     # the curl/wget parser. Nothing is classified per transfer or per body any more: a curl/wget write with a repository
     # root or GraphQL URL anywhere in the command is refused outright (GAWG-11, GAWG-12).
@@ -909,7 +921,7 @@ def check_command(command, depth, single):
     if REPO_ROOT.match(path):
         why = repo_root_refusal(method, body)
         return found + ([f"{method} {path}: {why}"] if why else [])
-    if path == "graphql":
+    if path.lower() == "graphql":
         queries = [v for f, v in body if f != "--input" and v.startswith("query=")]
         # a field whose name is computed at run time could be `query` (GAWG-01)
         if any(f == "--input" or (f in ("-F", "--field") and "=@" in v) for f, v in body) \

@@ -94,7 +94,8 @@ def test_client_write_with_repo_url_anywhere_refuses(cmd):
 
 def test_client_write_elsewhere_stays_open():
     assert check("curl -sS -X POST -d '{}' https://example.com/hook") == []
-    assert check(f"curl -sS -X POST -d '{{}}' https://api.github.com/{R}/issues") == []
+    # round 5: every curl/wget write aimed at a GitHub host is refused (use gh api); this is stricter than plan item 9
+    assert check(f"curl -sS -X POST -d '{{}}' https://api.github.com/{R}/issues")
 
 
 # GAWG-13: an argument gh api cannot be inspected on a repository write
@@ -150,6 +151,43 @@ def test_repository_id_alias_reads_stay_open():
     f"curl -X DELETE https://api.github.com/{R}/%72ulesets/1",
 ])
 def test_curl_wget_abbreviated_or_protected_writes_refuse(cmd):
+    assert check(cmd)
+
+
+# GAWG-19 to GAWG-23: a curl/wget write is judged by where it goes
+@pytest.mark.parametrize("cmd", [
+    f"u=rulesets; curl -X DELETE https://api.github.com/{R}/$u/1",
+    f'curl -X DELETE "https://api.github.com/{R}/$(echo rulesets)/1"',
+    f"curl -X DELETE https://api.github.com/{R}/rule${{x}}sets/1",
+    f"curl -X DELETE 'https://api.github.com/{R}/rule{{s}}ets/1'",
+    f"wget --method=DELETE 'https://api.github.com/{R}/rule{{s}}ets/1'",
+    f"curl -X PUT 'https://api.github.com/{R}/branches/main/protectio{{n}}'",
+    "curl -X PATCH -d @p 'https://api.github.com/repo{s}/acme-org/widgets'",
+    "curl -X PATCH -d @p https://api.github.com/repositories/1/x/..",
+    "curl -X PATCH -d @p https://api.github.com/%72epos/acme-org/widgets",
+    "curl -X PATCH -d @p 'https://$HOST/repos/acme-org/widgets'",
+    "curl --form-string a=b https://api.github.com/repos/acme-org/widgets",
+])
+def test_curl_wget_write_by_destination_refuses(cmd):
+    assert check(cmd)
+
+
+@pytest.mark.parametrize("cmd", [
+    "curl -X POST -d x https://example.com/orgs/5/invite",
+    "curl -X POST -d '{\"text\":\"deploy /environments/prod ok\"}' https://hooks.example.com/services/x",
+    "curl -X POST -d x https://example.com/protection-rules",
+    "curl -X POST -d x https://hooks.example.com/services/$TOKEN",
+])
+def test_curl_write_to_an_unrelated_literal_host_stays_open(cmd):
+    assert not check(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "gh api -X DELETE 'repos/acme-org/widgets/Rulesets/1'",
+    "gh api -X PATCH 'REPOS/acme-org/widgets' -f default_branch=dev",
+    "gh api -X POST GraphQL -f query='mutation { deleteRepositoryRuleset(input:{}) { clientMutationId } }'",
+])
+def test_protected_paths_are_case_insensitive(cmd):
     assert check(cmd)
 
 
