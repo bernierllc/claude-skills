@@ -787,7 +787,26 @@ CURL_WRITE_FLAGS = re.compile(r"^(?:-[^-\s]*[dFT]|(?:--data(?:-\w+)?|--json|--fo
 CLIENT_REPO_URL = re.compile(r"(?i)(?:^|/)(repos/[^/\s?#]+/[^/\s?#]+|repositories/[^/\s?#]+|graphql)/?(?:[;?#].*)?$")
 # Protected paths on any host (a GitHub Enterprise host has its own name), plus any URL aimed at a GitHub host.
 CLIENT_PROTECTED_TEXT = re.compile(r"(?i)rulesets|/branches/\S+/protection|/repos/[^/\s]+/[^/\s]+/environments/")
-CLIENT_GITHUB_URL = re.compile(r"(?i)^\s*\S*(?:://|@|^)[\w.-]*github[\w.-]*(?::\d*)?(?:[/?#]|$)")
+CLIENT_HOST_RUN = re.compile(r"[\w.-]*")
+CLIENT_AFTER_HOST = re.compile(r"(?::\d*)?(?:[/?#]|$)")
+
+
+def _client_github_url(w):
+    """GAWG-61: a word whose host (at the start, or after :// or @ in its first token) names github. Linear: each candidate
+    scans one host run, and the runs cannot overlap because :// and @ are not host characters."""
+    s = str(w).lstrip()
+    token = s.split(None, 1)[0] if s else ""
+    starts = {0}
+    for sep in ("://", "@"):
+        i = token.find(sep)
+        while i != -1:
+            starts.add(i + len(sep))
+            i = token.find(sep, i + 1)
+    for st in starts:
+        run = CLIENT_HOST_RUN.match(s, st).group()
+        if "github" in run.lower() and CLIENT_AFTER_HOST.match(s, st + len(run)):
+            return True
+    return False
 # GNU getopt_long accepts a unique prefix of a long option, so --meth=DELETE and --js count as a method or body option.
 CLIENT_WRITE_LONGS = ("request", "expand-request", "expand-data", "expand-json", "expand-form", "method", "data", "json", "form", "form-string", "upload-file", "post-data", "post-file",
                       "body-data", "body-file")
@@ -931,7 +950,7 @@ def client_write_refusals(words):
     # GAWG-19/20/21: a write is judged by where it goes. A GitHub host, a protected path or a host that cannot be read
     # is refused; a write to an unrelated literal host stays open.
     ruleset = (CLIENT_PROTECTED_TEXT.search(text) is not None
-               or any(CLIENT_GITHUB_URL.search(w) or _client_url_unreadable(w) or _client_url_odd(w) for w in words)
+               or any(_client_github_url(w) or _client_url_unreadable(w) or _client_url_odd(w) for w in words)
                or any(w in ("--variable", "--expand-url") or w.startswith(("--variable=", "--expand-url=")) for w in words))
     if any(dyn for _, dyn in methods):
         if ruleset or any(_client_repo_url(w) for w in words):

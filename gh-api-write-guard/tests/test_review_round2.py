@@ -284,7 +284,7 @@ def test_round9_computed_api_paths_refuse(cmd):
 def test_round12_long_operands_are_linear():
     import time
     t = time.time()
-    for w in ("a." * 10000, "a@" * 10000, "x/" * 10000, "$a/" * 7000):
+    for w in ("a." * 10000, "a@" * 10000, "x/" * 10000, "$a/" * 7000, "github." * 6000 + "x@x.com/api/x"):
         check(f"curl -X DELETE '{w}'")
     assert time.time() - t < 2, "regex backtracking on a long operand (GAWG-49)"
 
