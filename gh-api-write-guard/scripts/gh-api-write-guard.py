@@ -552,18 +552,18 @@ def _in_work_tree(path):
     """True when a directory above the resolved path holds .git (a repository file is not an installed binary)."""
     # The configured spelling and its resolved target are both checked, so a symlink inside a checkout that points
     # elsewhere is refused too (GAWG-09). A path under the working directory counts even without a .git marker.
+    # Every hop of the symlink walk counts, not just the first spelling and the last target (GAWG-14).
     cwd = os.path.realpath(CWD)
-    for p in (os.path.abspath(path), os.path.realpath(path)):
-        if cwd != os.sep and (p == cwd or p.startswith(cwd + os.sep)):
-            return True
-        d = os.path.dirname(p)
-        while True:
-            if d not in PACKAGE_PREFIXES and os.path.lexists(os.path.join(d, ".git")):
+    try:
+        candidates = _trust_chain(os.path.abspath(path)) + [os.path.realpath(path)]
+    except OSError:
+        return True
+    for p in candidates:
+        for q in {p, os.path.realpath(p)}:
+            if cwd != os.sep and (q == cwd or q.startswith(cwd + os.sep)):
                 return True
-            parent = os.path.dirname(d)
-            if parent == d:
-                break
-            d = parent
+            if q not in PACKAGE_PREFIXES and os.path.lexists(os.path.join(q, ".git")):
+                return True
     return False
 
 
@@ -720,6 +720,8 @@ def create_refusal(words, i, method, path, body, uncertain, args, marker, depth,
     m = RULESET_COLLECTION.match(path)
     if m is None or m.group(1) != cfg["owner"]:
         return f"the repository owner must be {cfg['owner']}"
+    if not NAME_RE.match(m.group(2)):  # {repo}, :repo and other gh placeholders expand to a repository the ask never names (GAWG-15)
+        return "the repository must be a literal name, not a placeholder"
     name = str(body[0][1])
     if not marker:
         return "the command line must end with `# ask: <direct URL of the open ask issue>`"
@@ -780,8 +782,6 @@ def violations(cmd, depth=0):
 
 # A short cluster may carry the option and its value (-d<value>, -sSd, -Fname=x), so any -d/-F/-T letter counts (GAWG-01).
 CURL_WRITE_FLAGS = re.compile(r"^(?:-[A-Za-z0-9]*[dFT]|(?:--data(?:-\w+)?|--json|--form|--upload-file|--post-data|--post-file|--body-data|--body-file)(?:=|$))")
-CURL_OPAQUE_FLAGS = re.compile(r"^(?:-T|(?:--upload-file|--body-file|--post-file)(?:=|$))")
-CURL_ATTACHED_FILE = re.compile(r"^-[A-Za-z0-9]*[dFT](?:@|-$)")
 CLIENT_REPO_URL = re.compile(r"(?:^|/)(repos/[^/\s?#]+/[^/\s?#]+|graphql)/?(?:[?#].*)?$")
 
 
@@ -813,23 +813,13 @@ def client_write_refusals(words):
         return []
     if ruleset:
         return ["curl/wget write to a repository ruleset (agents may not change, remove or create one this way)"]
-    url = next((CLIENT_REPO_URL.search(w) for w in words if CLIENT_REPO_URL.search(w)), None)
-    if url is None:
-        if re.search(r"default[_-]branch", text) and any(w.dynamic for w in words):
-            return ["curl/wget write that sets default_branch to a URL built at run time"]
-        return []
-    opaque = False
-    for k, w in enumerate(words[1:], 1):
-        if w.startswith("@") or w == "-" or "=@" in w or CURL_OPAQUE_FLAGS.match(w) or CURL_ATTACHED_FILE.match(w):
-            opaque = True
-        if w.dynamic and (CURL_WRITE_FLAGS.match(w) or CURL_WRITE_FLAGS.match(words[k - 1])):  # a body built at run time
-            opaque = True
-    if url.group(1) == "graphql":
-        if GRAPHQL_PROTECTED.search(text) or opaque:
-            return ["curl/wget GraphQL write that mutates branch protection, rulesets or environments, or whose body cannot be inspected"]
-        return []
-    if re.search(r"default[_-]branch", text) or opaque:
-        return ["curl/wget write to a repository that sets default_branch or has a body that cannot be inspected"]
+    # DESIGN RESET option (a), review round 3: three rounds kept finding body, method and transfer-splitting gaps in
+    # the curl/wget parser. Nothing is classified per transfer or per body any more: a curl/wget write with a repository
+    # root or GraphQL URL anywhere in the command is refused outright (GAWG-11, GAWG-12).
+    if any(CLIENT_REPO_URL.search(w) for w in words):
+        return ["curl/wget write to a repository or GraphQL URL (use gh api, where the body is inspected)"]
+    if re.search(r"default[_-]branch", text) and any(w.dynamic for w in words):
+        return ["curl/wget write that sets default_branch to a URL built at run time"]
     return []
 
 
@@ -894,7 +884,8 @@ def check_command(command, depth, single):
         return found
     args = words[i + 1:]
     method, path, body, uncertain = parse_api(args)
-    if uncertain and PROTECTED_HINT.search(text):
+    # a repository write with an argument that cannot be read could carry `default_branch` (GAWG-13)
+    if uncertain and (PROTECTED_HINT.search(text) or (method not in READ_METHODS and REPO_ROOT.match(path))):
         return found + ["unquoted expansions or unparsed arguments in a gh api call near a protected path; "
                         "quote them (\"$var\") or run the literal command"]
     if method in READ_METHODS:

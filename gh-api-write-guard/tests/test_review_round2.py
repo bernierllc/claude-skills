@@ -3,7 +3,7 @@ import os
 from unittest import mock
 
 import pytest
-from guardlib import FIX, MARKED, WORK, G, check, reset_calls, set_issue, write_config
+from guardlib import FIX, MARKED, N, WORK, G, check, reset_calls, set_issue, write_config
 
 R = "repos/acme-org/widgets"
 URL = f"https://api.github.com/{R}"
@@ -75,3 +75,51 @@ def test_symlink_in_the_working_directory_is_refused():
     with mock.patch.object(G, "CWD", WORK):
         path, why = G.resolve_binary(link, ())
     assert path is None, why
+
+
+# ---- round 3 (GAWG-11 to GAWG-15). DESIGN RESET: a curl/wget write with a repository or GraphQL URL anywhere is refused.
+GQL = "https://api.github.com/graphql"
+
+
+@pytest.mark.parametrize("cmd", [
+    f"curl {GQL} --next -X PATCH --json '{{\"default_branch\":\"dev\"}}' {URL}",
+    f"curl {URL} --next -X PATCH --json '{{}}' {RS}",
+    f"curl -sTpayload.json -X PATCH -H 'Content-Type: application/json' {URL}",
+    f"curl -sTpayload.json -X PATCH {URL}",
+    f"wget --method=PATCH --body-file=p.json {URL}",
+])
+def test_client_write_with_repo_url_anywhere_refuses(cmd):
+    assert check(cmd), cmd
+
+
+def test_client_write_elsewhere_stays_open():
+    assert check("curl -sS -X POST -d '{}' https://example.com/hook") == []
+    assert check(f"curl -sS -X POST -d '{{}}' https://api.github.com/{R}/issues") == []
+
+
+# GAWG-13: an argument gh api cannot be inspected on a repository write
+def test_unreadable_gh_api_field_on_repo_patch_refuses():
+    assert check(f'gh api -X PATCH {R} "$field"')
+
+
+# GAWG-14: a workspace-controlled hop in the middle of a configured path
+def test_intermediate_symlink_hop_in_the_workspace_is_refused():
+    outside = os.path.join(FIX, "outside")
+    os.makedirs(outside, exist_ok=True)
+    hop = os.path.join(WORK, "hop")
+    link = os.path.join(outside, "link")
+    for p in (hop, link):
+        if os.path.lexists(p):
+            os.remove(p)
+    os.symlink(os.path.join(FIX, "gh-stub"), hop)
+    os.symlink(hop, link)
+    with mock.patch.object(G, "CWD", WORK):
+        path, why = G.resolve_binary(link, ())
+    assert path is None, why
+
+
+# GAWG-15: a gh placeholder names no repository the ask could bind
+@pytest.mark.parametrize("repo", ["{repo}", ":repo", "wid{gets"])
+def test_placeholder_repository_refuses_the_create(repo):
+    out = check(MARKED.replace(f"{N}/rulesets", f"'repos/acme-org/{repo}/rulesets'"))
+    assert out and "placeholder" in out[0], out
