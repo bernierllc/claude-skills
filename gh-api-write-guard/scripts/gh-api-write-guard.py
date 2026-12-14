@@ -49,6 +49,7 @@ import stat
 import subprocess
 import sys
 import time
+from urllib.parse import unquote
 
 HOOK_VERSION = "1.0.0"
 
@@ -803,12 +804,22 @@ def _client_url_unreadable(w):
         return auth == "" or re.search(r"[\[\]{}$`%]", auth) is not None
     # a scheme-less dotted host/path word counts too, since curl and wget guess the scheme
     head, slash, tail = u.partition("/")
-    if not slash or not head or head[0] in "@=-" or re.search(r"\s", head) or re.search(r"[\[\]{}$`%]", head) is None:
+    if not slash or not head or re.search(r"\s", head):
         return False
-    if CLIENT_BRACKET_HOST.fullmatch(head.rpartition("@")[2]):
+    hostport = head.rpartition("@")[2]  # the host is what follows the last @, however the userinfo looks (GAWG-55)
+    if ("@" not in head and head[0] in "=-") or re.search(r"[\[\]{}$`%]", hostport) is None or CLIENT_BRACKET_HOST.fullmatch(hostport):
         return False
-    # a dotless computed or escaped host is unreadable too when the path is API-shaped (GAWG-54)
-    return "." in head[1:] or re.search(r"(?i)(?:^|/)(?:api|repos|orgs|repositories)/|/branches/|graphql", tail) is not None
+    # a dotless computed or escaped host is unreadable too when the path is API-shaped, read after decoding (GAWG-54, GAWG-56)
+    return "." in hostport[1:] or _api_shaped("/" + tail) or _api_shaped("/" + _decoded(tail))
+
+
+def _decoded(s):
+    """Percent-decoded twice, so %2561pi cannot hide an API segment from the shape tests (GAWG-56)."""
+    return unquote(unquote(s))
+
+
+def _api_shaped(p):
+    return re.match(r"(?i)/(?:api|repos|orgs|repositories)/", p) is not None or re.search(r"(?i)/branches/|graphql", p) is not None
 
 
 CLIENT_URL_SCHEME = re.compile(r"[A-Za-z][\w+.-]*://")
@@ -838,7 +849,11 @@ def _client_url_parts(w):
     has_port = bool(colon) and (port.isdigit() or port == "")
     if not has_port:
         host = hostport
-    if ":" in host or not CLIENT_HOST.fullmatch(host):  # header text such as X-Url:https://a.com is not a host
+    if ":" in host:  # header text such as X-Url:https://a.com is not a host
+        return None
+    if re.search(r"[%{}\[\]$`]", host):  # a computed, globbed or escaped host cannot be read, so it counts as a URL (GAWG-55)
+        return auth, path, True, False
+    if not CLIENT_HOST.fullmatch(host):
         return None
     dotted = "." in host
     if at and (ui == "" or "=" in ui) and not dotted:
@@ -868,13 +883,14 @@ def _client_url_odd(w):
     path = re.split(r"[?#]", path, maxsplit=1)[0]
     path = re.sub(r"%20|\$\{\w+\}", lambda t: "$" if t.group(0)[0] == "$" else " ", path)  # ${NAME} is $NAME; %20 is a space (GAWG-35)
     # GAWG-33: a computed path segment on a host that does not name github hides an API path (a webhook token stays open).
-    api_shaped = re.match(r"(?i)/(?:api|repos|orgs|repositories)/", path) or re.search(r"(?i)/branches/|graphql", path)
-    # a dotless bare word may be a file path, so it is judged only when it shows an API shape, an escape or /repos/ (GAWG-46, 48, 53)
-    if not strong and not (api_shaped or "%" in path or re.search(r"(?i)/(?:repos|orgs|repositories)/", path)):
+    decoded = _decoded(path)  # shapes are read after decoding, so %61pi/%72epos count (GAWG-56)
+    api_shaped = _api_shaped(path) or _api_shaped(decoded)
+    # a dotless bare word may be a file path, so it is judged only when it shows an API shape once decoded (GAWG-46, 48, 53, 58)
+    if not strong and not (api_shaped or re.search(r"(?i)/(?:repos|orgs|repositories)/", decoded)):
         return False
     return (not host.isascii() or re.search(r"[%\[\]{}]|//", path) is not None
             or re.search(r"(?:^|/)\.\.?(?:/|$)", path) is not None
-            or (re.search(r"[$`]", path) is not None and (api_shaped is not None or _computed_outside_last_segment(path))))
+            or (re.search(r"[$`]", path) is not None and (api_shaped or _computed_outside_last_segment(path))))
 
 
 def _computed_outside_last_segment(path):

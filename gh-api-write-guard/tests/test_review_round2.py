@@ -307,6 +307,40 @@ def test_round13_dotless_and_file_like_hosts_refuse(cmd):
     assert check(cmd), cmd
 
 
+# GAWG-55 to 57: the host is what follows the last @, and path shapes are read after percent-decoding
+@pytest.mark.parametrize("cmd", [
+    "curl -X PATCH -d '{\"default_branch\":\"x\"}' '@%67he.corp.com/api/v3/repos/o/r'",
+    "curl -X PATCH -d '{\"default_branch\":\"x\"}' '@%67he/api/v3/repos/o/r'",
+    "curl -X DELETE '@%67he/api/v3/repos/o/r/%72ulesets/1'",
+    "curl -X DELETE '=@%67he.corp.com/api/v3/repos/o/r/%72ulesets/1'",
+    "curl -X DELETE '@{a,b}/api/v3/repos/o/r/%72ulesets/1'",
+    "curl -X DELETE '@[ghe]/api/v3/repos/o/r/%72ulesets/1'",
+    "curl -X DELETE '@{a,b}/api/graphql'",
+    "wget --method=DELETE '@%67he/api/v3/repos/o/r/%72ulesets/1'",
+    "curl -X DELETE --url '@%67he/api/v3/repos/o/r/%72ulesets/1'",
+    "curl -X PATCH -d '{\"default_branch\":\"x\"}' '%67he/%61pi/v3/%72epos/o/r'",
+    "curl -X PATCH -d '{\"default_branch\":\"x\"}' 'u:p@%67he/%61pi/v3/%72epos/o/r'",
+    "curl -X PATCH -d '{\"default_branch\":\"x\"}' '%67he:8443/%61pi/v3/%72epos/o/r'",
+    "curl -X DELETE '%67he/%61pi/v3/%72epos/o/r/%72ulesets/1'",
+    "curl -X PATCH -d x '{a,b}/%61pi/v3/%72epos/o/r'",
+    "curl -X PATCH -d x '%67he/%61pi/graph%71l'",
+    "curl -X DELETE 'ghe/%2561pi/v3/%2572epos/o/r/%2572ulesets/1'",
+])
+def test_round14_empty_userinfo_and_escaped_shapes_refuse(cmd):
+    assert check(cmd), cmd
+
+
+# GAWG-58: a file operand with an escape or a computed head stays open unless it reads as an API path once decoded
+@pytest.mark.parametrize("cmd", [
+    "curl -X POST -F 'file=@dist/app%2Bv2.tar.gz' https://example.com/upload",
+    "curl -X POST -d @payload/%41.json https://hooks.example.com/h",
+    "curl -X POST -o logs/run%2F1.txt https://example.com/h -d x",
+    "curl -X POST -d x --cacert certs/ca%41.pem https://example.com/h",
+])
+def test_round14_escaped_file_operands_stay_open(cmd):
+    assert not check(cmd), cmd
+
+
 # GAWG-50: a dotless host with an API-shaped path holding an escape or a double slash is refused (documented over-refusal)
 @pytest.mark.parametrize("cmd", [
     "curl -X POST -d x localhost/api/items/%7Eme",
