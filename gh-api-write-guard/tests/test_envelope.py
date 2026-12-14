@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 import pytest
-from guardlib import ASK_URL, CONFIG, FIX, N, WRAP, write_config
+from guardlib import ASK_URL, CONFIG, FIX, N, WORK, WRAP, write_config
 
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "gh-api-write-guard.py")
 BIN = os.path.join(FIX, "envbin")
@@ -54,9 +54,9 @@ def run(command, actor="admin_agent"):
         os.remove(SENDS)
     env = {"PATH": BIN + ":/usr/bin:/bin", "AEC_ACTOR": actor, "LANG": "C.UTF-8"}
     payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command}})
-    hook = subprocess.run([sys.executable, "-I", DRIVER], input=payload, capture_output=True, text=True, env=env, cwd=FIX)
+    hook = subprocess.run([sys.executable, "-I", DRIVER], input=payload, capture_output=True, text=True, env=env, cwd=WORK)
     if hook.returncode == 0:
-        subprocess.run(["/bin/sh", "-c", command], env=env, cwd=FIX, capture_output=True)
+        subprocess.run(["/bin/sh", "-c", command], env=env, cwd=WORK, capture_output=True)
     sent = 0
     if os.path.exists(SENDS):
         with open(SENDS) as f:
@@ -110,7 +110,7 @@ def test_the_hook_environment_cannot_choose_the_installation_file():
                  os.path.join(home, "install.json"))
     env = {"PATH": BIN + ":/usr/bin:/bin", "AEC_ACTOR": "admin_agent", "HOME": os.path.join(FIX, "fakehome")}
     payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": CREATE}})
-    hook = subprocess.run([sys.executable, "-I", HOOK], input=payload, capture_output=True, text=True, env=env, cwd=FIX)
+    hook = subprocess.run([sys.executable, "-I", HOOK], input=payload, capture_output=True, text=True, env=env, cwd=WORK)
     assert hook.returncode == 2, hook.stderr
 
 
@@ -120,7 +120,7 @@ def test_the_hook_environment_cannot_choose_the_installation_file():
     json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh api repos/acme-org/acme-chat/rulesets"}}),
 ])
 def test_unrelated_tool_calls_pass(payload):
-    hook = subprocess.run([sys.executable, "-I", HOOK], input=payload, capture_output=True, text=True, cwd=FIX)
+    hook = subprocess.run([sys.executable, "-I", HOOK], input=payload, capture_output=True, text=True, cwd=WORK)
     assert hook.returncode == 0, hook.stderr
 
 

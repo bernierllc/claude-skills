@@ -550,14 +550,21 @@ PACKAGE_PREFIXES = ("/opt/homebrew", "/usr/local")  # their own .git is the pack
 
 def _in_work_tree(path):
     """True when a directory above the resolved path holds .git (a repository file is not an installed binary)."""
-    d = os.path.dirname(os.path.realpath(path))
-    while True:
-        if d not in PACKAGE_PREFIXES and os.path.lexists(os.path.join(d, ".git")):
+    # The configured spelling and its resolved target are both checked, so a symlink inside a checkout that points
+    # elsewhere is refused too (GAWG-09). A path under the working directory counts even without a .git marker.
+    cwd = os.path.realpath(CWD)
+    for p in (os.path.abspath(path), os.path.realpath(path)):
+        if cwd != os.sep and (p == cwd or p.startswith(cwd + os.sep)):
             return True
-        parent = os.path.dirname(d)
-        if parent == d:
-            return False
-        d = parent
+        d = os.path.dirname(p)
+        while True:
+            if d not in PACKAGE_PREFIXES and os.path.lexists(os.path.join(d, ".git")):
+                return True
+            parent = os.path.dirname(d)
+            if parent == d:
+                break
+            d = parent
+    return False
 
 
 def resolve_binary(configured, system):
@@ -568,7 +575,7 @@ def resolve_binary(configured, system):
             reasons.append(f"{c} is not an executable file")
             continue
         if configured and _in_work_tree(c):
-            reasons.append(f"{c} is inside a git working tree; use an installed binary, not a repository file")
+            reasons.append(f"{c} is inside a git working tree or the working directory; use an installed binary, not a repository file")
             continue
         why = untrusted_reason(c)
         if why is None:
@@ -687,6 +694,8 @@ def create_refusal(words, i, method, path, body, uncertain, args, marker, depth,
         return why
     if not (depth == 0 and single):
         return "a create is allowed only as the whole command, not nested or chained"
+    if os.environ.get("GH_HOST"):  # the ask lookup clears it, the create would inherit it (GAWG-08)
+        return "GH_HOST is set in the environment; the create would go to a different host than the ask lookup"
     wrapper = words[:i - 1]
     if any(ASSIGNMENT.match(w) for w in wrapper):
         return "environment assignments on the command line (AEC_ACTOR=, GH_HOST=, GH_TOKEN=) are not allowed"
@@ -751,8 +760,10 @@ def violations(cmd, depth=0):
     try:
         items, subs = lex(cmd)
     except ValueError as e:  # bash cannot run most of these either; fail closed only near a protected write
-        if near:
-            return [f"gh api near a protected path cannot be parsed ({e}); run the literal command alone"]
+        # a curl/wget aimed at a repository or GraphQL URL is protected too (GAWG-07)
+        client = re.search(r"\b(curl|wget)\b", flat) and re.search(r"repos/|graphql|rulesets", flat)
+        if near or client:
+            return [f"a gh api or curl/wget call near a protected path cannot be parsed ({e}); run the literal command alone"]
         return []
     if re.search(r"\bapi\b", flat) and INDIRECT_ALWAYS.search(flat):
         return ["gh api fed by xargs/eval/exec/source cannot be inspected"]
@@ -782,22 +793,22 @@ def client_write_refusals(words):
     if not any(not w.dynamic and os.path.basename(w) in ("curl", "wget") for w in words):
         return []
     text = " ".join(words)
-    method = None
+    # Every transfer counts (--next starts another), and -X may sit in a cluster (-sSX DELETE, -sSXDELETE) (GAWG-06).
+    methods = []
     for k, w in enumerate(words):
-        m = re.match(r"^(?:-X|--request=|--method=)(.+)$", w)
+        m = re.match(r"^(?:--request=|--method=)(.+)$", w) or re.match(r"^-[A-Za-z0-9]*X(.+)$", w)
         if m:
-            method = (m.group(1), w.dynamic)
-        elif w in ("-X", "--request", "--method") and k + 1 < len(words):
-            method = (words[k + 1], words[k + 1].dynamic)
+            methods.append((str(m.group(1)), w.dynamic))
+        elif (w in ("--request", "--method") or re.match(r"^-[A-Za-z0-9]*X$", w)) and k + 1 < len(words):
+            methods.append((str(words[k + 1]), words[k + 1].dynamic))
     has_body = any(CURL_WRITE_FLAGS.match(w) for w in words)
     ruleset = re.search(r"(?i)rulesets", text) is not None
-    if method and method[1]:
+    if any(dyn for _, dyn in methods):
         if ruleset or any(CLIENT_REPO_URL.search(w) for w in words):
             return ["a curl/wget method computed at run time near a repository or GraphQL URL cannot be inspected; "
                     "run the literal command"]
         return []
-    verb = method[0].upper() if method else None
-    write = has_body or verb not in (None, "GET", "HEAD")
+    write = has_body or any(v.upper() not in ("GET", "HEAD") for v, _ in methods)
     if not write:
         return []
     if ruleset:

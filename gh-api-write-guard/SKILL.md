@@ -46,9 +46,9 @@ doppler run --only-secrets GH_TOKEN -p <project> -c <config> -- gh api -X POST r
 
 ## Wiring it
 
-Wire the hook into the user's settings by hand as a user-scope `PreToolUse` command on `Bash` that runs the installed copy (for AEC users: the hand-installed user hooks guide in the AEC docs), then run the installer above. `aec doctor` reports the installed hook version.
+Wire the hook into the user's settings by hand as a user-scope `PreToolUse` command on `Bash` that runs the installed copy (for AEC users: the hand-installed user hooks guide in the AEC docs), then run the installer above. The running version is what the hand-wired executable itself reports: run the exact command the user settings call, with `--version`. A manifest or a skill directory is not evidence. (The `aec doctor` report of this version is a separate AEC change and is not shipped by this skill.)
 
-A machine counts as rolled out only when all hold: the doctor shows the new hook version, the user settings call the installed copy, the installation file has all five values, and one offline create with a new-format ask is allowed.
+A machine counts as rolled out only when all hold: the settings' own command answers `--version` with the new hook version, the user settings call the installed copy, the installation file has all five values, and one offline create with a new-format ask is allowed.
 
 ## Tests
 

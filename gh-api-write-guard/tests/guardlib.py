@@ -36,6 +36,8 @@ N = f"repos/{ORG}/acme-chat"
 FIX = tempfile.mkdtemp(prefix=".gawg-tests-", dir=HOME)
 atexit.register(shutil.rmtree, FIX, ignore_errors=True)
 os.chmod(FIX, 0o700)
+WORK = os.path.join(FIX, "work")  # the pretend working directory: the stubs live beside it, never under it (GAWG-09)
+os.mkdir(WORK)
 
 for _name, _target in (("rs.json", "branch"), ("main.json", "branch"), ("tags.json", "tag")):
     with open(os.path.join(FIX, _name), "w") as _f:
@@ -111,7 +113,7 @@ def check(cmd, config=CONFIG_FILE, actor="admin_agent", acl=None, extra=None):
     """The guard's violations for one command, with the installation file and the stubs wired in.
     acl: what the ACL reader returns for every path (default none, so a fixture does not depend on getfacl)."""
     env = {"AEC_ACTOR": actor} if actor is not None else {}
-    patches = [mock.patch.object(G, "CONFIG_PATH", config), mock.patch.object(G, "CWD", FIX),
+    patches = [mock.patch.object(G, "CONFIG_PATH", config), mock.patch.object(G, "CWD", WORK),
                mock.patch.object(G, "_used_markers", set()), mock.patch.object(G, "_started", G.time.monotonic()),
                mock.patch.object(G, "_acl_lines", lambda p: list(acl or [])), mock.patch.dict(os.environ, env)]
     for p in patches:
