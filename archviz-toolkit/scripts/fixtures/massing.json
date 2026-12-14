@@ -1,0 +1,16 @@
+{
+  "floor_height": 3.0,
+  "storeys": 3,
+  "footprint": [[0, 0], [12, 0], [12, 8], [0, 8]],
+  "openings": [
+    {"wall": 0, "storey": 0, "offset": 5.0, "sill": 0.0, "width": 1.2, "height": 2.3},
+    {"wall": 0, "storey": 0, "offset": 1.5, "sill": 0.9, "width": 1.8, "height": 1.5},
+    {"wall": 0, "storey": 0, "offset": 8.7, "sill": 0.9, "width": 1.8, "height": 1.5},
+    {"wall": 0, "storey": 1, "offset": 1.5, "sill": 0.9, "width": 1.8, "height": 1.5},
+    {"wall": 0, "storey": 1, "offset": 5.1, "sill": 0.9, "width": 1.8, "height": 1.5},
+    {"wall": 0, "storey": 1, "offset": 8.7, "sill": 0.9, "width": 1.8, "height": 1.5},
+    {"wall": 0, "storey": 2, "offset": 1.5, "sill": 0.9, "width": 1.8, "height": 1.5},
+    {"wall": 0, "storey": 2, "offset": 8.7, "sill": 0.9, "width": 1.8, "height": 1.5},
+    {"wall": 1, "storey": 1, "offset": 3.0, "sill": 0.9, "width": 2.0, "height": 1.5}
+  ]
+}
