@@ -230,6 +230,32 @@ def test_round8_curl_bypasses_refuse(cmd):
     assert check(cmd), cmd
 
 
+# Round 9 (P2): a computed API-shaped path refuses; file paths, IPv6, ${ID} and %20 stay open
+@pytest.mark.parametrize("cmd", [
+    "K=rulesets; curl -X DELETE https://ghe.example/api/v3/orgs/o/$K/1",
+    "K=x; curl -X PUT https://ghe.example/repos/o/r/branches/main/$K -d @x",
+    "S=x; curl -X POST https://ghe.example/api/graphql$S -d @q",
+    "curl -X PATCH localhost:3000/repos/o/r -d @q",
+])
+def test_round9_computed_api_paths_refuse(cmd):
+    assert check(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "curl -X POST -d @/work/repos/proj/out.json https://hooks.example.com/h",
+    "curl -T /work/repos/a/b https://up.example.com/f",
+    "curl -X POST -o /tmp/graphql -d x https://example.com/h",
+    "curl -X POST -d text=/graphql https://example.com/h",
+    "curl -X POST -H 'Referer: /graphql' -d x https://example.com/h",
+    "curl -X POST 'https://hooks.example.com/${ID}' -d x",
+    "curl -X POST 'http://[::1]:8080/x' -d x",
+    "curl -X POST 'https://example.com/a%20b' -d x",
+    "T=abc; curl -X POST https://hooks.example.com/$T -d x",
+])
+def test_round9_ordinary_writes_stay_open(cmd):
+    assert not check(cmd), cmd
+
+
 @pytest.mark.parametrize("cmd", [
     "curl -X POST -d 'url=https://example.com/x' https://hooks.example.com/h",
     "curl -X POST -d '{\"url\":\"https://example.com/x\"}' https://hooks.example.com/h",

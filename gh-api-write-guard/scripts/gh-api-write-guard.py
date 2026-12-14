@@ -800,6 +800,8 @@ def _client_url_unreadable(w):
     if not m:
         return False
     if m.group(1) is not None:
+        if re.match(r"^(?:[^@]*@)?\[[0-9A-Fa-f:.]+\](?::\d*)?$", m.group(1)):  # an IPv6 literal is readable (GAWG-35)
+            return False
         return m.group(1) == "" or re.search(r"[\[\]{}$`%]", m.group(1)) is not None
     return re.search(r"[\[\]{}$`%]", m.group(2)) is not None
 
@@ -825,8 +827,21 @@ def _client_url_odd(w):
     if not m:
         return False
     host, path = m.group(1), re.split(r"[?#]", m.group(2) or "", maxsplit=1)[0]
+    path = re.sub(r"%20|\$\{\w+\}", lambda t: "$" if t.group(0)[0] == "$" else " ", path)  # ${NAME} is $NAME; %20 is a space (GAWG-35)
+    # GAWG-33: a computed path segment on a host that does not name github hides an API path (a webhook token stays open).
+    api_shaped = re.match(r"(?i)/(?:api|repos|orgs|repositories)/", path) or re.search(r"(?i)/branches/|graphql", path)
     return (not host.isascii() or re.search(r"[%\[\]{}]|//", path) is not None
-            or re.search(r"(?:^|/)\.\.?(?:/|$)", path) is not None)
+            or re.search(r"(?:^|/)\.\.?(?:/|$)", path) is not None
+            or (re.search(r"[$`]", path) is not None and api_shaped is not None))
+
+
+CLIENT_URL_START = re.compile(r"^(?:[A-Za-z][\w+.-]*://)?\w[^\s/=]*/")
+
+
+def _client_repo_url(w):
+    """CLIENT_REPO_URL judges URL operands only, not a file path, header or body text (GAWG-34)."""
+    u = _url_operand(w)
+    return bool(CLIENT_URL_START.match(u)) and CLIENT_REPO_URL.search(u) is not None
 
 
 def client_write_refusals(words):
@@ -854,7 +869,7 @@ def client_write_refusals(words):
                or any(CLIENT_GITHUB_URL.search(w) or _client_url_unreadable(w) or _client_url_odd(w) for w in words)
                or any(w in ("--variable", "--expand-url") or w.startswith(("--variable=", "--expand-url=")) for w in words))
     if any(dyn for _, dyn in methods):
-        if ruleset or any(CLIENT_REPO_URL.search(w) for w in words):
+        if ruleset or any(_client_repo_url(w) for w in words):
             return ["a curl/wget method computed at run time near a repository or GraphQL URL cannot be inspected; "
                     "run the literal command"]
         return []
@@ -866,7 +881,7 @@ def client_write_refusals(words):
     # DESIGN RESET option (a), review round 3: three rounds kept finding body, method and transfer-splitting gaps in
     # the curl/wget parser. Nothing is classified per transfer or per body any more: a curl/wget write with a repository
     # root or GraphQL URL anywhere in the command is refused outright (GAWG-11, GAWG-12).
-    if any(CLIENT_REPO_URL.search(w) for w in words):
+    if any(_client_repo_url(w) for w in words):
         return ["curl/wget write to a repository or GraphQL URL (use gh api, where the body is inspected)"]
     if re.search(r"default[_-]branch", text) and any(w.dynamic for w in words):
         return ["curl/wget write that sets default_branch to a URL built at run time"]
