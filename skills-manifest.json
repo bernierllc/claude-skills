@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-14T13:03:23.970922+00:00",
+  "generatedAt": "2026-12-14T13:09:58.868243+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.1.0",
@@ -122,7 +122,7 @@
     "gh-api-write-guard": {
       "version": "1.0.0",
       "description": "Use when installing or changing the PreToolUse hook that stops an agent from changing GitHub objects an administrator owns (repository and organization rulesets, branch protection, environments, the default branch) through gh api, gh repo edit, curl or wget, or when switching on its one allowed write, creating a branch ruleset under a verified ask. Ships the hook, the installation-file writer and one test file per rule.",
-      "contentDigest": "sha256:44f1a18c073c98b3f3d12cc4a4d624208a7b3bae951847af6e1e44d137aef26c"
+      "contentDigest": "sha256:9f796a90fc7f593493dfeaff2d145fa775e4d1bf12a16ca24f8a3339a1503b0b"
     },
     "git-conventions": {
       "version": "1.1.0",

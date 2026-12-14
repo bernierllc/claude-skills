@@ -787,8 +787,6 @@ CLIENT_REPO_URL = re.compile(r"(?i)(?:^|/)(repos/[^/\s?#]+/[^/\s?#]+|repositorie
 # Protected paths on any host (a GitHub Enterprise host has its own name), plus any URL aimed at a GitHub host.
 CLIENT_PROTECTED_TEXT = re.compile(r"(?i)rulesets|/branches/\S+/protection|/repos/[^/\s]+/[^/\s]+/environments/")
 CLIENT_GITHUB_URL = re.compile(r"(?i)^\s*\S*(?:://|@|^)[\w.-]*github[\w.-]*(?::\d*)?(?:[/?#]|$)")
-# an empty port (host:/) is legal; a scheme-less host/path word counts too, since curl and wget guess the scheme
-CLIENT_URL_AUTHORITY = re.compile(r"^(?:[A-Za-z][\w+.-]*://([^/]*)|([^/\s@=-][^/\s]*\.[^/\s]*)/)")
 # GNU getopt_long accepts a unique prefix of a long option, so --meth=DELETE and --js count as a method or body option.
 CLIENT_WRITE_LONGS = ("request", "expand-request", "expand-data", "expand-json", "expand-form", "method", "data", "json", "form", "form-string", "upload-file", "post-data", "post-file",
                       "body-data", "body-file")
@@ -796,19 +794,52 @@ CLIENT_WRITE_LONGS = ("request", "expand-request", "expand-data", "expand-json",
 
 def _client_url_unreadable(w):
     """A URL whose host is computed at run time or globbed cannot be judged (GAWG-19, GAWG-20)."""
-    m = CLIENT_URL_AUTHORITY.match(_url_operand(w))
-    if not m:
-        return False
-    if m.group(1) is not None:
-        if re.match(r"^(?:[^@]*@)?\[[0-9A-Fa-f:.]+\](?::\d*)?$", m.group(1)):  # an IPv6 literal is readable (GAWG-35)
+    u = _url_operand(w)
+    m = CLIENT_URL_SCHEME.match(u)
+    if m:
+        auth = u[m.end():].partition("/")[0]
+        if re.fullmatch(r"(?:[^@]*@)?\[[0-9A-Fa-f:.]+\](?::\d*)?", auth):  # an IPv6 literal is readable (GAWG-35)
             return False
-        return m.group(1) == "" or re.search(r"[\[\]{}$`%]", m.group(1)) is not None
-    return re.search(r"[\[\]{}$`%]", m.group(2)) is not None
+        return auth == "" or re.search(r"[\[\]{}$`%]", auth) is not None
+    # a scheme-less dotted host/path word counts too, since curl and wget guess the scheme
+    head, slash, _ = u.partition("/")
+    if not slash or not head or head[0] in "@=-" or re.search(r"\s", head) or "." not in head[1:]:
+        return False
+    return re.search(r"[\[\]{}$`%]", head) is not None
 
 
-CLIENT_URL_SCHEME = re.compile(r"^[A-Za-z][\w+.-]*://([^/\s]*)(/.*)?$")
-# A scheme-less operand is host.tld[:port]/path; a body or header value such as url=https://x or src/.. does not match (GAWG-30).
-CLIENT_URL_BARE = re.compile(r"^((?=[^/]*\w)[\w.-]*\.[\w.-]*(?::\d*)?)(/.*)$")
+CLIENT_URL_SCHEME = re.compile(r"[A-Za-z][\w+.-]*://")
+CLIENT_HOST = re.compile(r"[\w$`][^\s=@]*")
+CLIENT_BRACKET_HOST = re.compile(r"\[[0-9A-Fa-f:.]+(?:%\w+)?\](?::\d*)?")
+
+
+def _client_url_parts(w):
+    """GAWG-46: the one place a word becomes (authority, path, strong), or None when it is not a URL. Every URL check
+    (odd path, repository URL) reads it, so no check can skip a form the others accept. All string splits, no
+    backtracking (GAWG-49). strong: the word is certainly a URL (a scheme, a dotted or bracketed host, a port or real
+    userinfo); a bare dotless word/path may be a file operand and is judged only when its path is API-shaped.
+    A scheme-less word with empty userinfo or one holding = needs a dotted host: @file and name=@dir are not URLs (GAWG-42)."""
+    u = _url_operand(w)
+    m = CLIENT_URL_SCHEME.match(u)
+    auth, slash, path = (u[m.end():] if m else u).partition("/")
+    if not slash:
+        return None
+    path = slash + path
+    if m:
+        return auth, path, True
+    ui, at, hostport = auth.rpartition("@")
+    if CLIENT_BRACKET_HOST.fullmatch(hostport):
+        return auth, path, True
+    host, colon, port = hostport.rpartition(":")
+    has_port = bool(colon) and (port.isdigit() or port == "")
+    if not has_port:
+        host = hostport
+    if ":" in host or not CLIENT_HOST.fullmatch(host):  # header text such as X-Url:https://a.com is not a host
+        return None
+    dotted = "." in host
+    if at and (ui == "" or "=" in ui) and not dotted:
+        return None
+    return auth, path, dotted or has_port or bool(at and ui != "" and "=" not in ui)
 
 
 def _url_operand(w):
@@ -824,13 +855,16 @@ def _client_url_odd(w):
     if "{{" in w or w in ("--request-target",) or w.startswith("--request-target="):
         return True
     u = _url_operand(w)
-    m = CLIENT_URL_SCHEME.match(u) or CLIENT_URL_BARE.match(u)
-    if not m:
+    parts = _client_url_parts(w)
+    if parts is None:
         return False
-    host, path = m.group(1), re.split(r"[?#]", m.group(2) or "", maxsplit=1)[0]
+    host, path, strong = parts
+    path = re.split(r"[?#]", path, maxsplit=1)[0]
     path = re.sub(r"%20|\$\{\w+\}", lambda t: "$" if t.group(0)[0] == "$" else " ", path)  # ${NAME} is $NAME; %20 is a space (GAWG-35)
     # GAWG-33: a computed path segment on a host that does not name github hides an API path (a webhook token stays open).
     api_shaped = re.match(r"(?i)/(?:api|repos|orgs|repositories)/", path) or re.search(r"(?i)/branches/|graphql", path)
+    if not strong and not api_shaped:  # a dotless bare word may be a file path (GAWG-46, GAWG-48)
+        return False
     return (not host.isascii() or re.search(r"[%\[\]{}]|//", path) is not None
             or re.search(r"(?:^|/)\.\.?(?:/|$)", path) is not None
             or (re.search(r"[$`]", path) is not None and (api_shaped is not None or _computed_outside_last_segment(path))))
@@ -845,20 +879,10 @@ def _computed_outside_last_segment(path):
     return len(segs) < 2 or any(re.search(r"[$`]", s) for s in segs[:-1])
 
 
-# A URL operand starts a scheme://[userinfo@]host[:port]/ or a scheme-less host/. Userinfo may hold @ and = (GAWG-39, 44).
-# Without a scheme, userinfo counts only before a dotted or bracketed host, so -F name=@dir/repos/o/r and @file operands
-# are not URLs (GAWG-42). A host may be computed ($BASE/repos/o/r, GAWG-45) or an IPv6 literal with a zone id.
-_CLIENT_HOST = r"(?:\[[0-9A-Fa-f:.]+(?:%\w+)?\]|[\w$`][^\s/=@]*)"
-CLIENT_URL_START = re.compile(
-    r"^(?:[A-Za-z][\w+.-]*://(?:[^\s/]*@)?" + _CLIENT_HOST + r"(?::\d*)?/"
-    r"|(?:[^\s/]*@)?(?:\[[0-9A-Fa-f:.]+(?:%\w+)?\]|\w[^\s/=@]*\.[^\s/=@]*)(?::\d*)?/"
-    r"|" + _CLIENT_HOST + r"(?::\d*)?/)")
-
-
 def _client_repo_url(w):
-    """CLIENT_REPO_URL judges URL operands only, not a file path, header or body text (GAWG-34)."""
-    u = _url_operand(w)
-    return bool(CLIENT_URL_START.match(u)) and CLIENT_REPO_URL.search(u) is not None
+    """CLIENT_REPO_URL judges URL operands only, not a file path, header or body text (GAWG-34).
+    A computed host ($BASE/repos/o/r) is a URL here (GAWG-45); a file operand shaped like repos/o/r is refused too (GAWG-48)."""
+    return _client_url_parts(w) is not None and CLIENT_REPO_URL.search(_url_operand(w)) is not None
 
 
 def client_write_refusals(words):

@@ -254,9 +254,39 @@ def test_round8_curl_bypasses_refuse(cmd):
     "curl -X PATCH \"${BASE}/repos/o/r\" -d x",
     "curl -X POST https://hooks.example.com/${ID} -d x",
     "curl -X POST http://localhost:3000/items/$ID/comments -d x=1",
+    # round 12 (GAWG-46, 47): scheme-less dotless, userinfo, port, bracket and computed hosts get the same odd-path checks
+    "curl -X DELETE ghe/api/v3/repos/o/r/%72ulesets/1",
+    "curl -X DELETE ghe:8443/api/v3/repos/o/r/%72ulesets/1",
+    "curl -X DELETE u@ghe.corp.com/repos/o/r/%72ulesets/1",
+    "curl -X DELETE u:p@10.0.0.5/repos/o/r/%72ulesets/1",
+    "curl -X DELETE '[::1]/repos/o/r/%72ulesets/1'",
+    "curl -X DELETE \"$BASE/repos/o/r/%72ulesets/1\"",
+    "wget --method=DELETE ghe/api/v3/repos/o/r/%72ulesets/1",
+    "curl -X DELETE ghe/repos/o/r/rule%73ets/1",
+    "curl -X DELETE ghe/repos/o/r/$K/1",
+    "curl -X DELETE $BASE/repos/o/r/$K/1",
+    "curl -X DELETE -d x u@ghe.corp.com/repos/o/r/$X/1",
+    "curl -X PATCH -d x ghe/repos/x/../o/r",
+    "curl -X PATCH -d x u@ghe.corp.com/repos/x/../o/r",
+    "curl -X PUT -d x ghe/repos/o/r/branches/main/%70rotection",
+    "curl -X PATCH -d x u:p@$BASE/repos/o/r",
+    "curl -X POST -d x u:p@ghe/repos/o/r",
+    "curl -X PATCH -d x u@localhost:8080/repos/o/r",
+    "curl -X POST -d x u@ghe/graphql",
+    # pinned over-refusals (GAWG-48): a file operand shaped like repos/o/r is judged as a URL
+    "curl -X POST -d x -o repos/o/r http://example.com/up",
+    "curl -X POST -T work/repos/o/r http://example.com/up",
 ])
 def test_round9_computed_api_paths_refuse(cmd):
     assert check(cmd), cmd
+
+
+def test_round12_long_operands_are_linear():
+    import time
+    t = time.time()
+    for w in ("a." * 10000, "a@" * 10000, "x/" * 10000, "$a/" * 7000):
+        check(f"curl -X DELETE '{w}'")
+    assert time.time() - t < 2, "regex backtracking on a long operand (GAWG-49)"
 
 
 @pytest.mark.parametrize("cmd", [
