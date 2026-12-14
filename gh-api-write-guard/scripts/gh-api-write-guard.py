@@ -73,7 +73,8 @@ POSITIONAL = re.compile(r"\$\{?[@*0-9#]")
 GH_HINT = re.compile(r"(?i)\bapi\b|\bgh\b|rulesets|environments|/protection|\borgs/|graphql")
 BARE_GH = ("gh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh")  # names that mean gh when judging whether args are data
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-NON_CANONICAL = re.compile(r"%|//|(^|/)\.\.?(/|$)")
+NON_CANONICAL = re.compile(r"%|//|#|(^|/)\.\.?(/|$)")  # gh drops a #fragment before sending, so it would hide the path (GAWG-16)
+REPO_BY_ID = re.compile(r"^repositories(/|$)")  # the repository-ID alias of repos/<o>/<r>; its writes are refused (GAWG-17)
 MAX_PAYLOAD = 1 << 20  # a ruleset payload is small; the hook reads at most this many bytes
 CWD = os.getcwd()  # main() replaces it with the hook input's cwd, so a relative --input resolves as the shell will
 GRAPHQL_PROTECTED = re.compile(r"(?is)\bmutation\b.*(BranchProtectionRule|Ruleset|Environment)")
@@ -782,7 +783,11 @@ def violations(cmd, depth=0):
 
 # A short cluster may carry the option and its value (-d<value>, -sSd, -Fname=x), so any -d/-F/-T letter counts (GAWG-01).
 CURL_WRITE_FLAGS = re.compile(r"^(?:-[A-Za-z0-9]*[dFT]|(?:--data(?:-\w+)?|--json|--form|--upload-file|--post-data|--post-file|--body-data|--body-file)(?:=|$))")
-CLIENT_REPO_URL = re.compile(r"(?:^|/)(repos/[^/\s?#]+/[^/\s?#]+|graphql)/?(?:[?#].*)?$")
+CLIENT_REPO_URL = re.compile(r"(?:^|/)(repos/[^/\s?#]+/[^/\s?#]+|repositories/[^/\s?#]+|graphql)/?(?:[?#].*)?$")
+CLIENT_PROTECTED_TEXT = re.compile(r"(?i)rulesets|/protection|/environments/|/orgs/")
+CLIENT_ODD_REPO_URL = re.compile(r"(?i)/repos/.*(%|/\.\.?(?:[/?#]|$))")  # an encoded or dot-segment repo URL hides its path
+# GNU getopt_long accepts a unique prefix of a long option, so --meth=DELETE and --js count as a method or body option.
+CLIENT_WRITE_LONGS = ("request", "method", "data", "json", "form", "upload-file", "post-data", "post-file", "body-data", "body-file")
 
 
 def client_write_refusals(words):
@@ -801,8 +806,10 @@ def client_write_refusals(words):
             methods.append((str(m.group(1)), w.dynamic))
         elif (w in ("--request", "--method") or re.match(r"^-[A-Za-z0-9]*X$", w)) and k + 1 < len(words):
             methods.append((str(words[k + 1]), words[k + 1].dynamic))
-    has_body = any(CURL_WRITE_FLAGS.match(w) for w in words)
-    ruleset = re.search(r"(?i)rulesets", text) is not None
+    has_body = any(CURL_WRITE_FLAGS.match(w) for w in words) or any(
+        w.startswith("--") and len(w) > 3 and any(l.startswith(w[2:].split("=", 1)[0]) for l in CLIENT_WRITE_LONGS)
+        for w in words)  # abbreviated long options count as writes (conservative)
+    ruleset = CLIENT_PROTECTED_TEXT.search(text) is not None or CLIENT_ODD_REPO_URL.search(text) is not None
     if any(dyn for _, dyn in methods):
         if ruleset or any(CLIENT_REPO_URL.search(w) for w in words):
             return ["a curl/wget method computed at run time near a repository or GraphQL URL cannot be inspected; "
@@ -812,7 +819,7 @@ def client_write_refusals(words):
     if not write:
         return []
     if ruleset:
-        return ["curl/wget write to a repository ruleset (agents may not change, remove or create one this way)"]
+        return ["curl/wget write to a ruleset, branch protection, environment, organization or encoded repository path (agents may not do this)"]
     # DESIGN RESET option (a), review round 3: three rounds kept finding body, method and transfer-splitting gaps in
     # the curl/wget parser. Nothing is classified per transfer or per body any more: a curl/wget write with a repository
     # root or GraphQL URL anywhere in the command is refused outright (GAWG-11, GAWG-12).
@@ -892,6 +899,8 @@ def check_command(command, depth, single):
         return found
     if path.dynamic or NON_CANONICAL.search(path):
         return found + [f"{method} {path}: a write endpoint must be literal and canonical"]
+    if REPO_BY_ID.match(path):
+        return found + [f"{method} {path}: a write by repository ID cannot be matched to a protected path; use repos/<owner>/<repo>"]
     if RULESET_COLLECTION.match(path) and method in ("POST", "?"):
         if any(isinstance(x, Redir) for x in command):
             return found + [f"{method} {path} (a repository ruleset): redirections are not allowed on a create"]

@@ -118,6 +118,41 @@ def test_intermediate_symlink_hop_in_the_workspace_is_refused():
     assert path is None, why
 
 
+# GAWG-16 to GAWG-18 and the round 4 P2s: fragment, repository-ID alias, abbreviated options, protected curl paths
+@pytest.mark.parametrize("cmd", [
+    "gh api -X POST 'repos/acme-org/widgets/rulesets#x' --input p.json",
+    "gh api 'graphql#x' -f query='mutation { deleteRepositoryRuleset(input:{}) { clientMutationId } }'",
+    "gh api -X DELETE 'repos/acme-org/widgets/branches/main/protection#x'",
+    "gh api -X PUT 'orgs#x'",
+])
+def test_fragment_in_a_write_endpoint_refuses(cmd):
+    assert check(cmd)
+
+
+@pytest.mark.parametrize("cmd", [
+    "gh api -X PUT repositories/123/rulesets/4 --input p.json",
+    "gh api -X PATCH repositories/123 -f default_branch=dev",
+    "curl -X PATCH -d @p https://api.github.com/repositories/123",
+])
+def test_repository_id_alias_writes_refuse(cmd):
+    assert check(cmd)
+
+
+def test_repository_id_alias_reads_stay_open():
+    assert not check("gh api repositories/123")
+
+
+@pytest.mark.parametrize("cmd", [
+    f"wget --meth=DELETE {RS}",
+    f"curl --js '{{}}' https://api.github.com/{R}/rulesets",
+    f"curl -X PUT -d @f https://api.github.com/{R}/branches/main/protection",
+    f"curl -X PATCH -d @p https://api.github.com/{R}/.",
+    f"curl -X DELETE https://api.github.com/{R}/%72ulesets/1",
+])
+def test_curl_wget_abbreviated_or_protected_writes_refuse(cmd):
+    assert check(cmd)
+
+
 # GAWG-15: a gh placeholder names no repository the ask could bind
 @pytest.mark.parametrize("repo", ["{repo}", ":repo", "wid{gets"])
 def test_placeholder_repository_refuses_the_create(repo):
