@@ -341,6 +341,16 @@ def test_round14_escaped_file_operands_stay_open(cmd):
     assert not check(cmd), cmd
 
 
+# GAWG-63: the github host test folds case the way the old regex did (dotless i counts as i)
+@pytest.mark.parametrize("cmd", [
+    "curl -X DELETE https://u:p@gıthub.com",
+    "curl -X DELETE gıthub.com",
+    "curl -X DELETE https://a@Gİthub.com",
+])
+def test_round16_case_folded_github_hosts_refuse(cmd):
+    assert check(cmd), cmd
+
+
 # GAWG-50: a dotless host with an API-shaped path holding an escape or a double slash is refused (documented over-refusal)
 @pytest.mark.parametrize("cmd", [
     "curl -X POST -d x localhost/api/items/%7Eme",

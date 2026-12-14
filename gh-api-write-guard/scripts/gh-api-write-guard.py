@@ -804,7 +804,7 @@ def _client_github_url(w):
             i = token.find(sep, i + 1)
     for st in starts:
         run = CLIENT_HOST_RUN.match(s, st).group()
-        if "github" in run.lower() and CLIENT_AFTER_HOST.match(s, st + len(run)):
+        if re.search("github", run, re.I) and CLIENT_AFTER_HOST.match(s, st + len(run)):
             return True
     return False
 # GNU getopt_long accepts a unique prefix of a long option, so --meth=DELETE and --js count as a method or body option.
