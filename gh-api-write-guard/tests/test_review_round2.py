@@ -212,6 +212,39 @@ def test_round7_curl_bypasses_refuse(cmd):
     assert check(cmd), cmd
 
 
+# Round 8: globbing in the path, --url= and --request-target, a graphql path parameter
+@pytest.mark.parametrize("cmd", [
+    "curl -X DELETE 'https://x.example/repos/o/r/rule[s]ets/1'",
+    "curl -X DELETE 'https://x.example/repos/o/r/rule{s}ets/1'",
+    "curl -X PUT 'https://x.example/repos/o/r/branches/main/pro[t]ection' -d @q",
+    "curl -X PATCH 'https://x.example/re[p]os/o/r' -d @q",
+    "curl -X POST 'https://x.example/api/g[r]aphql' -d @q",
+    "curl -X DELETE --url=https://x.example/repos/o/r/rule%73ets/1",
+    "curl -X POST --url=https://x.example/api/graph%71l -d @q",
+    "curl -X DELETE --url=x.example/repos/o/r/rule%73ets/1",
+    "curl -X DELETE --request-target /repos/o/r/rule%73ets/1 https://x.example/",
+    "curl -X POST --request-target=graphql -d @q https://x.example/",
+    "curl -X POST 'https://ghe.corp.example/api/graphql;x' -d @q",
+])
+def test_round8_curl_bypasses_refuse(cmd):
+    assert check(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "curl -X POST -d 'url=https://example.com/x' https://hooks.example.com/h",
+    "curl -X POST -d '{\"url\":\"https://example.com/x\"}' https://hooks.example.com/h",
+    "curl -X POST --json '{\"a\":\"https://b.com/c\"}' https://example.com/h",
+    "curl -X POST -H 'X-Url:https://a.com/b' https://hooks.example.com/h",
+    "curl -X POST -d 'path=a//b' https://example.com/h",
+    "curl -X POST -d 'cwd=src/..' https://example.com/h",
+    "curl -T ./a/../b https://up.example.com/f",
+    "curl -X POST 'https://api.example.com/v1/items?name=a%20b' -d x",
+    "curl -X POST 'https://api.example.com/x?next=https://a.com' -d x",
+])
+def test_round8_ordinary_writes_stay_open(cmd):
+    assert not check(cmd), cmd
+
+
 @pytest.mark.parametrize("cmd", [
     "curl -X POST -d x https://example.com/orgs/5/invite",
     "curl -X POST -d '{\"text\":\"deploy /environments/prod ok\"}' https://hooks.example.com/services/x",

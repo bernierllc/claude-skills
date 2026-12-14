@@ -783,7 +783,7 @@ def violations(cmd, depth=0):
 
 # A short cluster may carry the option and its value (-d<value>, -sSd, -Fname=x), so any -d/-F/-T letter counts (GAWG-01).
 CURL_WRITE_FLAGS = re.compile(r"^(?:-[^-\s]*[dFT]|(?:--data(?:-\w+)?|--json|--form|--expand-(?:data|data-\w+|json|form)|--form-string|--form-escape|--upload-file|--post-data|--post-file|--body-data|--body-file)(?:=|$))")
-CLIENT_REPO_URL = re.compile(r"(?i)(?:^|/)(repos/[^/\s?#]+/[^/\s?#]+|repositories/[^/\s?#]+|graphql)/?(?:[?#].*)?$")
+CLIENT_REPO_URL = re.compile(r"(?i)(?:^|/)(repos/[^/\s?#]+/[^/\s?#]+|repositories/[^/\s?#]+|graphql)/?(?:[;?#].*)?$")
 # Protected paths on any host (a GitHub Enterprise host has its own name), plus any URL aimed at a GitHub host.
 CLIENT_PROTECTED_TEXT = re.compile(r"(?i)rulesets|/branches/\S+/protection|/repos/[^/\s]+/[^/\s]+/environments/")
 CLIENT_GITHUB_URL = re.compile(r"(?i)^\s*\S*(?:://|@|^)[\w.-]*github[\w.-]*(?::\d*)?(?:[/?#]|$)")
@@ -796,7 +796,7 @@ CLIENT_WRITE_LONGS = ("request", "expand-request", "expand-data", "expand-json",
 
 def _client_url_unreadable(w):
     """A URL whose host is computed at run time or globbed cannot be judged (GAWG-19, GAWG-20)."""
-    m = CLIENT_URL_AUTHORITY.match(w)
+    m = CLIENT_URL_AUTHORITY.match(_url_operand(w))
     if not m:
         return False
     if m.group(1) is not None:
@@ -804,19 +804,29 @@ def _client_url_unreadable(w):
     return re.search(r"[\[\]{}$`%]", m.group(2)) is not None
 
 
-CLIENT_URL_WORD = re.compile(r"^(?:[A-Za-z][\w+.-]*://)?([^\s/@=-][^\s/]*)(/.*)?$")
+CLIENT_URL_SCHEME = re.compile(r"^[A-Za-z][\w+.-]*://([^/\s]*)(/.*)?$")
+# A scheme-less operand is host.tld[:port]/path; a body or header value such as url=https://x or src/.. does not match (GAWG-30).
+CLIENT_URL_BARE = re.compile(r"^((?=[^/]*\w)[\w.-]*\.[\w.-]*(?::\d*)?)(/.*)$")
+
+
+def _url_operand(w):
+    """The URL a word carries: --url=<u> and --expand-url=<u> hold it after the equals sign (GAWG-29)."""
+    return re.sub(r"^--(?:expand-)?url=", "", str(w))
 
 
 def _client_url_odd(w):
-    """GAWG-25/26/27: a URL word whose path could be rewritten before it is sent (percent escapes, dot segments, a doubled
-    slash, a curl {{variable}}) or whose host is not plain ASCII is refused on a write, as the gh side does for NON_CANONICAL."""
-    if "{{" in w:
+    """GAWG-25/26/27/28/29: a URL word whose path could be rewritten before it is sent (percent escapes, dot segments, a
+    doubled slash, globbing, a curl {{variable}}) or whose host is not plain ASCII is refused on a write, as the gh side
+    does for NON_CANONICAL. A query string never changes the resource, so only the path is judged (GAWG-31)."""
+    if "{{" in w or w in ("--request-target",) or w.startswith("--request-target="):
         return True
-    m = CLIENT_URL_WORD.match(w)
-    if not m or not (m.group(2) or "://" in w):
+    u = _url_operand(w)
+    m = CLIENT_URL_SCHEME.match(u) or CLIENT_URL_BARE.match(u)
+    if not m:
         return False
-    host, path = m.group(1), m.group(2) or ""
-    return (not host.isascii() or "%" in path or "//" in path or re.search(r"(?:^|/)\.\.?(?:/|$|[?#])", path) is not None)
+    host, path = m.group(1), re.split(r"[?#]", m.group(2) or "", maxsplit=1)[0]
+    return (not host.isascii() or re.search(r"[%\[\]{}]|//", path) is not None
+            or re.search(r"(?:^|/)\.\.?(?:/|$)", path) is not None)
 
 
 def client_write_refusals(words):
