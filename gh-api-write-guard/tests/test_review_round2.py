@@ -289,6 +289,33 @@ def test_round12_long_operands_are_linear():
     assert time.time() - t < 2, "regex backtracking on a long operand (GAWG-49)"
 
 
+# GAWG-51 to 54: dotless and file-like hosts with an API-shaped or escaped path are judged like any other URL
+@pytest.mark.parametrize("cmd", [
+    "curl -X PATCH -d '{\"default_branch\":\"x\"}' 'u:p=@ghe/api/v3/repos/o/r'",
+    "curl -X PATCH -d '{\"default_branch\":\"x\"}' '@ghe/api/v3/repos/o/r'",
+    "curl -X PATCH -d '{\"default_branch\":\"x\"}' 'x=@ghe/api/v3/repos/o/r'",
+    "curl -X DELETE 'u:p=@ghe/api/v3/repos/o/r/%72ulesets/1'",
+    "curl -X DELETE 'u:p=@ghe/api/v3/repos/o/r/$X/1'",
+    "curl -X DELETE ghe/x/repos/o/r/%72ulesets/1",
+    "curl -X DELETE ghe/%61pi/v3/repos/o/r/%72ulesets/1",
+    "curl -X DELETE '%67he/api/v3/repos/o/r/%72ulesets/1'",
+    "curl -X DELETE '{a,b}/api/v3/repos/o/r/rulesets/1'",
+    "curl -X DELETE '$H/x/repos/o/r/%72ulesets/1'",
+    "curl -X PATCH -d '{\"default_branch\":\"x\"}' '%67he/api/v3/repos/o/r'",
+])
+def test_round13_dotless_and_file_like_hosts_refuse(cmd):
+    assert check(cmd), cmd
+
+
+# GAWG-50: a dotless host with an API-shaped path holding an escape or a double slash is refused (documented over-refusal)
+@pytest.mark.parametrize("cmd", [
+    "curl -X POST -d x localhost/api/items/%7Eme",
+    "curl -X POST -d x 'host/api/v1//items'",
+])
+def test_round13_dotless_escaped_api_paths_are_over_refused(cmd):
+    assert check(cmd), cmd
+
+
 @pytest.mark.parametrize("cmd", [
     "curl -X POST https://example.com/upload -F archive=@build/repos/o/r",
     "curl -X POST https://example.com/h --data-binary @work/repos/acme/widgets",

@@ -802,10 +802,13 @@ def _client_url_unreadable(w):
             return False
         return auth == "" or re.search(r"[\[\]{}$`%]", auth) is not None
     # a scheme-less dotted host/path word counts too, since curl and wget guess the scheme
-    head, slash, _ = u.partition("/")
-    if not slash or not head or head[0] in "@=-" or re.search(r"\s", head) or "." not in head[1:]:
+    head, slash, tail = u.partition("/")
+    if not slash or not head or head[0] in "@=-" or re.search(r"\s", head) or re.search(r"[\[\]{}$`%]", head) is None:
         return False
-    return re.search(r"[\[\]{}$`%]", head) is not None
+    if CLIENT_BRACKET_HOST.fullmatch(head.rpartition("@")[2]):
+        return False
+    # a dotless computed or escaped host is unreadable too when the path is API-shaped (GAWG-54)
+    return "." in head[1:] or re.search(r"(?i)(?:^|/)(?:api|repos|orgs|repositories)/|/branches/|graphql", tail) is not None
 
 
 CLIENT_URL_SCHEME = re.compile(r"[A-Za-z][\w+.-]*://")
@@ -814,7 +817,8 @@ CLIENT_BRACKET_HOST = re.compile(r"\[[0-9A-Fa-f:.]+(?:%\w+)?\](?::\d*)?")
 
 
 def _client_url_parts(w):
-    """GAWG-46: the one place a word becomes (authority, path, strong), or None when it is not a URL. Every URL check
+    """GAWG-46: the one place a word becomes (authority, path, strong, fileish), or None when it is not a URL.
+    fileish: the word looks like @file or name=@dir, so it is no repository URL unless its path starts /api/. Every URL check
     (odd path, repository URL) reads it, so no check can skip a form the others accept. All string splits, no
     backtracking (GAWG-49). strong: the word is certainly a URL (a scheme, a dotted or bracketed host, a port or real
     userinfo); a bare dotless word/path may be a file operand and is judged only when its path is API-shaped.
@@ -826,10 +830,10 @@ def _client_url_parts(w):
         return None
     path = slash + path
     if m:
-        return auth, path, True
+        return auth, path, True, False
     ui, at, hostport = auth.rpartition("@")
     if CLIENT_BRACKET_HOST.fullmatch(hostport):
-        return auth, path, True
+        return auth, path, True, False
     host, colon, port = hostport.rpartition(":")
     has_port = bool(colon) and (port.isdigit() or port == "")
     if not has_port:
@@ -838,8 +842,10 @@ def _client_url_parts(w):
         return None
     dotted = "." in host
     if at and (ui == "" or "=" in ui) and not dotted:
-        return None
-    return auth, path, dotted or has_port or bool(at and ui != "" and "=" not in ui)
+        # @file or name=@dir: usually a file operand, so not a repository URL unless the path starts /api/ (GAWG-51); still
+        # judged by the odd-path check when API-shaped (GAWG-52)
+        return auth, path, False, re.match(r"(?i)/api/", path) is None
+    return auth, path, dotted or has_port or bool(at and ui != "" and "=" not in ui), False
 
 
 def _url_operand(w):
@@ -858,12 +864,13 @@ def _client_url_odd(w):
     parts = _client_url_parts(w)
     if parts is None:
         return False
-    host, path, strong = parts
+    host, path, strong, _ = parts
     path = re.split(r"[?#]", path, maxsplit=1)[0]
     path = re.sub(r"%20|\$\{\w+\}", lambda t: "$" if t.group(0)[0] == "$" else " ", path)  # ${NAME} is $NAME; %20 is a space (GAWG-35)
     # GAWG-33: a computed path segment on a host that does not name github hides an API path (a webhook token stays open).
     api_shaped = re.match(r"(?i)/(?:api|repos|orgs|repositories)/", path) or re.search(r"(?i)/branches/|graphql", path)
-    if not strong and not api_shaped:  # a dotless bare word may be a file path (GAWG-46, GAWG-48)
+    # a dotless bare word may be a file path, so it is judged only when it shows an API shape, an escape or /repos/ (GAWG-46, 48, 53)
+    if not strong and not (api_shaped or "%" in path or re.search(r"(?i)/(?:repos|orgs|repositories)/", path)):
         return False
     return (not host.isascii() or re.search(r"[%\[\]{}]|//", path) is not None
             or re.search(r"(?:^|/)\.\.?(?:/|$)", path) is not None
@@ -882,7 +889,8 @@ def _computed_outside_last_segment(path):
 def _client_repo_url(w):
     """CLIENT_REPO_URL judges URL operands only, not a file path, header or body text (GAWG-34).
     A computed host ($BASE/repos/o/r) is a URL here (GAWG-45); a file operand shaped like repos/o/r is refused too (GAWG-48)."""
-    return _client_url_parts(w) is not None and CLIENT_REPO_URL.search(_url_operand(w)) is not None
+    parts = _client_url_parts(w)
+    return parts is not None and not parts[3] and CLIENT_REPO_URL.search(_url_operand(w)) is not None
 
 
 def client_write_refusals(words):
