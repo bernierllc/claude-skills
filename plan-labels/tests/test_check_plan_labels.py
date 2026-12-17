@@ -326,6 +326,16 @@ class Modes(Base):
         self.assertIn("could not open directory", p.stderr + str(r.git("ls-files", "-o", "--exclude-standard", "--", "plans").stderr))
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
+    def test_line_separator_in_a_path_does_not_start_a_diagnostic_line(self):
+        for sep in ("\u2028", "\x1c", "\x0b", "\x0c", "\r"):  # str.splitlines would break on each
+            with self.subTest(sep=repr(sep)):
+                r = self.repo({ROADMAP: listed()})
+                d = r.dir / f"plans/a{sep}warning: could not open directory b"
+                d.mkdir()
+                os.symlink("nowhere", d / ".gitignore")  # git warns, naming the path, and lists everything
+                p = r.check()
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
     def test_tracked_plan_replaced_by_directory_checks_its_contents(self):
         r = self.repo({"plans/task.md": plan(), ROADMAP: listed("task.md")})
         os.remove(r.dir / "plans/task.md")
