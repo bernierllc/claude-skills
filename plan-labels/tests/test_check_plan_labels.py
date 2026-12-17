@@ -303,9 +303,24 @@ class Modes(Base):
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
         self.assertIn("cannot list everything", p.stderr)
 
+    def test_benign_git_stderr_does_not_fail_the_listing(self):
+        r = self.repo({"plans/x.md": plan(), ROADMAP: listed("x.md")})
+        from helpers import GIT_ENV
+        p = r.check(env={**GIT_ENV, "GIT_TRACE": "1"})  # trace lines go to stderr on a complete listing
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_tracked_plan_replaced_by_directory_checks_its_contents(self):
+        r = self.repo({"plans/task.md": plan(), ROADMAP: listed("task.md")})
+        os.remove(r.dir / "plans/task.md")
+        (r.dir / "plans/task.md").mkdir()
+        (r.dir / "plans/task.md/README.md").write_text("# notes\n")
+        p = r.check()
+        self.assertNotIn("Is a directory", p.stdout + p.stderr)
+        self.assertNotEqual(p.returncode, 2, p.stdout + p.stderr)
+
     def test_tracked_directory_replaced_by_symlink_is_not_read(self):
         import tempfile
-        r = self.repo({"plans/sub/x.md": plan(), ROADMAP: listed("plans/sub/x.md")})
+        r = self.repo({"plans/sub/x.md": plan(), ROADMAP: listed("sub/x.md")})
         out = tempfile.mkdtemp()
         self.addCleanup(lambda: __import__("shutil").rmtree(out))
         with open(os.path.join(out, "x.md"), "w") as f:

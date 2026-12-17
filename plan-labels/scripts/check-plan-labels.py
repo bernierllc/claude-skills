@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import posixpath
 import re
+import stat
 import subprocess
 import sys
 from collections import Counter
@@ -74,7 +75,8 @@ class WorkTree:
                 # walk that never follows directory links does.
                 if any(self._is_link("/".join(parts[:i]), linked) for i in range(1, len(parts))):
                     continue
-                os.lstat(os.path.join(root, p))
+                if stat.S_ISDIR(os.lstat(os.path.join(root, p)).st_mode):
+                    continue  # a tracked file replaced by a directory: the listing has its contents instead
             except (FileNotFoundError, NotADirectoryError):
                 continue  # tracked but deleted from disk
             except OSError as e:  # git's own --deleted reads EACCES as deleted; an unreadable plan must never pass clean
@@ -110,9 +112,11 @@ def git(*args: str, input: bytes | None = None, strict: bool = False) -> bytes:
         raise CheckError(f"cannot run git: {e}") from e
     if p.returncode != 0:
         raise CheckError(f"git {' '.join(args)} failed: {p.stderr.decode(errors='replace').strip()}")
-    if strict and p.stderr.strip():
-        # ls-files exits 0 after "could not open directory": a partial listing must never pass clean
-        raise CheckError(f"cannot list everything: git {' '.join(args)}: {p.stderr.decode(errors='replace').strip()}")
+    err = p.stderr.decode(errors="replace")
+    if strict and "could not open directory" in err:
+        # ls-files exits 0 after skipping an unreadable directory: a partial listing must never pass clean. Other stderr
+        # (GIT_TRACE output, a refused .gitignore symlink) leaves the listing complete, so it is not an error.
+        raise CheckError(f"cannot list everything: git {' '.join(args)}: {err.strip()}")
     return p.stdout
 
 
