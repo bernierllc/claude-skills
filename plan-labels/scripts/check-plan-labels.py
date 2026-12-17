@@ -52,24 +52,25 @@ class CheckError(Exception):
 
 # ---------- trees: where file contents come from ----------
 
-def _walk_error(e: OSError) -> None:
-    raise CheckError(f"cannot list {e.filename}: {e.strerror}")  # a directory we cannot read must never pass clean
-
-
 class WorkTree:
-    """The working tree under the current directory."""
+    """The working tree under the current directory: the files Git tracks or would track (untracked but not ignored),
+    minus tracked files deleted from disk. Ignored build output such as a generated docs/**/dist is never a plan."""
 
     def __init__(self, root: str):
         self.root = root
+        roots = ("plans", ".plans", "docs", "packages")
+        listed = names(git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *roots))
         self.files = set()
-        for top in ("plans", ".plans", "docs", "packages"):
-            base = os.path.join(root, top)
-            if not os.path.isdir(base):
+        for p in listed:
+            if any(d in SKIP_DIRS for d in p.split("/")[:-1]):
                 continue
-            for d, dirs, names in os.walk(base, onerror=_walk_error):  # followlinks=False: symlinked dirs skipped
-                dirs[:] = [x for x in dirs if x != ".git" and x not in SKIP_DIRS]
-                for n in names:
-                    self.files.add(posixpath.relpath(os.path.join(d, n), root).replace(os.sep, "/"))
+            try:
+                os.lstat(os.path.join(root, p))
+            except (FileNotFoundError, NotADirectoryError):
+                continue  # tracked but deleted from disk
+            except OSError as e:  # git's own --deleted reads EACCES as deleted; an unreadable plan must never pass clean
+                raise CheckError(f"cannot list {p}: {e.strerror}") from e
+            self.files.add(p)
 
     def exists(self, path: str) -> bool:
         return path in self.files or os.path.isfile(os.path.join(self.root, path))

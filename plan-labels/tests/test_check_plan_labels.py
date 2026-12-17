@@ -90,6 +90,21 @@ class Classification(Base):
 
 
 class StatusOwner(Base):
+    def test_ignored_output_is_never_scanned(self):
+        # A gitignored build directory under a scan root (docs/feature-map/dist) holds no plans, even if it has markdown.
+        r = self.one(plan())
+        r.write({".gitignore": "docs/site/dist/\n", "docs/site/dist/plans/stray.md": "# built, unlisted\n"})
+        self.assertClean(r.check())
+
+    def test_untracked_plan_is_still_checked_and_deleted_one_is_not(self):
+        r = self.one(plan())
+        r.write({"plans/new.md": "# no frontmatter\n"})
+        self.assertRule(r.check(), "listed", "plans/new.md")
+        os.remove(r.dir / "plans/new.md")
+        os.remove(r.dir / "plans/a.md")
+        r.write({ROADMAP: listed()})
+        self.assertClean(r.check())
+
     def test_each_valid_status(self):
         for s in ("approved", "future", "backlog", "done"):
             with self.subTest(status=s):

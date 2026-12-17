@@ -1,7 +1,7 @@
 ---
 name: plan-labels
 description: Use when a repo keeps plan files (plans/, .plans/, docs/**/plans/, packages/*/plans/) and needs every plan to carry a valid status label, an owner and a ROADMAP link, when wiring the plan-label lint into a repo's CI and pre-commit hook, or when a commit or CI run fails with a `[status]`, `[owner]`, `[done]`, `[listed]`, `[label-location]` or `[pseudo-label]` plan-labels error. One stdlib Python check, run whole-tree in CI and on the git index at pre-commit, with a --report mode for sweeps.
-version: 1.2.1
+version: 1.2.2
 author: Bernier LLC
 ---
 
@@ -17,7 +17,7 @@ Scan roots, searched recursively:
 - `docs/**/plans/`
 - `packages/*/plans/`
 
-Anything under a directory named `archive/`, `completed/` or `node_modules/` is skipped: archived plans are out of scope, and dependencies are never walked. Fenced code follows CommonMark (a fence closes only on a bare run of the same character at least as long as the opener), matching the `tools` notion-sync-check. Inside a scan root, every `.md` file is a **plan** except:
+Anything under a directory named `archive/`, `completed/` or `node_modules/` is skipped: archived plans are out of scope, and dependencies are never walked. The whole-tree check reads only paths git tracks or would track (`git ls-files --cached --others --exclude-standard`), so gitignored build output under a scan root, such as a generated `docs/**/dist/`, is never a plan. Fenced code follows CommonMark (a fence closes only on a bare run of the same character at least as long as the opener), matching the `tools` notion-sync-check. Inside a scan root, every `.md` file is a **plan** except:
 
 - `ROADMAP.md` and `README.md`;
 - a **reference** doc: frontmatter `kind: reference`, or a name ending `-spec.md`, `-inventory.md` or `-notes.md`. A reference doc must be linked from a plan or a ROADMAP.
