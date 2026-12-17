@@ -17,7 +17,11 @@ Scan roots, searched recursively:
 - `docs/**/plans/`
 - `packages/*/plans/`
 
-Anything under a directory named `archive/`, `completed/` or `node_modules/` is skipped: archived plans are out of scope, and dependencies are never walked. The whole-tree check reads only paths git tracks or would track (`git ls-files --cached --others --exclude-standard`), so gitignored build output under a scan root, such as a generated `docs/**/dist/`, is never a plan. Fenced code follows CommonMark (a fence closes only on a bare run of the same character at least as long as the opener), matching the `tools` notion-sync-check. Inside a scan root, every `.md` file is a **plan** except:
+Anything under a directory named `archive/`, `completed/` or `node_modules/` is skipped: archived plans are out of scope, and dependencies are never walked.
+
+The whole-tree check reads only paths git tracks or would track (`git ls-files --cached --others --exclude-standard`), so gitignored build output under a scan root, such as a generated `docs/**/dist/`, is never a plan. A tracked file deleted from the working tree is not checked. When git cannot list everything (it fails, or reports a directory it could not open), the check exits 2 rather than pass on a partial list.
+
+Fenced code follows CommonMark (a fence closes only on a bare run of the same character at least as long as the opener), matching the `tools` notion-sync-check. Inside a scan root, every `.md` file is a **plan** except:
 
 - `ROADMAP.md` and `README.md`;
 - a **reference** doc: frontmatter `kind: reference`, or a name ending `-spec.md`, `-inventory.md` or `-notes.md`. A reference doc must be linked from a plan or a ROADMAP.
@@ -62,7 +66,7 @@ Put `<!-- plan-labels: allow <reason> -->` on the line. The reason is required a
 From the repo root:
 
 ```bash
-python3 .claude/skills/plan-labels/scripts/check-plan-labels.py            # whole working tree (CI)
+python3 .claude/skills/plan-labels/scripts/check-plan-labels.py            # whole tree: tracked and untracked, not ignored (CI)
 python3 .claude/skills/plan-labels/scripts/check-plan-labels.py --staged   # what the commit will contain (pre-commit)
 python3 .claude/skills/plan-labels/scripts/check-plan-labels.py --report   # counts per rule, exit 0 unless the check cannot run (2)
 python3 .claude/skills/plan-labels/scripts/check-plan-labels.py --enable   # turn on the blocking pre-commit hook (see below)
@@ -97,7 +101,7 @@ Each violation prints as `path:line: [rule] message. Fix: ...`.
 
 The pre-commit hook blocks only in a repo that has opted in by committing `.claude/skills/plan-labels/enforce`. Without that file the hook runs `--report`, prints the counts and a one-line note to stderr, and lets the commit through. A fresh install on a repo whose plans are not yet clean therefore cannot block anyone.
 
-`check-plan-labels.py --enable` is the only supported way to create the marker. Run it from the repository root (elsewhere it exits 2 and writes nothing). It checks the whole working tree first and refuses (exit 1, listing every violation) while any remain. It also refuses (exit 2) when git ignores the marker path, since an ignored marker would never be committed. On a clean tree it writes the file and names it; commit it. `install-workflow.py --force` keeps an existing marker when it refreshes the vendored copy. To stop enforcing, delete the marker and commit that.
+`check-plan-labels.py --enable` is the only supported way to create the marker. Run it from the repository root (elsewhere it exits 2 and writes nothing). It checks the whole tree (tracked and untracked, not ignored) first and refuses (exit 1, listing every violation) while any remain. It also refuses (exit 2) when git ignores the marker path, since an ignored marker would never be committed. On a clean tree it writes the file and names it; commit it. `install-workflow.py --force` keeps an existing marker when it refreshes the vendored copy. To stop enforcing, delete the marker and commit that.
 
 ### The pre-commit hook
 

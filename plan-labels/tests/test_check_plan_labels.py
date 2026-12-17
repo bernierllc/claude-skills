@@ -309,6 +309,23 @@ class Modes(Base):
         p = r.check(env={**GIT_ENV, "GIT_TRACE": "1"})  # trace lines go to stderr on a complete listing
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
+    def test_unreadable_directory_fails_under_a_translated_locale(self):
+        r = self.repo({ROADMAP: listed()})
+        (r.dir / "plans/secret").mkdir()
+        (r.dir / "plans/secret/x.md").write_text("# bad\n")
+        os.chmod(r.dir / "plans/secret", 0)
+        from helpers import GIT_ENV
+        p = r.check(env={**GIT_ENV, "LC_ALL": "fr_FR.UTF-8", "LANG": "fr_FR.UTF-8", "LANGUAGE": "fr"})
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+
+    def test_warning_naming_a_path_with_the_phrase_is_not_a_partial_listing(self):
+        r = self.repo({ROADMAP: listed()})
+        (r.dir / "plans/could not open directory").mkdir()
+        os.symlink("nowhere", r.dir / "plans/could not open directory/.gitignore")  # git warns, naming it, and lists everything
+        p = r.check()
+        self.assertIn("could not open directory", p.stderr + str(r.git("ls-files", "-o", "--exclude-standard", "--", "plans").stderr))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
     def test_tracked_plan_replaced_by_directory_checks_its_contents(self):
         r = self.repo({"plans/task.md": plan(), ROADMAP: listed("task.md")})
         os.remove(r.dir / "plans/task.md")

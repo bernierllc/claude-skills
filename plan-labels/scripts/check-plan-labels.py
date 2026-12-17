@@ -102,6 +102,8 @@ class WorkTree:
 # The hook unsets the same pathspec variables, so the exclude magic below means what it says.
 GIT_ENV = {k: v for k, v in os.environ.items() if k not in ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS")}
 GIT_ENV["GIT_NO_REPLACE_OBJECTS"] = "1"
+# Untranslated diagnostics: the partial-listing check below matches git's English warning.
+GIT_ENV["LC_ALL"] = "C"
 
 
 def git(*args: str, input: bytes | None = None, strict: bool = False) -> bytes:
@@ -113,7 +115,7 @@ def git(*args: str, input: bytes | None = None, strict: bool = False) -> bytes:
     if p.returncode != 0:
         raise CheckError(f"git {' '.join(args)} failed: {p.stderr.decode(errors='replace').strip()}")
     err = p.stderr.decode(errors="replace")
-    if strict and "could not open directory" in err:
+    if strict and any(line.startswith("warning: could not open directory ") for line in err.splitlines()):
         # ls-files exits 0 after skipping an unreadable directory: a partial listing must never pass clean. Other stderr
         # (GIT_TRACE output, a refused .gitignore symlink) leaves the listing complete, so it is not an error.
         raise CheckError(f"cannot list everything: git {' '.join(args)}: {err.strip()}")
