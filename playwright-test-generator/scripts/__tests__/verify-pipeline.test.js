@@ -262,6 +262,22 @@ test('@EVT-02 @deep @page works', async ({ page }) => {});
     expect(results.find(r => r.itemId === 'EVT-02').status).toBe('pass');
   });
 
+  it('fails a skip stub tagged at a different depth than the doc', async () => {
+    const testsDir = join(tempDir, 'tests');
+    await mkdir(testsDir, { recursive: true });
+    const manifest = itemsManifest(join(tempDir, 'manifest'), {
+      'EVT-01': { spec_file: 'tests/page.spec.ts', status: 'skipped', depth: 'smoke' },
+    });
+    await writeFile(join(testsDir, 'page.spec.ts'), `
+// @begin:EVT-01
+test.skip('@EVT-01 @deep @page needs testids', async ({ page }) => {});
+// @end:EVT-01
+`);
+    const r = (await checkItemConsistency(manifest, tempDir)).find(r => r.itemId === 'EVT-01');
+    expect(r.status).toBe('fail');
+    expect(r.message).toContain('tagged @deep');
+  });
+
   it('fails a skipped item whose marked block has no .skip()', async () => {
     const manifestDir = join(tempDir, 'manifest');
     await mkdir(manifestDir, { recursive: true });

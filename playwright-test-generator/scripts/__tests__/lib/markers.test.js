@@ -59,6 +59,12 @@ describe('findBlock', () => {
     expect(findBlock(content, 'A-1', m.index)?.begin.index).toBe(m.index);
   });
 
+  it('finds a BOM-prefixed first block from its marker index', () => {
+    const content = '\uFEFF// @begin:A\n t\n// @end:A\n';
+    const [m] = listBeginMarkers(content);
+    expect(findBlock(content, 'A', m.index)?.begin.index).toBe(1);
+  });
+
   it('rejects an indented block whose end lies past another opener', () => {
     const content = '  // @begin:A\n  // @begin:B\n  // @end:B\n  // @end:A\n';
     expect(findBlock(content, 'A')).toBeNull();
