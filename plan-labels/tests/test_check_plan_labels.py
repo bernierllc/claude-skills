@@ -90,6 +90,21 @@ class Classification(Base):
 
 
 class StatusOwner(Base):
+    def test_ignored_output_is_never_scanned(self):
+        # A gitignored build directory under a scan root (docs/feature-map/dist) holds no plans, even if it has markdown.
+        r = self.one(plan())
+        r.write({".gitignore": "docs/site/dist/\n", "docs/site/dist/plans/stray.md": "# built, unlisted\n"})
+        self.assertClean(r.check())
+
+    def test_untracked_plan_is_still_checked_and_deleted_one_is_not(self):
+        r = self.one(plan())
+        r.write({"plans/new.md": "# no frontmatter\n"})
+        self.assertRule(r.check(), "listed", "plans/new.md")
+        os.remove(r.dir / "plans/new.md")
+        os.remove(r.dir / "plans/a.md")
+        r.write({ROADMAP: listed()})
+        self.assertClean(r.check())
+
     def test_each_valid_status(self):
         for s in ("approved", "future", "backlog", "done"):
             with self.subTest(status=s):
@@ -277,6 +292,71 @@ class Modes(Base):
         p = r.check()
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
         self.assertIn("cannot list", p.stderr)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root lists mode-000 directories")
+    def test_unreadable_untracked_directory_exits_2(self):
+        r = self.repo({ROADMAP: listed()})
+        (r.dir / "plans/secret").mkdir()
+        (r.dir / "plans/secret/x.md").write_text("# bad\n")
+        os.chmod(r.dir / "plans/secret", 0)  # git ls-files warns and exits 0 here
+        p = r.check()
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("cannot list everything", p.stderr)
+
+    def test_benign_git_stderr_does_not_fail_the_listing(self):
+        r = self.repo({"plans/x.md": plan(), ROADMAP: listed("x.md")})
+        from helpers import GIT_ENV
+        p = r.check(env={**GIT_ENV, "GIT_TRACE": "1"})  # trace lines go to stderr on a complete listing
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_unreadable_directory_fails_under_a_translated_locale(self):
+        r = self.repo({ROADMAP: listed()})
+        (r.dir / "plans/secret").mkdir()
+        (r.dir / "plans/secret/x.md").write_text("# bad\n")
+        os.chmod(r.dir / "plans/secret", 0)
+        from helpers import GIT_ENV
+        p = r.check(env={**GIT_ENV, "LC_ALL": "fr_FR.UTF-8", "LANG": "fr_FR.UTF-8", "LANGUAGE": "fr"})
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+
+    def test_warning_naming_a_path_with_the_phrase_is_not_a_partial_listing(self):
+        r = self.repo({ROADMAP: listed()})
+        (r.dir / "plans/could not open directory").mkdir()
+        os.symlink("nowhere", r.dir / "plans/could not open directory/.gitignore")  # git warns, naming it, and lists everything
+        p = r.check()
+        self.assertIn("could not open directory", p.stderr + str(r.git("ls-files", "-o", "--exclude-standard", "--", "plans").stderr))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_line_separator_in_a_path_does_not_start_a_diagnostic_line(self):
+        for sep in ("\u2028", "\x1c", "\x0b", "\x0c", "\r"):  # str.splitlines would break on each
+            with self.subTest(sep=repr(sep)):
+                r = self.repo({ROADMAP: listed()})
+                d = r.dir / f"plans/a{sep}warning: could not open directory b"
+                d.mkdir()
+                os.symlink("nowhere", d / ".gitignore")  # git warns, naming the path, and lists everything
+                p = r.check()
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_tracked_plan_replaced_by_directory_checks_its_contents(self):
+        r = self.repo({"plans/task.md": plan(), ROADMAP: listed("task.md")})
+        os.remove(r.dir / "plans/task.md")
+        (r.dir / "plans/task.md").mkdir()
+        (r.dir / "plans/task.md/README.md").write_text("# notes\n")
+        p = r.check()
+        self.assertNotIn("Is a directory", p.stdout + p.stderr)
+        self.assertNotEqual(p.returncode, 2, p.stdout + p.stderr)
+
+    def test_tracked_directory_replaced_by_symlink_is_not_read(self):
+        import tempfile
+        r = self.repo({"plans/sub/x.md": plan(), ROADMAP: listed("sub/x.md")})
+        out = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(out))
+        with open(os.path.join(out, "x.md"), "w") as f:
+            f.write("# bad\n")  # would fail [status] if read
+        os.remove(r.dir / "plans/sub/x.md")
+        os.rmdir(r.dir / "plans/sub")
+        os.symlink(out, r.dir / "plans/sub")
+        p = r.check()
+        self.assertNotIn("status", p.stdout + p.stderr)
 
     def test_staged_outside_git_exits_2(self):
         import tempfile

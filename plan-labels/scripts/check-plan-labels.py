@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import posixpath
 import re
+import stat
 import subprocess
 import sys
 from collections import Counter
@@ -52,24 +53,40 @@ class CheckError(Exception):
 
 # ---------- trees: where file contents come from ----------
 
-def _walk_error(e: OSError) -> None:
-    raise CheckError(f"cannot list {e.filename}: {e.strerror}")  # a directory we cannot read must never pass clean
-
-
 class WorkTree:
-    """The working tree under the current directory."""
+    """The working tree under the current directory: the files Git tracks or would track (untracked but not ignored),
+    minus tracked files deleted from disk. Ignored build output such as a generated docs/**/dist is never a plan."""
 
     def __init__(self, root: str):
         self.root = root
+        roots = ("plans", ".plans", "docs", "packages")
+        # Excluding the skipped dirs in the pathspec keeps git from opening them, so an unreadable node_modules is no
+        # error while any other unreadable directory is (strict).
+        skip = [f":(exclude,glob)**/{d}/**" for d in SKIP_DIRS]
+        listed = names(git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *roots, *skip, strict=True))
         self.files = set()
-        for top in ("plans", ".plans", "docs", "packages"):
-            base = os.path.join(root, top)
-            if not os.path.isdir(base):
+        linked: dict[str, bool] = {}
+        for p in listed:
+            parts = p.split("/")
+            if any(d in SKIP_DIRS for d in parts[:-1]):
                 continue
-            for d, dirs, names in os.walk(base, onerror=_walk_error):  # followlinks=False: symlinked dirs skipped
-                dirs[:] = [x for x in dirs if x != ".git" and x not in SKIP_DIRS]
-                for n in names:
-                    self.files.add(posixpath.relpath(os.path.join(d, n), root).replace(os.sep, "/"))
+            try:
+                # A cached path under a directory replaced by a symlink would read outside the checkout: skip it, as a
+                # walk that never follows directory links does.
+                if any(self._is_link("/".join(parts[:i]), linked) for i in range(1, len(parts))):
+                    continue
+                if stat.S_ISDIR(os.lstat(os.path.join(root, p)).st_mode):
+                    continue  # a tracked file replaced by a directory: the listing has its contents instead
+            except (FileNotFoundError, NotADirectoryError):
+                continue  # tracked but deleted from disk
+            except OSError as e:  # git's own --deleted reads EACCES as deleted; an unreadable plan must never pass clean
+                raise CheckError(f"cannot list {p}: {e.strerror}") from e
+            self.files.add(p)
+
+    def _is_link(self, d: str, seen: dict[str, bool]) -> bool:
+        if d not in seen:
+            seen[d] = os.path.islink(os.path.join(self.root, d))
+        return seen[d]
 
     def exists(self, path: str) -> bool:
         return path in self.files or os.path.isfile(os.path.join(self.root, path))
@@ -82,14 +99,26 @@ class WorkTree:
             raise CheckError(f"cannot read {path}: {e}") from e
 
 
-def git(*args: str, input: bytes | None = None) -> bytes:
+# The hook unsets the same pathspec variables, so the exclude magic below means what it says.
+GIT_ENV = {k: v for k, v in os.environ.items() if k not in ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS")}
+GIT_ENV["GIT_NO_REPLACE_OBJECTS"] = "1"
+# Untranslated diagnostics: the partial-listing check below matches git's English warning.
+GIT_ENV["LC_ALL"] = "C"
+
+
+def git(*args: str, input: bytes | None = None, strict: bool = False) -> bytes:
     try:
         # Replace refs would let a local ref swap what is read; the hook sets the same variable for its own calls.
-        p = subprocess.run(["git", *args], input=input, capture_output=True, env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"})
+        p = subprocess.run(["git", *args], input=input, capture_output=True, env=GIT_ENV)
     except OSError as e:
         raise CheckError(f"cannot run git: {e}") from e
     if p.returncode != 0:
         raise CheckError(f"git {' '.join(args)} failed: {p.stderr.decode(errors='replace').strip()}")
+    err = p.stderr.decode(errors="replace")
+    if strict and any(line.startswith("warning: could not open directory ") for line in err.split("\n")):
+        # ls-files exits 0 after skipping an unreadable directory: a partial listing must never pass clean. Other stderr
+        # (GIT_TRACE output, a refused .gitignore symlink) leaves the listing complete, so it is not an error.
+        raise CheckError(f"cannot list everything: git {' '.join(args)}: {err.strip()}")
     return p.stdout
 
 

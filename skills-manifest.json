@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-14T13:51:15.956063+00:00",
+  "generatedAt": "2026-12-17T19:28:58.517927+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.1.0",
@@ -187,10 +187,10 @@
       "contentDigest": "sha256:a6cd730c4968bfcfefa1a41c34bbff1ecd97f98a9437cf3d495b142765467ec1"
     },
     "plan-labels": {
-      "version": "1.2.1",
+      "version": "1.2.2",
       "description": "Use when a repo keeps plan files (plans/, .plans/, docs/**/plans/, packages/*/plans/) and needs every plan to carry a valid status label, an owner and a ROADMAP link, when wiring the plan-label lint into a repo's CI and pre-commit hook, or when a commit or CI run fails with a `[status]`, `[owner]`, `[done]`, `[listed]`, `[label-location]` or `[pseudo-label]` plan-labels error. One stdlib Python check, run whole-tree in CI and on the git index at pre-commit, with a --report mode for sweeps.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:0b4263b1a7363599b995385fc4e4c71042383f543d4514c124800f3e497cd193"
+      "contentDigest": "sha256:32b44fc1e0209c0091b61c10bd4c8f77289af5d26f9e37c4a4d09b103e4af49a"
     },
     "plan-review": {
       "version": "1.1.0",
