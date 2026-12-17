@@ -21,6 +21,7 @@ import {
   acquireLockSync, releaseLockSync, loadManifest, saveManifest, manifestDirFor, pendingIds,
 } from './lib/manifest.js';
 import { isEntryPoint } from './lib/repo.js';
+import { findBlock, listBeginMarkers } from './lib/markers.js';
 
 const SPEC_DIR = join('tests', 'verification-playwright');
 
@@ -47,11 +48,9 @@ export function collectMarkers(projectDir) {
     // sync-tests.js normalises source_doc the same way and for the same reason.
     const rel = relative(projectDir, file).split(sep).join('/');
     const content = readFileSync(file, 'utf8');
-    const re = /\/\/ @begin:([A-Za-z0-9_-]+)/g;
-    let m;
-    while ((m = re.exec(content)) !== null) {
-      const id = m[1];
-      const endIdx = content.indexOf(`// @end:${id}`, m.index);
+    for (const m of listBeginMarkers(content)) {
+      const id = m.id;
+      const endIdx = findBlock(content, id, m.index)?.end.index ?? -1;
       // An unterminated block has no reliable extent, so its .skip() state is
       // unknowable — leave the item pending rather than guess its status.
       if (endIdx === -1) {

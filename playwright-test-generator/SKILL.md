@@ -1,6 +1,6 @@
 ---
 name: playwright-test-generator
-version: 4.2.0
+version: 4.2.1
 dependencies:
   skills:
     - name: verification-writer
@@ -545,7 +545,7 @@ The failure mode this prevents: 91 orphan `@begin` markers appeared in one proje
 Each verification item becomes one Playwright test function. Read `references/test-generation-patterns.md` for the complete mapping rules, including:
 
 - Tag format: `@ITEM-ID @depth @page-name` in test names
-- `@begin:ITEM-ID` / `@end:ITEM-ID` markers wrapping each test function — **including `.skip()` stubs**. Skip stubs are never marker-less: `sync-tests.js` locates, patches, and un-skips them by their markers, and `verify-pipeline.js` flags any `status: skipped` item whose marked block contains no `.skip()` (and any spec-backed item missing markers) as an orphan. A skip stub without markers is invisible to the pipeline — it can never be removed or re-enabled.
+- `@begin:ITEM-ID` / `@end:ITEM-ID` markers wrapping each test function — **including `.skip()` stubs**. Skip stubs are never marker-less: `sync-tests.js` locates, patches, and un-skips them by their markers, and `verify-pipeline.js` flags any `status: skipped` item whose marked block contains no `.skip()` (and any spec-backed item missing markers) as an orphan. A skip stub without markers is invisible to the pipeline — it can never be removed or re-enabled. Each marker sits alone on its own line (any whitespace but a newline allowed before or after it); a marker line with other text after the ID is not recognised, so `@begin:EVT-01` never matches `@begin:EVT-01a`. A block is unterminated when another block opens and closes, or the same ID opens again, before its `@end:` (an opener with no `@end:` of its own, such as marker text in a string, is ignored); every script then treats the item as having no markers (`link-specs.js` reports the missing `@end`, `verify-pipeline.js` reports it orphaned).
 - How each annotation type (`STATE-DEPENDENCY`, `BUSINESS-CONTEXT`, `API-VERIFICATION-FLAG`) maps to test setup, assertions, and comments
 - Content hash normalization algorithm
 - Test pinning behavior

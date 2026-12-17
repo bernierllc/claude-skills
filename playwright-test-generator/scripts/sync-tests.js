@@ -10,6 +10,7 @@ import { resolve, relative, basename, join, sep } from 'node:path';
 import { hashItem, hashGeneratedTest } from './lib/hash.js';
 import { acquireLockSync, loadManifest, saveManifest, manifestDirFor } from './lib/manifest.js';
 import { isEntryPoint } from './lib/repo.js';
+import { findBlock } from './lib/markers.js';
 import { fbLog } from './lib/feedback.js';
 
 // Format A: - [ ] [depth] **ITEM-ID** action text --- outcome. *Expected: type*
@@ -167,24 +168,20 @@ export function classifyModification(item, manifestEntry) {
 
 /** Remove a test block between @begin:ID / @end:ID markers from spec content. */
 export function removeTestBlock(specContent, itemId) {
-  const beginMarker = `// @begin:${itemId}`;
-  const endMarker = `// @end:${itemId}`;
-  const beginIdx = specContent.indexOf(beginMarker);
-  const endIdx = specContent.indexOf(endMarker);
-  if (beginIdx === -1 || endIdx === -1) return specContent;
-  const before = specContent.substring(0, beginIdx);
-  const after = specContent.substring(endIdx + endMarker.length);
-  return before + after.replace(/^\n/, '');
+  const block = findBlock(specContent, itemId);
+  if (!block) return specContent;
+  const { begin, end } = block;
+  // Cut whole lines: the marker grammar allows any non-newline whitespace around a marker.
+  const before = specContent.substring(0, begin.index).replace(/[^\S\n]*$/, '');
+  const after = specContent.substring(end.index + end.length);
+  return before + after.replace(/^[^\S\n]*(?:\n|$)/, '');
 }
 
 /** Detect if a test has been manually edited (pinning). */
 export function detectPinning(specContent, itemId, generatedHash) {
-  const beginMarker = `// @begin:${itemId}`;
-  const endMarker = `// @end:${itemId}`;
-  const beginIdx = specContent.indexOf(beginMarker);
-  const endIdx = specContent.indexOf(endMarker);
-  if (beginIdx === -1 || endIdx === -1) return false;
-  const block = specContent.substring(beginIdx + beginMarker.length, endIdx);
+  const found = findBlock(specContent, itemId);
+  if (!found) return false;
+  const block = specContent.substring(found.begin.index + found.begin.length, found.end.index);
   const currentHash = hashGeneratedTest(block);
   return currentHash !== generatedHash;
 }
@@ -252,6 +249,7 @@ export async function syncTests(docPath, manifestDir) {
       source_doc: docRel,
       content_hash: added.contentHash,
       depth: added.depth,
+      depth_hash: added.contentHash,
       expected_type: added.expectedType,
       status: 'pending',
       pinned: false,
@@ -262,10 +260,24 @@ export async function syncTests(docPath, manifestDir) {
   // Process modifications
   for (const mod of changes.modified) {
     const existing = manifest.items[mod.id];
-    const classification = classifyModification(mod, existing);
+    // depth is known only for the text it was recorded with (depth_hash). Before
+    // 4.2.1 a modify never stored depth, and a 4.2.0 run still moves content_hash
+    // without it, so a mismatch means the depth is unknown: regenerate to be sure.
+    const depthKnown = existing.depth_hash === existing.content_hash;
+    const classification = depthKnown ? classifyModification(mod, existing) : 'substantial';
     manifest.items[mod.id].content_hash = mod.contentHash;
     manifest.items[mod.id].source_doc = docRel;
     manifest.items[mod.id].expected_type = mod.expectedType;
+    // classifyModification compares against the stored depth, so it must track the doc.
+    // A pinned spec is not regenerated, so it keeps the depth it was written at; null
+    // marks that depth unknown for the new text, so an edit after unpinning regenerates.
+    if (existing.pinned) {
+      manifest.items[mod.id].depth_hash =
+        depthKnown && mod.depth === existing.depth ? mod.contentHash : null;
+    } else {
+      manifest.items[mod.id].depth = mod.depth;
+      manifest.items[mod.id].depth_hash = mod.contentHash;
+    }
     if (classification === 'substantial' && !existing.pinned) {
       pendingIds.push(mod.id);
     }
@@ -277,12 +289,21 @@ export async function syncTests(docPath, manifestDir) {
   // Backfill expected_type on entries that predate the field. Without it
   // classifyModification compares a parsed type against undefined and calls
   // every wording edit substantial, queueing regeneration that isn't needed.
+  // Reconcile depth too, on entries from before 4.2.1 only (no depth_hash): those
+  // never stored depth on a modify, so the depth can be stale beside the current
+  // text's hash, which means the test was generated from this text, so nothing is
+  // queued. A pinned entry, or a null/mismatched depth_hash, stays unknown until
+  // an edit regenerates it.
   let backfilled = 0;
   for (const item of changes.unchanged) {
     const entry = manifest.items[item.id];
     if (entry && entry.expected_type === undefined) {
       entry.expected_type = item.expectedType;
       backfilled++;
+    }
+    if (entry && !entry.pinned && entry.depth_hash === undefined) {
+      entry.depth = item.depth;
+      entry.depth_hash = entry.content_hash;
     }
   }
 

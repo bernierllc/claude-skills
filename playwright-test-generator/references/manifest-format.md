@@ -42,6 +42,7 @@ One file per verification doc. `<doc-slug>` is the doc path with
       "content_hash": "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
       "generated_hash": "f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5",
       "depth": "standard",
+      "depth_hash": "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
       "status": "active",
       "pinned": false,
       "pending_generation": true,
@@ -69,7 +70,8 @@ One file per verification doc. `<doc-slug>` is the doc path with
 | `spec_file` | string | Path to the generated .spec.ts file (project-relative) |
 | `content_hash` | string | SHA-256 of the normalized verification item text (see hash normalization) |
 | `generated_hash` | string | SHA-256 of the generated test code between `@begin`/`@end` markers |
-| `depth` | string | `smoke`, `standard`, or `deep` |
+| `depth` | string | `smoke`, `standard`, or `deep`. Tracks the doc on every sync of an unpinned item, and a depth change queues its regeneration. A pinned item keeps the depth its spec was written at until it is un-pinned and regenerated |
+| `depth_hash` | string or null | The `content_hash` that `depth` was recorded with. `depth` is trusted only while the two match. An unpinned entry from before 4.2.1 (no `depth_hash`) takes the doc's depth at its first sync where it is unchanged; edited before that, or with a hash a 4.2.0 run moved, it does not match, so the edit queues it once. A spec that 4.2.0 itself already left at the wrong depth is not detected yet (issue #234). A pinned entry is not regenerated, so a modify keeps the depth its spec was written at and sets `depth_hash` to the new hash when that depth is still the doc's and was known, else to `null`; an edit after unpinning then queues it |
 | `status` | string | `active` (test runs), `skipped` (missing testids), `pinned` (manually edited) |
 | `pinned` | boolean | When `true`, skill will not overwrite this test |
 | `pending_generation` | boolean | Present and `true` when the item is queued for LLM generation (replaces `pending-generation.json`) |
