@@ -69,7 +69,8 @@ One file per verification doc. `<doc-slug>` is the doc path with
 | `spec_file` | string | Path to the generated .spec.ts file (project-relative) |
 | `content_hash` | string | SHA-256 of the normalized verification item text (see hash normalization) |
 | `generated_hash` | string | SHA-256 of the generated test code between `@begin`/`@end` markers |
-| `depth` | string | `smoke`, `standard`, or `deep` |
+| `depth` | string | `smoke`, `standard`, or `deep`. Tracks the doc on every sync; a depth change queues regeneration unless the item is pinned, so a pinned spec keeps its old `@depth` tag until it is un-pinned and regenerated |
+| `depth_tracked` | boolean | `true` once `depth` is known to match the doc text the test was generated from. Entries written before 4.2.1 lack it: an unchanged sync sets it, and an edit before that queues the item once, since its stored depth may be stale |
 | `status` | string | `active` (test runs), `skipped` (missing testids), `pinned` (manually edited) |
 | `pinned` | boolean | When `true`, skill will not overwrite this test |
 | `pending_generation` | boolean | Present and `true` when the item is queued for LLM generation (replaces `pending-generation.json`) |

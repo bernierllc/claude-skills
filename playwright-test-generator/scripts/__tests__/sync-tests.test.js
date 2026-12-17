@@ -142,6 +142,11 @@ test('EVT-01', async () => {
     expect(result).toContain('// more tests');
   });
 
+  it('removes indented CRLF marker lines whole, leaving no blank line', () => {
+    const spec = 'a\r\n  // @begin:EVT-01\r\n  test();\r\n  // @end:EVT-01 \r\nb\r\n';
+    expect(removeTestBlock(spec, 'EVT-01')).toBe('a\r\nb\r\n');
+  });
+
   it('does not remove a block whose ID only starts with the requested ID', () => {
     const spec = `// @begin:EVT-01a
 test('EVT-01a', async () => {});
@@ -254,6 +259,30 @@ describe('syncTests (integration)', () => {
 
     await writeFile(docPath, doc('deep'));
     expect((await syncTests(docPath, manifestDir)).pendingGeneration).toBe(1);
+  });
+
+  it('queues a 4.2.0 entry edited before its first 4.2.1 sync, once', async () => {
+    const docPath = join(tempDir, 'verification.md');
+    const doc = (depth) => `# Test
+- [ ] [${depth}] **EVT-01** Do action --- Expected. *Expected: success*
+`;
+    await writeFile(docPath, doc('standard'));
+    await syncTests(docPath, manifestDir);
+    const stale = readItems(manifestDir);
+    stale['EVT-01'].depth = 'deep';
+    delete stale['EVT-01'].depth_tracked;
+    delete stale['EVT-01'].pending_generation;
+    writeItems(manifestDir, stale);
+
+    await writeFile(docPath, doc('deep'));
+    expect((await syncTests(docPath, manifestDir)).pendingGeneration).toBe(1);
+    expect(readItems(manifestDir)['EVT-01'].depth_tracked).toBe(true);
+
+    const later = readItems(manifestDir);
+    delete later['EVT-01'].pending_generation;
+    writeItems(manifestDir, later);
+    await writeFile(docPath, doc('deep').replace('Do action', 'Do the action'));
+    expect((await syncTests(docPath, manifestDir)).pendingGeneration).toBe(0);
   });
 
   it('refuses to write when an item ID is already owned by another doc', async () => {
