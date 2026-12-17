@@ -166,6 +166,13 @@ test('original', () => {});
     expect(result).toBe(true);
   });
 
+  it('does not read a longer ID\'s block as this item\'s', () => {
+    const spec = `// @begin:EVT-01a
+test('edited', () => {});
+// @end:EVT-01a`;
+    expect(detectPinning(spec, 'EVT-01', 'somehash')).toBe(false);
+  });
+
   it('returns false when markers are not found', () => {
     const result = detectPinning('no markers', 'EVT-01', 'somehash');
     expect(result).toBe(false);
@@ -226,6 +233,27 @@ describe('syncTests (integration)', () => {
     const backToDeep = await syncTests(docPath, manifestDir);
     expect(backToDeep.pendingGeneration).toBe(1);
     expect(readItems(manifestDir)['EVT-01'].depth).toBe('deep');
+  });
+
+  it('reconciles a stale depth left by an older version, without queueing', async () => {
+    const docPath = join(tempDir, 'verification.md');
+    const doc = (depth) => `# Test
+- [ ] [${depth}] **EVT-01** Do action --- Expected. *Expected: success*
+`;
+    await writeFile(docPath, doc('standard'));
+    await syncTests(docPath, manifestDir);
+    // What 4.2.0 left behind: the standard text's hash, the old deep depth, generated.
+    const stale = readItems(manifestDir);
+    stale['EVT-01'].depth = 'deep';
+    delete stale['EVT-01'].pending_generation;
+    writeItems(manifestDir, stale);
+
+    const noop = await syncTests(docPath, manifestDir);
+    expect(noop.pendingGeneration).toBe(0);
+    expect(readItems(manifestDir)['EVT-01'].depth).toBe('standard');
+
+    await writeFile(docPath, doc('deep'));
+    expect((await syncTests(docPath, manifestDir)).pendingGeneration).toBe(1);
   });
 
   it('refuses to write when an item ID is already owned by another doc', async () => {

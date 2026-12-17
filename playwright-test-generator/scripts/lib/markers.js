@@ -1,3 +1,7 @@
+// \uFEFF?: readFileSync keeps a leading BOM, which would hide a marker on line 1.
+const lineRe = (body) => new RegExp(`^\\uFEFF?[ \\t]*${body}[ \\t\\r]*$`, 'gm');
+const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 /**
  * Locate a `// @begin:<ID>` or `// @end:<ID>` marker as a whole line.
  *
@@ -10,10 +14,15 @@
  */
 export function findMarker(content, kind, id, fromIndex = 0) {
   const marker = `// @${kind}:${id}`;
-  const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`^[ \\t]*${escaped}[ \\t\\r]*$`, 'gm');
+  const re = lineRe(escape(marker));
   re.lastIndex = fromIndex;
   const m = re.exec(content);
   if (!m) return null;
   return { index: m.index + m[0].indexOf(marker), length: marker.length };
+}
+
+/** Every whole-line `// @begin:<ID>` in content, in order, as { id, index }. */
+export function listBeginMarkers(content) {
+  const re = lineRe('// @begin:([A-Za-z0-9_-]+)');
+  return [...content.matchAll(re)].map((m) => ({ id: m[1], index: m.index + m[0].indexOf('//') }));
 }

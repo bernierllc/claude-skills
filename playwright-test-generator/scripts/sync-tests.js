@@ -264,6 +264,7 @@ export async function syncTests(docPath, manifestDir) {
     manifest.items[mod.id].source_doc = docRel;
     manifest.items[mod.id].expected_type = mod.expectedType;
     // classifyModification compares against the stored depth, so it must track the doc.
+    // A pinned item takes the new depth without being queued, as content_hash already does.
     manifest.items[mod.id].depth = mod.depth;
     if (classification === 'substantial' && !existing.pinned) {
       pendingIds.push(mod.id);
@@ -276,6 +277,9 @@ export async function syncTests(docPath, manifestDir) {
   // Backfill expected_type on entries that predate the field. Without it
   // classifyModification compares a parsed type against undefined and calls
   // every wording edit substantial, queueing regeneration that isn't needed.
+  // Reconcile depth too: versions before 4.2.1 never stored it on a modify, so
+  // an entry can hold a stale depth beside the current text's hash. The hash
+  // matching means the test was generated from this text, so nothing is queued.
   let backfilled = 0;
   for (const item of changes.unchanged) {
     const entry = manifest.items[item.id];
@@ -283,6 +287,7 @@ export async function syncTests(docPath, manifestDir) {
       entry.expected_type = item.expectedType;
       backfilled++;
     }
+    if (entry && entry.depth !== item.depth) entry.depth = item.depth;
   }
 
   // saveManifest rewrites only the per-doc files whose content changed, so a

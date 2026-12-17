@@ -1,0 +1,39 @@
+import { describe, it, expect } from 'vitest';
+import { findMarker, listBeginMarkers } from '../../lib/markers.js';
+
+describe('findMarker', () => {
+  it('finds an indented marker with trailing whitespace and CRLF, at its //', () => {
+    const content = 'x\r\n  // @begin:A-01 \t\r\n';
+    expect(findMarker(content, 'begin', 'A-01')).toEqual({ index: 5, length: '// @begin:A-01'.length });
+  });
+
+  it('finds a first-line marker after a UTF-8 BOM, at the offset of //', () => {
+    const content = '\uFEFF// @begin:EVT-01\r\nt\r\n// @end:EVT-01\r\n';
+    expect(findMarker(content, 'begin', 'EVT-01').index).toBe(1);
+    expect(listBeginMarkers(content)).toEqual([{ id: 'EVT-01', index: 1 }]);
+  });
+
+  it('rejects a longer ID and trailing text', () => {
+    expect(findMarker('// @end:A-01a\n// @end:A-01 done\n', 'end', 'A-01')).toBeNull();
+  });
+
+  it('searches from fromIndex, including a mid-line start', () => {
+    const content = '// @end:A-01\nmid // @end:A-01\n// @end:A-01\n';
+    expect(findMarker(content, 'end', 'A-01', 3).index).toBe(content.lastIndexOf('// @end:A-01'));
+  });
+
+  it('treats regex metacharacters in an ID literally', () => {
+    expect(findMarker('// @begin:A.01\n', 'begin', 'A+01')).toBeNull();
+    expect(findMarker('// @begin:AX01\n', 'begin', 'A.01')).toBeNull();
+  });
+});
+
+describe('listBeginMarkers', () => {
+  it('lists whole-line begin markers in order and skips mid-line ones', () => {
+    const content = '// @begin:A-01\nfoo // @begin:B-01\n  // @begin:C-01\n';
+    expect(listBeginMarkers(content)).toEqual([
+      { id: 'A-01', index: 0 },
+      { id: 'C-01', index: content.indexOf('// @begin:C-01') },
+    ]);
+  });
+});

@@ -148,6 +148,30 @@ describe('collectMarkers', () => {
   });
   afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
 
+  it('never ends a block on the end marker of a longer ID', async () => {
+    await writeFile(join(specDir, 'a.spec.ts'),
+      `// @begin:EVT-01\ntest('a', async () => {});\n// @begin:EVT-01a\ntest.skip('b', async () => {});\n// @end:EVT-01a\n`);
+    const { markers, duplicates } = collectMarkers(dir);
+    expect(markers.has('EVT-01')).toBe(false);
+    expect(markers.get('EVT-01a').skipped).toBe(true);
+    expect(duplicates).toEqual(['EVT-01: @begin in tests/verification-playwright/a.spec.ts has no matching @end']);
+  });
+
+  it('takes the real opener, not a marker quoted inside a string above it', async () => {
+    await writeFile(join(specDir, 'a.spec.ts'),
+      `const doc = "// @begin:EVT-01";\ntest.skip('other', async () => {});\n// @begin:EVT-01\ntest('real', async () => {});\n// @end:EVT-01\n`);
+    const { markers, duplicates } = collectMarkers(dir);
+    expect(duplicates).toEqual([]);
+    expect(markers.get('EVT-01').skipped).toBe(false);
+  });
+
+  it('ignores a begin marker with trailing text, as verify-pipeline does', async () => {
+    await writeFile(join(specDir, 'a.spec.ts'), `// @begin:A-01 note\nt\n// @end:A-01\n`);
+    const { markers, duplicates } = collectMarkers(dir);
+    expect(markers.size).toBe(0);
+    expect(duplicates).toEqual([]);
+  });
+
   it('treats an unterminated @begin as unresolvable rather than guessing', async () => {
     await writeFile(join(specDir, 'a.spec.ts'), `// @begin:A-01\nno end marker\n`);
     const { markers, duplicates } = collectMarkers(dir);
