@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { findMarker, listBeginMarkers } from '../../lib/markers.js';
+import { findBlock, findMarker, listBeginMarkers } from '../../lib/markers.js';
 
 describe('findMarker', () => {
   it('finds an indented marker with trailing whitespace and CRLF, at its //', () => {
@@ -35,5 +35,25 @@ describe('listBeginMarkers', () => {
       { id: 'A-01', index: 0 },
       { id: 'C-01', index: content.indexOf('// @begin:C-01') },
     ]);
+  });
+});
+
+describe('findBlock', () => {
+  it('returns the begin and end markers of a complete block', () => {
+    const content = '// @begin:A\nbody\n// @end:A\n';
+    expect(findBlock(content, 'A')).toEqual({
+      begin: { index: 0, length: 11 },
+      end: { index: content.indexOf('// @end:A'), length: 9 },
+    });
+  });
+
+  it('rejects a block whose end lies past another opener', () => {
+    const content = '// @begin:A\n// @begin:B\nB\n// @end:B\n// @end:A\n';
+    expect(findBlock(content, 'A')).toBeNull();
+    expect(findBlock(content, 'B')).not.toBeNull();
+  });
+
+  it('returns null with no end marker', () => {
+    expect(findBlock('// @begin:A\nbody\n', 'A')).toBeNull();
   });
 });

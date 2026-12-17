@@ -10,7 +10,7 @@ import { resolve, relative, basename, join, sep } from 'node:path';
 import { hashItem, hashGeneratedTest } from './lib/hash.js';
 import { acquireLockSync, loadManifest, saveManifest, manifestDirFor } from './lib/manifest.js';
 import { isEntryPoint } from './lib/repo.js';
-import { findMarker } from './lib/markers.js';
+import { findBlock } from './lib/markers.js';
 import { fbLog } from './lib/feedback.js';
 
 // Format A: - [ ] [depth] **ITEM-ID** action text --- outcome. *Expected: type*
@@ -168,21 +168,20 @@ export function classifyModification(item, manifestEntry) {
 
 /** Remove a test block between @begin:ID / @end:ID markers from spec content. */
 export function removeTestBlock(specContent, itemId) {
-  const begin = findMarker(specContent, 'begin', itemId);
-  const end = begin && findMarker(specContent, 'end', itemId, begin.index);
-  if (!begin || !end) return specContent;
+  const block = findBlock(specContent, itemId);
+  if (!block) return specContent;
+  const { begin, end } = block;
   // Cut whole lines: the marker grammar allows indentation, trailing spaces and CRLF.
   const before = specContent.substring(0, begin.index).replace(/[ \t]*$/, '');
   const after = specContent.substring(end.index + end.length);
-  return before + after.replace(/^[ \t\r]*\n/, '');
+  return before + after.replace(/^[ \t\r]*(?:\n|$)/, '');
 }
 
 /** Detect if a test has been manually edited (pinning). */
 export function detectPinning(specContent, itemId, generatedHash) {
-  const begin = findMarker(specContent, 'begin', itemId);
-  const end = begin && findMarker(specContent, 'end', itemId, begin.index);
-  if (!begin || !end) return false;
-  const block = specContent.substring(begin.index + begin.length, end.index);
+  const found = findBlock(specContent, itemId);
+  if (!found) return false;
+  const block = specContent.substring(found.begin.index + found.begin.length, found.end.index);
   const currentHash = hashGeneratedTest(block);
   return currentHash !== generatedHash;
 }
@@ -250,7 +249,7 @@ export async function syncTests(docPath, manifestDir) {
       source_doc: docRel,
       content_hash: added.contentHash,
       depth: added.depth,
-      depth_tracked: true,
+      depth_hash: added.contentHash,
       expected_type: added.expectedType,
       status: 'pending',
       pinned: false,
@@ -261,16 +260,18 @@ export async function syncTests(docPath, manifestDir) {
   // Process modifications
   for (const mod of changes.modified) {
     const existing = manifest.items[mod.id];
-    // Before 4.2.1 a modify never stored depth, so an untracked entry's depth may
-    // not be the one its test was generated at: regenerate it once to be sure.
-    const classification = existing.depth_tracked ? classifyModification(mod, existing) : 'substantial';
+    // depth is known only for the text it was recorded with (depth_hash). Before
+    // 4.2.1 a modify never stored depth, and a 4.2.0 run still moves content_hash
+    // without it, so a mismatch means the depth is unknown: regenerate to be sure.
+    const depthKnown = existing.depth_hash === existing.content_hash;
+    const classification = depthKnown ? classifyModification(mod, existing) : 'substantial';
     manifest.items[mod.id].content_hash = mod.contentHash;
     manifest.items[mod.id].source_doc = docRel;
     manifest.items[mod.id].expected_type = mod.expectedType;
     // classifyModification compares against the stored depth, so it must track the doc.
     // A pinned item takes the new depth without being queued, as content_hash already does.
     manifest.items[mod.id].depth = mod.depth;
-    manifest.items[mod.id].depth_tracked = true;
+    manifest.items[mod.id].depth_hash = mod.contentHash;
     if (classification === 'substantial' && !existing.pinned) {
       pendingIds.push(mod.id);
     }
@@ -292,9 +293,9 @@ export async function syncTests(docPath, manifestDir) {
       entry.expected_type = item.expectedType;
       backfilled++;
     }
-    if (entry && (entry.depth !== item.depth || !entry.depth_tracked)) {
+    if (entry && (entry.depth !== item.depth || entry.depth_hash !== entry.content_hash)) {
       entry.depth = item.depth;
-      entry.depth_tracked = true;
+      entry.depth_hash = entry.content_hash;
     }
   }
 

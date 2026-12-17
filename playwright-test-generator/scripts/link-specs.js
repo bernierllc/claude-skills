@@ -21,7 +21,7 @@ import {
   acquireLockSync, releaseLockSync, loadManifest, saveManifest, manifestDirFor, pendingIds,
 } from './lib/manifest.js';
 import { isEntryPoint } from './lib/repo.js';
-import { findMarker, listBeginMarkers } from './lib/markers.js';
+import { findBlock, listBeginMarkers } from './lib/markers.js';
 
 const SPEC_DIR = join('tests', 'verification-playwright');
 
@@ -50,7 +50,7 @@ export function collectMarkers(projectDir) {
     const content = readFileSync(file, 'utf8');
     for (const m of listBeginMarkers(content)) {
       const id = m.id;
-      const endIdx = findMarker(content, 'end', id, m.index)?.index ?? -1;
+      const endIdx = findBlock(content, id, m.index)?.end.index ?? -1;
       // An unterminated block has no reliable extent, so its .skip() state is
       // unknowable — leave the item pending rather than guess its status.
       if (endIdx === -1) {

@@ -21,6 +21,21 @@ export function findMarker(content, kind, id, fromIndex = 0) {
   return { index: m.index + m[0].indexOf(marker), length: marker.length };
 }
 
+/**
+ * Locate the block for `id`: its begin marker at or after fromIndex and the
+ * first end marker after it. Returns { begin, end } (each { index, length }),
+ * or null when either is missing or another `// @begin:` line comes first:
+ * an unterminated block must not run on and swallow the next test.
+ */
+export function findBlock(content, id, fromIndex = 0) {
+  const begin = findMarker(content, 'begin', id, fromIndex);
+  if (!begin) return null;
+  const end = findMarker(content, 'end', id, begin.index);
+  if (!end) return null;
+  const next = listBeginMarkers(content).find((m) => m.index > begin.index);
+  return next && next.index < end.index ? null : { begin, end };
+}
+
 /** Every whole-line `// @begin:<ID>` in content, in order, as { id, index }. */
 export function listBeginMarkers(content) {
   const re = lineRe('// @begin:([A-Za-z0-9_-]+)');

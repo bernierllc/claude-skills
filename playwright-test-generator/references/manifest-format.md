@@ -70,7 +70,7 @@ One file per verification doc. `<doc-slug>` is the doc path with
 | `content_hash` | string | SHA-256 of the normalized verification item text (see hash normalization) |
 | `generated_hash` | string | SHA-256 of the generated test code between `@begin`/`@end` markers |
 | `depth` | string | `smoke`, `standard`, or `deep`. Tracks the doc on every sync; a depth change queues regeneration unless the item is pinned, so a pinned spec keeps its old `@depth` tag until it is un-pinned and regenerated |
-| `depth_tracked` | boolean | `true` once `depth` tracks the doc. Entries written before 4.2.1 lack it: an unchanged sync sets it, and an edit to an unpinned entry before that queues the item once, since its stored depth may be stale. A pinned entry gets the flag and the new depth without being queued, so its spec is not regenerated |
+| `depth_hash` | string | The `content_hash` that `depth` was recorded with. `depth` is trusted only while the two match; entries from before 4.2.1, or whose hash a 4.2.0 run moved, do not match, so an edit to an unpinned one queues it once. A pinned entry takes the new depth and `depth_hash` without being queued, so its spec is not regenerated |
 | `status` | string | `active` (test runs), `skipped` (missing testids), `pinned` (manually edited) |
 | `pinned` | boolean | When `true`, skill will not overwrite this test |
 | `pending_generation` | boolean | Present and `true` when the item is queued for LLM generation (replaces `pending-generation.json`) |
