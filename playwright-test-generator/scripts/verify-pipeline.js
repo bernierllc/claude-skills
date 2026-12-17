@@ -6,7 +6,7 @@
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { findBlock } from './lib/markers.js';
+import { blockDepth, findBlock } from './lib/markers.js';
 import { resolveRepoRoot, isEntryPoint } from './lib/repo.js';
 import { isIndexEntryStale, staleIndexMessage } from './lib/index-drift.js';
 import {
@@ -167,6 +167,11 @@ export async function checkItemConsistency(manifest, projectDir) {
           results.push({ itemId: id, status: 'fail', message: `Status 'skipped' but spec block for ${id} has no .skip()` });
           continue;
         }
+      }
+      const specDepth = blockDepth(content.substring(begin.index, end.index), id);
+      if (!item.pinned && specDepth && item.depth && specDepth !== item.depth) {
+        results.push({ itemId: id, status: 'fail', message: `Spec block for ${id} is tagged @${specDepth} but the doc says ${item.depth}: run link-specs.js to queue it, then regenerate` });
+        continue;
       }
       results.push({ itemId: id, status: 'pass' });
     } else if (item.status === 'pending') {

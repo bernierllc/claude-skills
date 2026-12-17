@@ -544,7 +544,7 @@ The failure mode this prevents: 91 orphan `@begin` markers appeared in one proje
 
 Each verification item becomes one Playwright test function. Read `references/test-generation-patterns.md` for the complete mapping rules, including:
 
-- Tag format: `@ITEM-ID @depth @page-name` in test names
+- Tag format: `@ITEM-ID @depth @page-name` in test names. The depth tag must come right after the ID: `link-specs.js` and `verify-pipeline.js` read it there and compare it with the doc's depth
 - `@begin:ITEM-ID` / `@end:ITEM-ID` markers wrapping each test function — **including `.skip()` stubs**. Skip stubs are never marker-less: `sync-tests.js` locates, patches, and un-skips them by their markers, and `verify-pipeline.js` flags any `status: skipped` item whose marked block contains no `.skip()` (and any spec-backed item missing markers) as an orphan. A skip stub without markers is invisible to the pipeline — it can never be removed or re-enabled. Each marker sits alone on its own line (indentation and trailing whitespace allowed); a marker line with other text after the ID is not recognised, so `@begin:EVT-01` never matches `@begin:EVT-01a`.
 - How each annotation type (`STATE-DEPENDENCY`, `BUSINESS-CONTEXT`, `API-VERIFICATION-FLAG`) maps to test setup, assertions, and comments
 - Content hash normalization algorithm

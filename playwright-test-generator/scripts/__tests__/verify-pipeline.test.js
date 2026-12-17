@@ -240,6 +240,28 @@ test.skip('@PUB-07 article cards visible', async ({ page }) => {});
     expect(results.find(r => r.itemId === 'PUB-07').status).toBe('pass');
   });
 
+  it('fails an unpinned item whose spec block is tagged at a different depth than the doc', async () => {
+    const testsDir = join(tempDir, 'tests');
+    await mkdir(testsDir, { recursive: true });
+    const manifest = itemsManifest(join(tempDir, 'manifest'), {
+      'EVT-01': { spec_file: 'tests/page.spec.ts', status: 'active', depth: 'standard' },
+      'EVT-02': { spec_file: 'tests/page.spec.ts', status: 'active', depth: 'standard', pinned: true },
+    });
+    await writeFile(join(testsDir, 'page.spec.ts'), `
+// @begin:EVT-01
+test('@EVT-01 @deep @page works', async ({ page }) => {});
+// @end:EVT-01
+// @begin:EVT-02
+test('@EVT-02 @deep @page works', async ({ page }) => {});
+// @end:EVT-02
+`);
+    const results = await checkItemConsistency(manifest, tempDir);
+    const r = results.find(r => r.itemId === 'EVT-01');
+    expect(r.status).toBe('fail');
+    expect(r.message).toContain('tagged @deep');
+    expect(results.find(r => r.itemId === 'EVT-02').status).toBe('pass');
+  });
+
   it('fails a skipped item whose marked block has no .skip()', async () => {
     const manifestDir = join(tempDir, 'manifest');
     await mkdir(manifestDir, { recursive: true });

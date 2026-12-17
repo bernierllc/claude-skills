@@ -69,7 +69,7 @@ One file per verification doc. `<doc-slug>` is the doc path with
 | `spec_file` | string | Path to the generated .spec.ts file (project-relative) |
 | `content_hash` | string | SHA-256 of the normalized verification item text (see hash normalization) |
 | `generated_hash` | string | SHA-256 of the generated test code between `@begin`/`@end` markers |
-| `depth` | string | `smoke`, `standard`, or `deep`. Tracks the doc on every sync; a depth change queues regeneration unless the item is pinned, so a pinned spec keeps its old `@depth` tag until it is un-pinned and regenerated |
+| `depth` | string | The doc's depth tag, `smoke`, `standard`, `deep` or any other word the doc uses. Tracks the doc on every sync; a depth change queues regeneration unless the item is pinned, so a pinned spec keeps its old `@depth` tag until it is un-pinned and regenerated. `link-specs.js` also reads the tag after `@ITEM-ID` in each spec block and queues any unpinned item whose tag differs, and `verify-pipeline.js` fails on it, so a spec left at the wrong depth by an older skill version is caught |
 | `depth_hash` | string | The `content_hash` that `depth` was recorded with. `depth` is trusted only while the two match; entries from before 4.2.1, or whose hash a 4.2.0 run moved, do not match, so an edit to an unpinned one queues it once. A pinned entry takes the new depth and `depth_hash` without being queued, so its spec is not regenerated |
 | `status` | string | `active` (test runs), `skipped` (missing testids), `pinned` (manually edited) |
 | `pinned` | boolean | When `true`, skill will not overwrite this test |
