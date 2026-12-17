@@ -46,20 +46,6 @@ describe('linkSpecs', () => {
     expect(after()['A-01'].spec_file).toBe('tests/verification-playwright/pages/a.spec.ts');
   });
 
-  it('queues an unpinned item whose spec is tagged at another depth than the doc, never a pinned one', async () => {
-    items({
-      'A-01': { content_hash: 'h', depth: 'standard' },
-      'A-02': { content_hash: 'h', depth: 'standard', pinned: true },
-      'A-03': { content_hash: 'h', depth: 'deep' },
-    });
-    await spec('a.spec.ts', [1, 2, 3].map((n) =>
-      `// @begin:A-0${n}\ntest('@A-0${n} @deep @p', async () => {});\n// @end:A-0${n}\n`).join(''));
-
-    linkSpecs(dir);
-
-    expect(queued()).toEqual(['A-01']);
-  });
-
   it('keeps a queued-but-already-marked item in the queue', async () => {
     // sync-tests queues substantially MODIFIED items; those already have a
     // marker. Deriving the queue from marker presence alone dropped them and
@@ -186,11 +172,6 @@ describe('collectMarkers', () => {
     expect(markers.has('A-01')).toBe(false);
     expect(markers.get('B-01').skipped).toBe(true);
     expect(duplicates).toEqual(['A-01: @begin in tests/verification-playwright/a.spec.ts has no matching @end']);
-  });
-
-  it('records the depth tag a block actually carries', async () => {
-    await writeFile(join(specDir, 'a.spec.ts'), `// @begin:EVT-01\ntest('@EVT-01 @deep @p', async () => {});\n// @end:EVT-01\n`);
-    expect(collectMarkers(dir).markers.get('EVT-01').depth).toBe('deep');
   });
 
   it('takes the real opener, not a marker quoted inside a string above it', async () => {

@@ -40,17 +40,6 @@ export function findBlock(content, id, fromIndex = 0) {
   return next && next.index < end.index ? null : { begin, end };
 }
 
-/**
- * The depth tag a block's test name carries: the tag right after `@<ID>`, per
- * the `@ITEM-ID @depth @page-name` format. Depth is any word a doc uses
- * (smoke, standard, deep, edge...), so it is read by position, not by name.
- * Returns null when the name does not follow the format.
- */
-export function blockDepth(blockText, id) {
-  const tag = (s) => `@${s}(?=[\\s'"\`]|$)`;
-  return blockText.match(new RegExp(`${tag(escape(id))}\\s+${tag('(\\w+)')}`, 'm'))?.[1] ?? null;
-}
-
 /** Every whole-line `// @begin:<ID>` in content, in order, as { id, index }. */
 export function listBeginMarkers(content) {
   const re = lineRe('// @begin:([A-Za-z0-9_-]+)');

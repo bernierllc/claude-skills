@@ -21,7 +21,7 @@ import {
   acquireLockSync, releaseLockSync, loadManifest, saveManifest, manifestDirFor, pendingIds,
 } from './lib/manifest.js';
 import { isEntryPoint } from './lib/repo.js';
-import { blockDepth, findBlock, listBeginMarkers } from './lib/markers.js';
+import { findBlock, listBeginMarkers } from './lib/markers.js';
 
 const SPEC_DIR = join('tests', 'verification-playwright');
 
@@ -61,8 +61,10 @@ export function collectMarkers(projectDir) {
         duplicates.push(`${id}: marked in both ${markers.get(id).spec_file} and ${rel}`);
         continue;
       }
-      const block = content.substring(m.index, endIdx);
-      markers.set(id, { spec_file: rel, skipped: block.includes('.skip('), depth: blockDepth(block, id) });
+      markers.set(id, {
+        spec_file: rel,
+        skipped: content.substring(m.index, endIdx).includes('.skip('),
+      });
     }
   }
   return { markers, duplicates };
@@ -90,9 +92,6 @@ export function linkSpecs(projectDir) {
       if (!item) { orphans.push(id); continue; }
       item.spec_file = info.spec_file;
       item.status = info.skipped ? 'skipped' : 'active';
-      // The spec's own tag is the only depth record no older skill version can
-      // leave stale. A pinned spec keeps its tag on purpose.
-      if (!item.pinned && info.depth && item.depth && info.depth !== item.depth) item.pending_generation = true;
       linked++;
     }
 

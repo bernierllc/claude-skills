@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { blockDepth, findBlock, findMarker, listBeginMarkers } from '../../lib/markers.js';
+import { findBlock, findMarker, listBeginMarkers } from '../../lib/markers.js';
 
 describe('findMarker', () => {
   it('finds an indented marker with trailing whitespace and CRLF, at its //', () => {
@@ -72,19 +72,5 @@ describe('findBlock', () => {
 
   it('returns null with no end marker', () => {
     expect(findBlock('// @begin:A\nbody\n', 'A')).toBeNull();
-  });
-});
-
-describe('blockDepth', () => {
-  it('reads the tag right after the item ID, whatever depth word a doc uses', () => {
-    expect(blockDepth("test('@EVT-01 @deep @page works', async () => {});", 'EVT-01')).toBe('deep');
-    expect(blockDepth("test.skip('@EVT-01 @smoke', async () => {});", 'EVT-01')).toBe('smoke');
-    expect(blockDepth("test('@EVT-01 @edge @page', async () => {});", 'EVT-01')).toBe('edge');
-  });
-
-  it('returns null for a name off the format or another ID', () => {
-    expect(blockDepth("test('@EVT-01 @deep-links', async () => {});", 'EVT-01')).toBeNull();
-    expect(blockDepth("test('@EVT-01 works', async () => {});", 'EVT-01')).toBeNull();
-    expect(blockDepth("test('@EVT-01a @deep @p', async () => {});", 'EVT-01')).toBeNull();
   });
 });
