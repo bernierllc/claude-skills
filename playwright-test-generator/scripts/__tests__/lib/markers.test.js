@@ -90,3 +90,20 @@ test('b', () => {});
     expect(listBeginMarkers(spec).map((m) => m.id)).toEqual(['EVT.01', 'EVT.02']);
   });
 });
+
+describe('round 8 edge cases', () => {
+  it('accepts a marker padded with nonbreaking spaces', () => {
+    expect(findMarker('\u00A0// @begin:EVT-01\u00A0\n', 'begin', 'EVT-01')).not.toBeNull();
+  });
+  it('ignores marker text in a string that opens no block of its own', () => {
+    const spec = `// @begin:EVT-01
+test('a', () => {
+  const fixture = \`
+// @begin:EVT-09
+\`;
+});
+// @end:EVT-01
+`;
+    expect(findBlock(spec, 'EVT-01')).not.toBeNull();
+  });
+});

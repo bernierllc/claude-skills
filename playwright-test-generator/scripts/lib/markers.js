@@ -1,5 +1,6 @@
 // \uFEFF?: readFileSync keeps a leading BOM, which would hide a marker on line 1.
-const lineRe = (body) => new RegExp(`^\\uFEFF?[ \\t]*${body}[ \\t\\r]*$`, 'gm');
+// [^\S\n]: any whitespace but a newline (spaces, tabs, \r, nonbreaking spaces).
+const lineRe = (body) => new RegExp(`^\\uFEFF?[^\\S\\n]*${body}[^\\S\\n]*$`, 'gm');
 // Any non-space ID: older specs and manifests carry IDs outside today's [A-Za-z0-9-].
 const ANY_ID = '\\S+';
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -36,10 +37,15 @@ export function findBlock(content, id, fromIndex = 0) {
   if (!begin) return null;
   const end = findMarker(content, 'end', id, begin.index);
   if (!end) return null;
-  const nextBegin = lineRe(`// @begin:${ANY_ID}`);
+  // Another block opening and closing inside this one means this opener was never
+  // closed. An opener with no end of its own (marker text in a string) is ignored.
+  const nextBegin = lineRe(`// @begin:(${ANY_ID})`);
   nextBegin.lastIndex = begin.index + begin.length;
-  const next = nextBegin.exec(content);
-  return next && next.index < end.index ? null : { begin, end };
+  for (let next; (next = nextBegin.exec(content)) && next.index < end.index; ) {
+    const nextEnd = findMarker(content, 'end', next[1], next.index);
+    if (nextEnd && nextEnd.index < end.index) return null;
+  }
+  return { begin, end };
 }
 
 /** Every whole-line `// @begin:<ID>` in content, in order, as { id, index }. */
