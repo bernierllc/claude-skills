@@ -285,6 +285,28 @@ describe('syncTests (integration)', () => {
     expect((await syncTests(docPath, manifestDir)).pendingGeneration).toBe(0);
   });
 
+  it('tracks depth on a pinned 4.2.0 entry edited before its first 4.2.1 sync, without queueing', async () => {
+    const docPath = join(tempDir, 'verification.md');
+    const doc = (depth) => `# Test
+- [ ] [${depth}] **EVT-01** Do action --- Expected. *Expected: success*
+`;
+    await writeFile(docPath, doc('standard'));
+    await syncTests(docPath, manifestDir);
+    const stale = readItems(manifestDir);
+    stale['EVT-01'].depth = 'deep';
+    stale['EVT-01'].pinned = true;
+    delete stale['EVT-01'].depth_tracked;
+    delete stale['EVT-01'].pending_generation;
+    writeItems(manifestDir, stale);
+
+    await writeFile(docPath, doc('smoke'));
+    expect((await syncTests(docPath, manifestDir)).pendingGeneration).toBe(0);
+    const entry = readItems(manifestDir)['EVT-01'];
+    expect(entry.depth).toBe('smoke');
+    expect(entry.depth_tracked).toBe(true);
+    expect(entry.pending_generation).toBeFalsy();
+  });
+
   it('refuses to write when an item ID is already owned by another doc', async () => {
     const docPath = join(tempDir, 'use-cases.md');
     await writeFile(docPath, `# Use Cases
