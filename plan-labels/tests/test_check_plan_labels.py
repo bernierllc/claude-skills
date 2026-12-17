@@ -293,6 +293,29 @@ class Modes(Base):
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
         self.assertIn("cannot list", p.stderr)
 
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root lists mode-000 directories")
+    def test_unreadable_untracked_directory_exits_2(self):
+        r = self.repo({ROADMAP: listed()})
+        (r.dir / "plans/secret").mkdir()
+        (r.dir / "plans/secret/x.md").write_text("# bad\n")
+        os.chmod(r.dir / "plans/secret", 0)  # git ls-files warns and exits 0 here
+        p = r.check()
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("cannot list everything", p.stderr)
+
+    def test_tracked_directory_replaced_by_symlink_is_not_read(self):
+        import tempfile
+        r = self.repo({"plans/sub/x.md": plan(), ROADMAP: listed("plans/sub/x.md")})
+        out = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(out))
+        with open(os.path.join(out, "x.md"), "w") as f:
+            f.write("# bad\n")  # would fail [status] if read
+        os.remove(r.dir / "plans/sub/x.md")
+        os.rmdir(r.dir / "plans/sub")
+        os.symlink(out, r.dir / "plans/sub")
+        p = r.check()
+        self.assertNotIn("status", p.stdout + p.stderr)
+
     def test_staged_outside_git_exits_2(self):
         import tempfile
         d = tempfile.mkdtemp()

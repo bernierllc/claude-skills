@@ -59,18 +59,32 @@ class WorkTree:
     def __init__(self, root: str):
         self.root = root
         roots = ("plans", ".plans", "docs", "packages")
-        listed = names(git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *roots))
+        # Excluding the skipped dirs in the pathspec keeps git from opening them, so an unreadable node_modules is no
+        # error while any other unreadable directory is (strict).
+        skip = [f":(exclude,glob)**/{d}/**" for d in SKIP_DIRS]
+        listed = names(git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *roots, *skip, strict=True))
         self.files = set()
+        linked: dict[str, bool] = {}
         for p in listed:
-            if any(d in SKIP_DIRS for d in p.split("/")[:-1]):
+            parts = p.split("/")
+            if any(d in SKIP_DIRS for d in parts[:-1]):
                 continue
             try:
+                # A cached path under a directory replaced by a symlink would read outside the checkout: skip it, as a
+                # walk that never follows directory links does.
+                if any(self._is_link("/".join(parts[:i]), linked) for i in range(1, len(parts))):
+                    continue
                 os.lstat(os.path.join(root, p))
             except (FileNotFoundError, NotADirectoryError):
                 continue  # tracked but deleted from disk
             except OSError as e:  # git's own --deleted reads EACCES as deleted; an unreadable plan must never pass clean
                 raise CheckError(f"cannot list {p}: {e.strerror}") from e
             self.files.add(p)
+
+    def _is_link(self, d: str, seen: dict[str, bool]) -> bool:
+        if d not in seen:
+            seen[d] = os.path.islink(os.path.join(self.root, d))
+        return seen[d]
 
     def exists(self, path: str) -> bool:
         return path in self.files or os.path.isfile(os.path.join(self.root, path))
@@ -83,14 +97,22 @@ class WorkTree:
             raise CheckError(f"cannot read {path}: {e}") from e
 
 
-def git(*args: str, input: bytes | None = None) -> bytes:
+# The hook unsets the same pathspec variables, so the exclude magic below means what it says.
+GIT_ENV = {k: v for k, v in os.environ.items() if k not in ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS")}
+GIT_ENV["GIT_NO_REPLACE_OBJECTS"] = "1"
+
+
+def git(*args: str, input: bytes | None = None, strict: bool = False) -> bytes:
     try:
         # Replace refs would let a local ref swap what is read; the hook sets the same variable for its own calls.
-        p = subprocess.run(["git", *args], input=input, capture_output=True, env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"})
+        p = subprocess.run(["git", *args], input=input, capture_output=True, env=GIT_ENV)
     except OSError as e:
         raise CheckError(f"cannot run git: {e}") from e
     if p.returncode != 0:
         raise CheckError(f"git {' '.join(args)} failed: {p.stderr.decode(errors='replace').strip()}")
+    if strict and p.stderr.strip():
+        # ls-files exits 0 after "could not open directory": a partial listing must never pass clean
+        raise CheckError(f"cannot list everything: git {' '.join(args)}: {p.stderr.decode(errors='replace').strip()}")
     return p.stdout
 
 
