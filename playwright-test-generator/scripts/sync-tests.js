@@ -10,6 +10,7 @@ import { resolve, relative, basename, join, sep } from 'node:path';
 import { hashItem, hashGeneratedTest } from './lib/hash.js';
 import { acquireLockSync, loadManifest, saveManifest, manifestDirFor } from './lib/manifest.js';
 import { isEntryPoint } from './lib/repo.js';
+import { findMarker } from './lib/markers.js';
 import { fbLog } from './lib/feedback.js';
 
 // Format A: - [ ] [depth] **ITEM-ID** action text --- outcome. *Expected: type*
@@ -167,24 +168,20 @@ export function classifyModification(item, manifestEntry) {
 
 /** Remove a test block between @begin:ID / @end:ID markers from spec content. */
 export function removeTestBlock(specContent, itemId) {
-  const beginMarker = `// @begin:${itemId}`;
-  const endMarker = `// @end:${itemId}`;
-  const beginIdx = specContent.indexOf(beginMarker);
-  const endIdx = specContent.indexOf(endMarker);
-  if (beginIdx === -1 || endIdx === -1) return specContent;
-  const before = specContent.substring(0, beginIdx);
-  const after = specContent.substring(endIdx + endMarker.length);
+  const begin = findMarker(specContent, 'begin', itemId);
+  const end = begin && findMarker(specContent, 'end', itemId, begin.index);
+  if (!begin || !end) return specContent;
+  const before = specContent.substring(0, begin.index);
+  const after = specContent.substring(end.index + end.length);
   return before + after.replace(/^\n/, '');
 }
 
 /** Detect if a test has been manually edited (pinning). */
 export function detectPinning(specContent, itemId, generatedHash) {
-  const beginMarker = `// @begin:${itemId}`;
-  const endMarker = `// @end:${itemId}`;
-  const beginIdx = specContent.indexOf(beginMarker);
-  const endIdx = specContent.indexOf(endMarker);
-  if (beginIdx === -1 || endIdx === -1) return false;
-  const block = specContent.substring(beginIdx + beginMarker.length, endIdx);
+  const begin = findMarker(specContent, 'begin', itemId);
+  const end = begin && findMarker(specContent, 'end', itemId, begin.index);
+  if (!begin || !end) return false;
+  const block = specContent.substring(begin.index + begin.length, end.index);
   const currentHash = hashGeneratedTest(block);
   return currentHash !== generatedHash;
 }
@@ -266,6 +263,8 @@ export async function syncTests(docPath, manifestDir) {
     manifest.items[mod.id].content_hash = mod.contentHash;
     manifest.items[mod.id].source_doc = docRel;
     manifest.items[mod.id].expected_type = mod.expectedType;
+    // classifyModification compares against the stored depth, so it must track the doc.
+    manifest.items[mod.id].depth = mod.depth;
     if (classification === 'substantial' && !existing.pinned) {
       pendingIds.push(mod.id);
     }

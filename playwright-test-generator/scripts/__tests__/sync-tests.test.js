@@ -142,6 +142,13 @@ test('EVT-01', async () => {
     expect(result).toContain('// more tests');
   });
 
+  it('does not remove a block whose ID only starts with the requested ID', () => {
+    const spec = `// @begin:EVT-01a
+test('EVT-01a', async () => {});
+// @end:EVT-01a`;
+    expect(removeTestBlock(spec, 'EVT-01')).toBe(spec);
+  });
+
   it('returns content unchanged when markers not found', () => {
     const spec = '// no markers here\ntest("something", () => {});';
     const result = removeTestBlock(spec, 'NONEXISTENT');
@@ -200,6 +207,25 @@ describe('syncTests (integration)', () => {
     expect(after['EVT-02'].pending_generation).toBe(true);
     // No shared queue file any more.
     expect(existsSync(join(manifestDir, '..', 'pending-generation.json'))).toBe(false);
+  });
+
+  it('stores the new depth on a modified item so a later depth change is substantial', async () => {
+    const docPath = join(tempDir, 'verification.md');
+    const doc = (depth) => `# Test
+- [ ] [${depth}] **EVT-01** Do action --- Expected. *Expected: success*
+`;
+    await writeFile(docPath, doc('deep'));
+    await syncTests(docPath, manifestDir);
+
+    await writeFile(docPath, doc('standard'));
+    const toStandard = await syncTests(docPath, manifestDir);
+    expect(toStandard.pendingGeneration).toBe(1);
+    expect(readItems(manifestDir)['EVT-01'].depth).toBe('standard');
+
+    await writeFile(docPath, doc('deep'));
+    const backToDeep = await syncTests(docPath, manifestDir);
+    expect(backToDeep.pendingGeneration).toBe(1);
+    expect(readItems(manifestDir)['EVT-01'].depth).toBe('deep');
   });
 
   it('refuses to write when an item ID is already owned by another doc', async () => {

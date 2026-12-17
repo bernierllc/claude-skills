@@ -6,6 +6,7 @@
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { findMarker } from './lib/markers.js';
 import { resolveRepoRoot, isEntryPoint } from './lib/repo.js';
 import { isIndexEntryStale, staleIndexMessage } from './lib/index-drift.js';
 import {
@@ -153,17 +154,15 @@ export async function checkItemConsistency(manifest, projectDir) {
       continue;
     }
     const content = readFileSync(fullPath, 'utf8');
-    const beginMarker = `// @begin:${id}`;
-    const endMarker = `// @end:${id}`;
-    const beginIdx = content.indexOf(beginMarker);
-    const endIdx = content.indexOf(endMarker);
-    if (beginIdx !== -1 && endIdx !== -1) {
+    const begin = findMarker(content, 'begin', id);
+    const end = begin && findMarker(content, 'end', id, begin.index);
+    if (begin && end) {
       // Skip stubs are NOT marker-less — they carry @begin/@end like any other
       // test (sync-tests.js relies on the markers to locate, patch, and un-skip
       // them). A 'skipped' item whose marked block has no .skip() is a
       // status/spec mismatch, not a valid stub.
       if (item.status === 'skipped') {
-        const block = content.substring(beginIdx, endIdx);
+        const block = content.substring(begin.index, end.index);
         if (!block.includes('.skip(')) {
           results.push({ itemId: id, status: 'fail', message: `Status 'skipped' but spec block for ${id} has no .skip()` });
           continue;

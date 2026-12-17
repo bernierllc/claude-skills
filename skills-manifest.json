@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-17T19:28:58.517927+00:00",
+  "generatedAt": "2026-12-17T20:45:39.230485+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.1.0",
@@ -199,9 +199,9 @@
       "contentDigest": "sha256:37cacac1fe6488bd5b1d3cdb9c9e3cee08974e3b8b5791b38b2c3b52c719f03d"
     },
     "playwright-test-generator": {
-      "version": "4.2.0",
+      "version": "4.2.1",
       "description": "Convert verification docs to Playwright tests incrementally. Read verification checklists from docs/verification/, diff against a manifest, and produce or patch Playwright .spec.ts files. Support incremental updates, test pinning, missing data-testid tracking, hook-driven automation, auth-aware test generation, version-tracked derivative metadata, interaction classification, and completeness enforcement. Use when setting up automated regression testing from verification docs, when verification docs change, or when manifest items are flagged pending_generation.",
-      "contentDigest": "sha256:5f79e2758964fe95e42462b474c98a0ed01028c6a9b7f547390acdf8cde3b9bf"
+      "contentDigest": "sha256:68fef4d99f1736dd28ca70e91a34d5cfe4258ab8f6add00425e09673b983dbbe"
     },
     "playwright-test-runner": {
       "version": "1.5.0",

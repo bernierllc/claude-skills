@@ -200,6 +200,28 @@ test('EVT-01', async () => {});
     expect(evt02.message).toContain('Orphaned');
   });
 
+  it('does not accept markers for a longer ID that starts with the item ID', async () => {
+    const manifestDir = join(tempDir, 'manifest');
+    await mkdir(manifestDir, { recursive: true });
+    const testsDir = join(tempDir, 'tests');
+    await mkdir(testsDir, { recursive: true });
+
+    const manifest = itemsManifest(manifestDir, {
+        'EVT-01': { spec_file: 'tests/page.spec.ts' },
+        'EVT-01a': { spec_file: 'tests/page.spec.ts' }
+      });
+
+    await writeFile(join(testsDir, 'page.spec.ts'), `
+  // @begin:EVT-01a
+  test('EVT-01a', async () => {});
+  // @end:EVT-01a \t
+`);
+
+    const results = await checkItemConsistency(manifest, tempDir);
+    expect(results.find(r => r.itemId === 'EVT-01').status).toBe('fail');
+    expect(results.find(r => r.itemId === 'EVT-01a').status).toBe('pass');
+  });
+
   it('passes a skipped item whose marked block is a real .skip() stub', async () => {
     const manifestDir = join(tempDir, 'manifest');
     await mkdir(manifestDir, { recursive: true });
