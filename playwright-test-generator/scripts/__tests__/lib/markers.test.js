@@ -81,6 +81,7 @@ test('a', () => {});
 // @begin:EVT.02
 test('b', () => {});
 // @end:EVT.02
+// @end:EVT.01
 `;
   it('still stops an unterminated block at the next opener', () => {
     expect(findBlock(spec, 'EVT.01')).toBeNull();
