@@ -352,6 +352,50 @@ describe('syncTests (integration)', () => {
     expect(readItems(manifestDir)['EVT-01'].depth).toBe('deep');
   });
 
+  it('keeps depth known on a pinned item edited without a depth change', async () => {
+    const docPath = join(tempDir, 'verification.md');
+    const doc = (text) => `# Test
+- [ ] [deep] **EVT-01** ${text} --- Expected. *Expected: success*
+`;
+    await writeFile(docPath, doc('Do action'));
+    await syncTests(docPath, manifestDir);
+    const pin = readItems(manifestDir);
+    pin['EVT-01'].pinned = true;
+    delete pin['EVT-01'].pending_generation;
+    writeItems(manifestDir, pin);
+
+    await writeFile(docPath, doc('Do the action'));
+    expect((await syncTests(docPath, manifestDir)).pendingGeneration).toBe(0);
+    const entry = readItems(manifestDir)['EVT-01'];
+    expect(entry.depth).toBe('deep');
+    expect(entry.depth_hash).toBe(entry.content_hash);
+  });
+
+  it('leaves an unknown depth alone on unchanged pinned and null-hash entries', async () => {
+    const docPath = join(tempDir, 'verification.md');
+    await writeFile(docPath, `# Test
+- [ ] [standard] **EVT-01** Do action --- Expected. *Expected: success*
+- [ ] [standard] **EVT-02** Other action --- Expected. *Expected: success*
+`);
+    await syncTests(docPath, manifestDir);
+    const items = readItems(manifestDir);
+    for (const id of ['EVT-01', 'EVT-02']) {
+      items[id].depth = 'deep';
+      delete items[id].pending_generation;
+    }
+    items['EVT-01'].pinned = true;
+    delete items['EVT-01'].depth_hash;
+    items['EVT-02'].depth_hash = null;
+    writeItems(manifestDir, items);
+
+    expect((await syncTests(docPath, manifestDir)).pendingGeneration).toBe(0);
+    const after = readItems(manifestDir);
+    expect(after['EVT-01'].depth).toBe('deep');
+    expect(after['EVT-01'].depth_hash).toBeUndefined();
+    expect(after['EVT-02'].depth).toBe('deep');
+    expect(after['EVT-02'].depth_hash).toBeNull();
+  });
+
   it('keeps the spec depth on a pinned 4.2.0 entry edited before its first 4.2.1 sync, without queueing', async () => {
     const docPath = join(tempDir, 'verification.md');
     const doc = (depth) => `# Test

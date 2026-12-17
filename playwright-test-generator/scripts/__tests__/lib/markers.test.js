@@ -74,3 +74,18 @@ describe('findBlock', () => {
     expect(findBlock('// @begin:A\nbody\n', 'A')).toBeNull();
   });
 });
+
+describe('IDs outside [A-Za-z0-9-]', () => {
+  const spec = `// @begin:EVT.01
+test('a', () => {});
+// @begin:EVT.02
+test('b', () => {});
+// @end:EVT.02
+`;
+  it('still stops an unterminated block at the next opener', () => {
+    expect(findBlock(spec, 'EVT.01')).toBeNull();
+  });
+  it('lists the opener', () => {
+    expect(listBeginMarkers(spec).map((m) => m.id)).toEqual(['EVT.01', 'EVT.02']);
+  });
+});
