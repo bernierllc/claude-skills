@@ -171,10 +171,10 @@ export function removeTestBlock(specContent, itemId) {
   const block = findBlock(specContent, itemId);
   if (!block) return specContent;
   const { begin, end } = block;
-  // Cut whole lines: the marker grammar allows indentation, trailing spaces and CRLF.
-  const before = specContent.substring(0, begin.index).replace(/[ \t]*$/, '');
+  // Cut whole lines: the marker grammar allows any non-newline whitespace around a marker.
+  const before = specContent.substring(0, begin.index).replace(/[^\S\n]*$/, '');
   const after = specContent.substring(end.index + end.length);
-  return before + after.replace(/^[ \t\r]*(?:\n|$)/, '');
+  return before + after.replace(/^[^\S\n]*(?:\n|$)/, '');
 }
 
 /** Detect if a test has been manually edited (pinning). */

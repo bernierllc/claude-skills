@@ -172,6 +172,13 @@ test('EVT-01a', async () => {});
   });
 });
 
+describe('removeTestBlock with nonbreaking-space padding', () => {
+  it('removes the padding with the block', () => {
+    const spec = 'keep1\n\u00A0// @begin:EVT-01\ntest();\n// @end:EVT-01\u00A0\nkeep2\n';
+    expect(removeTestBlock(spec, 'EVT-01')).toBe('keep1\nkeep2\n');
+  });
+});
+
 describe('detectPinning', () => {
   it('detects when test has been manually edited', () => {
     const specContent = `// @begin:EVT-01

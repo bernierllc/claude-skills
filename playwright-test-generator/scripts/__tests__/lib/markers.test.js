@@ -95,6 +95,27 @@ describe('round 8 edge cases', () => {
   it('accepts a marker padded with nonbreaking spaces', () => {
     expect(findMarker('\u00A0// @begin:EVT-01\u00A0\n', 'begin', 'EVT-01')).not.toBeNull();
   });
+  it('accepts a tab or nonbreaking space before the marker', () => {
+    expect(findMarker('\t// @end:EVT-01\n', 'end', 'EVT-01')).not.toBeNull();
+    expect(findMarker('\u00A0// @end:EVT-01\n', 'end', 'EVT-01')).not.toBeNull();
+  });
+  it('rejects a block whose ID opens again before its end', () => {
+    const spec = `// @begin:A
+test('one', () => {});
+// @begin:A
+test('two', () => {});
+// @end:A
+`;
+    expect(findBlock(spec, 'A')).toBeNull();
+  });
+  it('keeps a block whose inner opener closes only after it', () => {
+    const spec = `// @begin:A
+// @begin:B
+// @end:A
+// @end:B
+`;
+    expect(findBlock(spec, 'A')).not.toBeNull();
+  });
   it('ignores marker text in a string that opens no block of its own', () => {
     const spec = `// @begin:EVT-01
 test('a', () => {

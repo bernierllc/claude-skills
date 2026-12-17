@@ -10,7 +10,7 @@ const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  *
  * A plain indexOf matches prefixes: `// @begin:EVT-01` is found inside
  * `// @begin:EVT-01a`, so EVT-01 would borrow EVT-01a's block. Only
- * indentation before and trailing whitespace after the marker are allowed.
+ * whitespace other than a newline may come before or after the marker.
  *
  * Returns { index, length } where index is the position of the `//` and
  * length is the marker text's length, or null when absent.
@@ -27,8 +27,8 @@ export function findMarker(content, kind, id, fromIndex = 0) {
 /**
  * Locate the block for `id`: its begin marker at or after fromIndex and the
  * first end marker after it. Returns { begin, end } (each { index, length }),
- * or null when either is missing or another `// @begin:` line comes first:
- * an unterminated block must not run on and swallow the next test.
+ * or null when either is missing or another block opens and closes before
+ * this block's end: an unterminated block must not run on and swallow the next test.
  */
 export function findBlock(content, id, fromIndex = 0) {
   // Rewind to the line start: callers pass a marker's `//` index, which sits
@@ -38,10 +38,12 @@ export function findBlock(content, id, fromIndex = 0) {
   const end = findMarker(content, 'end', id, begin.index);
   if (!end) return null;
   // Another block opening and closing inside this one means this opener was never
-  // closed. An opener with no end of its own (marker text in a string) is ignored.
+  // closed, as does a second opener for the same ID. An opener with no end of its
+  // own (marker text in a string) is ignored.
   const nextBegin = lineRe(`// @begin:(${ANY_ID})`);
   nextBegin.lastIndex = begin.index + begin.length;
   for (let next; (next = nextBegin.exec(content)) && next.index < end.index; ) {
+    if (next[1] === id) return null;
     const nextEnd = findMarker(content, 'end', next[1], next.index);
     if (nextEnd && nextEnd.index < end.index) return null;
   }
