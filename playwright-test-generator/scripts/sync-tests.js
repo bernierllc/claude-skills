@@ -269,9 +269,15 @@ export async function syncTests(docPath, manifestDir) {
     manifest.items[mod.id].source_doc = docRel;
     manifest.items[mod.id].expected_type = mod.expectedType;
     // classifyModification compares against the stored depth, so it must track the doc.
-    // A pinned item takes the new depth without being queued, as content_hash already does.
-    manifest.items[mod.id].depth = mod.depth;
-    manifest.items[mod.id].depth_hash = mod.contentHash;
+    // A pinned spec is not regenerated, so it keeps the depth it was written at; null
+    // marks that depth unknown for the new text, so an edit after unpinning regenerates.
+    if (existing.pinned) {
+      manifest.items[mod.id].depth_hash =
+        depthKnown && mod.depth === existing.depth ? mod.contentHash : null;
+    } else {
+      manifest.items[mod.id].depth = mod.depth;
+      manifest.items[mod.id].depth_hash = mod.contentHash;
+    }
     if (classification === 'substantial' && !existing.pinned) {
       pendingIds.push(mod.id);
     }
@@ -283,9 +289,11 @@ export async function syncTests(docPath, manifestDir) {
   // Backfill expected_type on entries that predate the field. Without it
   // classifyModification compares a parsed type against undefined and calls
   // every wording edit substantial, queueing regeneration that isn't needed.
-  // Reconcile depth too: versions before 4.2.1 never stored it on a modify, so
-  // an entry can hold a stale depth beside the current text's hash. The hash
-  // matching means the test was generated from this text, so nothing is queued.
+  // Reconcile depth too, on entries from before 4.2.1 only (no depth_hash): those
+  // never stored depth on a modify, so the depth can be stale beside the current
+  // text's hash, which means the test was generated from this text, so nothing is
+  // queued. A pinned entry, or a null/mismatched depth_hash, stays unknown until
+  // an edit regenerates it.
   let backfilled = 0;
   for (const item of changes.unchanged) {
     const entry = manifest.items[item.id];
@@ -293,7 +301,7 @@ export async function syncTests(docPath, manifestDir) {
       entry.expected_type = item.expectedType;
       backfilled++;
     }
-    if (entry && (entry.depth !== item.depth || entry.depth_hash !== entry.content_hash)) {
+    if (entry && !entry.pinned && entry.depth_hash === undefined) {
       entry.depth = item.depth;
       entry.depth_hash = entry.content_hash;
     }

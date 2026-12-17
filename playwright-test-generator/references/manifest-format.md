@@ -42,6 +42,7 @@ One file per verification doc. `<doc-slug>` is the doc path with
       "content_hash": "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
       "generated_hash": "f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5",
       "depth": "standard",
+      "depth_hash": "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
       "status": "active",
       "pinned": false,
       "pending_generation": true,
@@ -70,7 +71,7 @@ One file per verification doc. `<doc-slug>` is the doc path with
 | `content_hash` | string | SHA-256 of the normalized verification item text (see hash normalization) |
 | `generated_hash` | string | SHA-256 of the generated test code between `@begin`/`@end` markers |
 | `depth` | string | `smoke`, `standard`, or `deep`. Tracks the doc on every sync; a depth change queues regeneration unless the item is pinned, so a pinned spec keeps its old `@depth` tag until it is un-pinned and regenerated |
-| `depth_hash` | string | The `content_hash` that `depth` was recorded with. `depth` is trusted only while the two match; entries from before 4.2.1, or whose hash a 4.2.0 run moved, do not match, so an edit to an unpinned one queues it once. A spec that 4.2.0 itself already left at the wrong depth is not detected yet (issue #234). A pinned entry takes the new depth and `depth_hash` without being queued, so its spec is not regenerated |
+| `depth_hash` | string | The `content_hash` that `depth` was recorded with. `depth` is trusted only while the two match; entries from before 4.2.1, or whose hash a 4.2.0 run moved, do not match, so an edit to an unpinned one queues it once. A spec that 4.2.0 itself already left at the wrong depth is not detected yet (issue #234). A pinned entry is not regenerated, so a modify keeps the depth its spec was written at and sets `depth_hash` to `null` when the doc's depth changed; an edit after unpinning then queues it |
 | `status` | string | `active` (test runs), `skipped` (missing testids), `pinned` (manually edited) |
 | `pinned` | boolean | When `true`, skill will not overwrite this test |
 | `pending_generation` | boolean | Present and `true` when the item is queued for LLM generation (replaces `pending-generation.json`) |

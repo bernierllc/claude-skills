@@ -189,6 +189,16 @@ test('edited', () => {});
     expect(detectPinning(spec, 'EVT-01', 'somehash')).toBe(false);
   });
 
+  it('returns false for an unterminated block followed by another block', () => {
+    const spec = `// @begin:EVT-01
+test('edited', () => {});
+// @begin:EVT-02
+test('other', () => {});
+// @end:EVT-02
+// @end:EVT-01`;
+    expect(detectPinning(spec, 'EVT-01', 'somehash')).toBe(false);
+  });
+
   it('returns false when markers are not found', () => {
     const result = detectPinning('no markers', 'EVT-01', 'somehash');
     expect(result).toBe(false);
@@ -261,6 +271,7 @@ describe('syncTests (integration)', () => {
     // What 4.2.0 left behind: the standard text's hash, the old deep depth, generated.
     const stale = readItems(manifestDir);
     stale['EVT-01'].depth = 'deep';
+    delete stale['EVT-01'].depth_hash;
     delete stale['EVT-01'].pending_generation;
     writeItems(manifestDir, stale);
 
@@ -315,7 +326,33 @@ describe('syncTests (integration)', () => {
     expect((await syncTests(docPath, manifestDir)).pendingGeneration).toBe(1);
   });
 
-  it('tracks depth on a pinned 4.2.0 entry edited before its first 4.2.1 sync, without queueing', async () => {
+  it('regenerates a pinned item whose depth changed once it is unpinned and edited', async () => {
+    const docPath = join(tempDir, 'verification.md');
+    const doc = (depth, text = 'Do action') => `# Test
+- [ ] [${depth}] **EVT-01** ${text} --- Expected. *Expected: success*
+`;
+    await writeFile(docPath, doc('standard'));
+    await syncTests(docPath, manifestDir);
+    const pin = readItems(manifestDir);
+    pin['EVT-01'].pinned = true;
+    delete pin['EVT-01'].pending_generation;
+    writeItems(manifestDir, pin);
+
+    await writeFile(docPath, doc('deep'));
+    expect((await syncTests(docPath, manifestDir)).pendingGeneration).toBe(0);
+    const pinned = readItems(manifestDir)['EVT-01'];
+    expect(pinned.depth).toBe('standard');
+    expect(pinned.depth_hash).toBeNull();
+
+    pinned.pinned = false;
+    writeItems(manifestDir, { 'EVT-01': pinned });
+    expect((await syncTests(docPath, manifestDir)).pendingGeneration).toBe(0);
+    await writeFile(docPath, doc('deep', 'Do the action'));
+    expect((await syncTests(docPath, manifestDir)).pendingGeneration).toBe(1);
+    expect(readItems(manifestDir)['EVT-01'].depth).toBe('deep');
+  });
+
+  it('keeps the spec depth on a pinned 4.2.0 entry edited before its first 4.2.1 sync, without queueing', async () => {
     const docPath = join(tempDir, 'verification.md');
     const doc = (depth) => `# Test
 - [ ] [${depth}] **EVT-01** Do action --- Expected. *Expected: success*
@@ -332,8 +369,8 @@ describe('syncTests (integration)', () => {
     await writeFile(docPath, doc('smoke'));
     expect((await syncTests(docPath, manifestDir)).pendingGeneration).toBe(0);
     const entry = readItems(manifestDir)['EVT-01'];
-    expect(entry.depth).toBe('smoke');
-    expect(entry.depth_hash).toBe(entry.content_hash);
+    expect(entry.depth).toBe('deep');
+    expect(entry.depth_hash).toBeNull();
     expect(entry.pending_generation).toBeFalsy();
   });
 

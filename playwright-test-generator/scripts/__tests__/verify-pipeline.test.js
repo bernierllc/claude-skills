@@ -200,6 +200,31 @@ test('EVT-01', async () => {});
     expect(evt02.message).toContain('Orphaned');
   });
 
+  it('fails an item whose block is unterminated before the next block', async () => {
+    const manifestDir = join(tempDir, 'manifest');
+    await mkdir(manifestDir, { recursive: true });
+    const testsDir = join(tempDir, 'tests');
+    await mkdir(testsDir, { recursive: true });
+
+    const manifest = itemsManifest(manifestDir, {
+        'EVT-01': { spec_file: 'tests/page.spec.ts' },
+        'EVT-02': { spec_file: 'tests/page.spec.ts' }
+      });
+
+    await writeFile(join(testsDir, 'page.spec.ts'), `
+// @begin:EVT-01
+test('EVT-01', async () => {});
+// @begin:EVT-02
+test('EVT-02', async () => {});
+// @end:EVT-02
+// @end:EVT-01
+`);
+
+    const results = await checkItemConsistency(manifest, tempDir);
+    expect(results.find(r => r.itemId === 'EVT-01').status).toBe('fail');
+    expect(results.find(r => r.itemId === 'EVT-02').status).toBe('pass');
+  });
+
   it('does not accept markers for a longer ID that starts with the item ID', async () => {
     const manifestDir = join(tempDir, 'manifest');
     await mkdir(manifestDir, { recursive: true });
