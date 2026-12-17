@@ -157,6 +157,23 @@ describe('collectMarkers', () => {
     expect(duplicates).toEqual(['EVT-01: @begin in tests/verification-playwright/a.spec.ts has no matching @end']);
   });
 
+  it('links indented blocks inside a describe', async () => {
+    await writeFile(join(specDir, 'a.spec.ts'),
+      `test.describe('d', () => {\n  // @begin:EVT-01\n  test.skip('a', async () => {});\n  // @end:EVT-01\n});\n`);
+    const { markers, duplicates } = collectMarkers(dir);
+    expect(duplicates).toEqual([]);
+    expect(markers.get('EVT-01').skipped).toBe(true);
+  });
+
+  it('reports an unterminated block instead of reading the next block as its body', async () => {
+    await writeFile(join(specDir, 'a.spec.ts'),
+      `// @begin:A-01\ntest('a', async () => {});\n// @end:A-01 // note\n// @begin:B-01\ntest.skip('b', async () => {});\n// @end:B-01\n// @end:A-01\n`);
+    const { markers, duplicates } = collectMarkers(dir);
+    expect(markers.has('A-01')).toBe(false);
+    expect(markers.get('B-01').skipped).toBe(true);
+    expect(duplicates).toEqual(['A-01: @begin in tests/verification-playwright/a.spec.ts has no matching @end']);
+  });
+
   it('takes the real opener, not a marker quoted inside a string above it', async () => {
     await writeFile(join(specDir, 'a.spec.ts'),
       `const doc = "// @begin:EVT-01";\ntest.skip('other', async () => {});\n// @begin:EVT-01\ntest('real', async () => {});\n// @end:EVT-01\n`);

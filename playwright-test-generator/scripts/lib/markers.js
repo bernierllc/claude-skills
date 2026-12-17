@@ -28,11 +28,15 @@ export function findMarker(content, kind, id, fromIndex = 0) {
  * an unterminated block must not run on and swallow the next test.
  */
 export function findBlock(content, id, fromIndex = 0) {
-  const begin = findMarker(content, 'begin', id, fromIndex);
+  // Rewind to the line start: callers pass a marker's `//` index, which sits
+  // past an indented line's start, and findMarker skips a line it starts mid-way.
+  const begin = findMarker(content, 'begin', id, content.lastIndexOf('\n', fromIndex - 1) + 1);
   if (!begin) return null;
   const end = findMarker(content, 'end', id, begin.index);
   if (!end) return null;
-  const next = listBeginMarkers(content).find((m) => m.index > begin.index);
+  const nextBegin = lineRe('// @begin:[A-Za-z0-9_-]+');
+  nextBegin.lastIndex = begin.index + begin.length;
+  const next = nextBegin.exec(content);
   return next && next.index < end.index ? null : { begin, end };
 }
 

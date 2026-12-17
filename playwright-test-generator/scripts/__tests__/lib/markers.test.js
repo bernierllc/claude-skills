@@ -53,6 +53,17 @@ describe('findBlock', () => {
     expect(findBlock(content, 'B')).not.toBeNull();
   });
 
+  it('finds an indented block from its marker index, as listBeginMarkers gives it', () => {
+    const content = 'describe(() => {\n  // @begin:A-1\n  t\n  // @end:A-1\n});\n';
+    const [m] = listBeginMarkers(content);
+    expect(findBlock(content, 'A-1', m.index)?.begin.index).toBe(m.index);
+  });
+
+  it('rejects an indented block whose end lies past another opener', () => {
+    const content = '  // @begin:A\n  // @begin:B\n  // @end:B\n  // @end:A\n';
+    expect(findBlock(content, 'A')).toBeNull();
+  });
+
   it('returns null with no end marker', () => {
     expect(findBlock('// @begin:A\nbody\n', 'A')).toBeNull();
   });
