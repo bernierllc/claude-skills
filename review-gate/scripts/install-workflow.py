@@ -398,6 +398,9 @@ def install(written: list[str] | None = None) -> int:
           "daily refresh fails listing each PR whose vendored skill fell behind. Set GATE_REFRESH_APP_ID and "
           "GATE_REFRESH_APP_PRIVATE_KEY as Actions secrets (see the workflow header); the doctor reports whether "
           "they are set.")
+    print("Runner: the gate and refresh workflows run on vars.CI_RUNNER when it is set (else GitHub-hosted). They hold a "
+          "write token and the GATE_REFRESH_APP_* secrets, so CI_RUNNER must name an ephemeral one-job-per-VM runner, or "
+          "one that never runs pull-request code, and a Linux label; check it before merging these files (SKILL.md, 5.4.0).")
     # order matters: Review Gate runs on pull_request_target, read from the default branch only
     print("Next: 1. merge these files to the default branch. 2. Only then add 'Review Gate' as a required status "
           "check on staging/main rulesets; required earlier, the check cannot report and every PR stays blocked.")
