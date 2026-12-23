@@ -70,7 +70,7 @@ jobs:
   gate:
     # This job IS the required check: its exit code is the gate result (3.2.8).
     name: Review Gate
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }} # holds a write token; the maintainer, 2026-12-23: "Review gate can go on ubicloud" (5.4.0, lifts 5.2.3). vars is set by repo admins, never by a PR
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }} # holds a write token; vars is set by repo admins, never by a PR; CI_RUNNER must be an ephemeral runner that never runs PR code (SKILL.md, 5.4.0)
     steps:
       - name: Run trusted review-gate checker
         env:

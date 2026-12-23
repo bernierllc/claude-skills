@@ -141,7 +141,7 @@ class DoctorJobDrift(unittest.TestCase):
         self.assertTrue(any(self.DOCTOR_WF_REL in ln and "CI_RUNNER" in ln for ln in lines(proc, "WARN ")), proc.stdout)
 
     def test_runner_label_per_template(self):
-        # 5.4.0 (Matt, 2026-12-23: "Review gate can go on ubicloud"; supersedes 5.2.3): the gate and both refresh
+        # 5.4.0 (the maintainer, 2026-12-23: "Review gate can go on ubicloud"; supersedes 5.2.3): the gate and both refresh
         # workflows read vars.CI_RUNNER with their GitHub-hosted label as the fallback; vars is set by repo admins,
         # never by a PR. The doctor runs the PR's own code, so it stays a literal GitHub-hosted label.
         import yaml  # parsed, not line-scanned: `runs-on :` or a list form must not slip past (CI installs pyyaml)
