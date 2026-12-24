@@ -225,7 +225,7 @@ payments have failed, and that refusal shows as a red check with no steps. The `
 exist to move jobs off those runners, so they cannot go green first. Matt decided this in session ("A is my
 decision.", https://github.com/bernierllc/nevar-platform-ops/issues/463#issuecomment-8016600761, approving
 https://github.com/bernierllc/nevar-platform-ops/issues/463#issuecomment-8013193245; the two ids in the marker).
-Only the repo's traffic cop uses it, and only on the pinned PRs below. The cop ends the merge command with a real shell comment (not a quoted string, not an argument), either trailing or on its own second line:
+Only the repo's traffic cop uses it, and only on a PR `ubicloud_pr` accepts (below). The cop ends the merge command with a real shell comment (not a quoted string, not an argument), either trailing or on its own second line:
 
 ```
 gh pr merge <n> -R <owner>/<repo> --squash --match-head-commit <sha> # not-green-ok: ask#463 8013193245 8016600761 <sha>

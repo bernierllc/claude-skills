@@ -1148,7 +1148,7 @@ def admin_refusal(h, view, sha, waived):
     h.deadline = min(h.deadline + 3 * PER_RUN_EXTRA_S, HOOK_END)
     base = quote(view["baseRefName"], safe="")
     ids = _api_lines(view, f"rules/branches/{base}?per_page=100", ".[].ruleset_id", h.cwd, h.deadline)
-    if not ids or len(set(ids)) != 1 or not isinstance(ids[0], int):
+    if not ids or any(type(i) is not int or i <= 0 for i in ids) or len(set(ids)) != 1:
         return (f"--admin needs exactly one ruleset to apply to {view['baseRefName']} "
                 "(could not confirm it)")
     rid = ids[0]

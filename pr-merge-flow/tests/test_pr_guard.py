@@ -1793,6 +1793,9 @@ for _repo, _n, _br, _ok in [("bernierllc/nevar-api", 129, "ci/ubicloud-runners",
                             ("bernierllc/nevar-api", 129, "feat/ci/ubicloud-runners", False),
                             ("bernierllc/nevar-api", 129, "CI/ubicloud-runners", False),
                             ("bernierllc/nevar-api", 129, "main", False),
+                            ("bernierllc/nevar-api", 129, "refs/heads/ci/ubicloud-runners", False),
+                            ("bernierllc/nevar-api", 129, "ci/ubicloud-runners ", False),
+                            ("BernierLLC/nevar-api", 129, "ci/ubicloud-runners", False),
                             ("bernierllc-evil/nevar-api", 129, "ci/ubicloud-runners", False),
                             ("other/nevar-api", 129, "ci/ubicloud-runners", False)]:
     assert g.ubicloud_pr(_repo, _n, _br) is _ok, (_repo, _n, _br)
@@ -1801,7 +1804,7 @@ assert g.BILLING_ANNOTATION.startswith("The job was not started because recent a
 _real_org, _real_extra = g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS
 g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = "o", frozenset()  # the stub PRs live in o/r
 BR = "ci/ubicloud-runners"
-ADMIN_RID = 777  # the stub's pinned ruleset
+ADMIN_RID = 777  # the stub's one ruleset on staging (read live)
 MARK = f"# not-green-ok: {g.NOT_GREEN_REASON} {HEAD_SHA}"
 WAIVE = f"{PIN} {MARK}"
 BILL = [g.BILLING_ANNOTATION]
@@ -1945,6 +1948,8 @@ refused(admin(bypass=_R(0, "")), "not open")
 refused(admin(rules=[]), "exactly one ruleset")
 refused(admin(rules=OPEN_RULES + [{"type": "deletion", "ruleset_id": 1}]), "exactly one ruleset")  # --admin skips it too
 refused(admin(rules=[{"type": "pull_request", "ruleset_id": "777"}]), "exactly one ruleset")  # an id is an integer
+for _bad_id in (True, 0, -5, 1.0, None, {"a": 1}, [1]):  # not a positive integer: a clean refusal, never a crash
+    refused(admin(rules=[{"type": "pull_request", "ruleset_id": _bad_id}]), "exactly one ruleset")
 # The one ruleset that applies is the one whose window is read (1.11.0: not a pinned id).
 _calls = []
 assert admin(rules=[{"type": "pull_request", "ruleset_id": 4242}], calls=_calls) is None
