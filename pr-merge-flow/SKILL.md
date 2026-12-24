@@ -300,7 +300,12 @@ ruleset (`workflows`, `code_scanning`, `required_deployments`) is skipped the sa
 opens a window checks the ruleset's rule types first.
 Each allowed use adds an `ADMIN merge (--admin) …` line to the hook's `additionalContext`; the cop logs it on issue 463.
 
-Retirement (owner: the AEC traffic cop, tracked on ask#463): once the ask#463 PRs have merged, delete `NOT_GREEN_ORG`,
+Expiry (1.11.0): the waiver and the `--admin` exception stop working after `NOT_GREEN_UNTIL`, 2026-12-31 (UTC, inclusive).
+After that date a merge that carries the marker is blocked with a message naming the retirement owner (the AEC traffic
+cop, tracked on ask#463); drop the marker and merge the plain way, or ask the AEC cop to extend it in a new release.
+
+Retirement (owner: the AEC traffic cop, tracked on ask#463): once the ask#463 PRs have merged, delete `NOT_GREEN_UNTIL`,
+`waiver_expired`, their marker check at the merge call site and the expiry tests, plus `NOT_GREEN_ORG`,
 `NOT_GREEN_BRANCH`, `NOT_GREEN_EXTRA_PRS`, `ubicloud_pr`,
 `NOT_GREEN_REASON`, `NOT_GREEN_BASE`, `BILLING_ANNOTATION`, `waiver_sha`, `waiver_applies`, `billing_failure`,
 the `waive` argument and `waived` handling in `not_green`, the marker wiring at the merge call site, this section,

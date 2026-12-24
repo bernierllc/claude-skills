@@ -33,6 +33,7 @@ text is what the agent sees.
 Every tool call passes through here, so non-Bash input exits at once.
 """
 import base64
+import datetime
 import json
 import os
 import re
@@ -1075,6 +1076,14 @@ NOT_GREEN_BASE = "staging"
 NOT_GREEN_ORG = "bernierllc"
 NOT_GREEN_BRANCH = "ci/ubicloud-runners"
 NOT_GREEN_EXTRA_PRS = frozenset({("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2")})  # (repo, PR number, head branch)
+NOT_GREEN_UNTIL = datetime.date(2026, 12, 31)  # last UTC day the waiver and the --admin exception work; the AEC cop retires or extends it
+
+
+def waiver_expired(today=None):
+    """True once the UTC date is after NOT_GREEN_UNTIL. today is for tests."""
+    return (today or datetime.datetime.now(datetime.timezone.utc).date()) > NOT_GREEN_UNTIL
+
+
 BILLING_ANNOTATION = ("The job was not started because recent account payments have failed or your spending limit "
                       "needs to be increased. Please check the 'Billing & plans' section in your settings")
 
@@ -1658,6 +1667,10 @@ def _check(cmd, cwd, notes=None):
         heads = [t.partition("=")[2] for t in toks if t.partition("=")[0] == "--match-head-commit"]
         seen, kept = {}, []
         marker = waiver_sha(cmd)
+        if marker and waiver_expired():
+            return (f"Blocked: the ask#463 not-green-ok waiver and --admin exception expired after {NOT_GREEN_UNTIL} (UTC). "
+                    "Its retirement is owned by the AEC traffic cop (tracked on ask#463): drop the marker and merge the "
+                    "plain way, or ask the AEC cop to extend it in a new pr-merge-flow release.")
         why = not_green(ref, repo, d, kept, seen, marker if heads[-1] == marker else None,
                         admin=flag_on(toks, ("--admin",)))
         if not why and flag_on(toks, ("--admin",)):

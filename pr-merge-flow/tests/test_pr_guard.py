@@ -1801,6 +1801,8 @@ for _repo, _n, _br, _ok in [("bernierllc/nevar-api", 129, "ci/ubicloud-runners",
     assert g.ubicloud_pr(_repo, _n, _br) is _ok, (_repo, _n, _br)
 assert g.NOT_GREEN_BASE == "staging"
 assert g.BILLING_ANNOTATION.startswith("The job was not started because recent account payments have failed")
+_real_until = g.NOT_GREEN_UNTIL
+g.NOT_GREEN_UNTIL = g.datetime.date.max  # hermetic: the waiver tests must not depend on today's date
 _real_org, _real_extra = g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS
 g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = "o", frozenset()  # the stub PRs live in o/r
 BR = "ci/ubicloud-runners"
@@ -2066,4 +2068,16 @@ finally:
 g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = _real_org, _real_extra
 # With the real org, the o/r test PR is waived nothing, so --admin never gets past the not-green block.
 blocked(waive([good, bill_gate], cmd=ADMIN, rules=OPEN_RULES), "Review Gate: FAILURE")
+# Expiry: the real date is 2026-12-31 (UTC), inclusive; after it the marker blocks the waiver and --admin, naming the owner.
+D = g.datetime.date
+assert _real_until == D(2026, 12, 31)
+g.NOT_GREEN_UNTIL = _real_until
+try:
+    assert g.waiver_expired(D(2026, 12, 31)) is False and g.waiver_expired(D(2027, 1, 1)) is True
+    g.NOT_GREEN_UNTIL = D(2000, 1, 1)
+    for _cmd in (WAIVE, ADMIN):
+        _m = waive([good, bill_gate], cmd=_cmd, rules=OPEN_RULES) if _cmd == ADMIN else waive([good, bill_gate], cmd=_cmd)
+        assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m and "AEC traffic cop" in _m, _m
+finally:
+    g.NOT_GREEN_UNTIL = g.datetime.date.max
 print("ok")
