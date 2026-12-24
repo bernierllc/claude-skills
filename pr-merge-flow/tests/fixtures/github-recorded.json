@@ -166,5 +166,13 @@
    "stdout": "{\"message\":\"Branch not protected\",\"documentation_url\":\"https://docs.github.com/rest/branches/branch-protection#get-status-checks-protection\",\"status\":\"404\"}",
    "stderr": "gh: Branch not protected (HTTP 404)"
   }
+ },
+ "admin_window": {
+  "_source": "Recorded 2026-12-24 (UTC) with gh from a closed window on a repo's staging ruleset (GET .../rules/branches/staging and GET .../rulesets/<id>), trimmed to the fields the guard reads. Only the closed state (never) was recorded: no window was open when this was captured, and the test sets the open value (pull_requests_only, GitHub's documented word) by hand, so that one string is not validated against a live body. A wrong word fails closed. The same repo's GET .../branches/staging/protection answers the recorded branch_not_protected error.",
+  "rules_branch": [
+   {"type": "deletion", "ruleset_id": 27286361, "ruleset_source_type": "Repository"},
+   {"type": "pull_request", "ruleset_id": 27286361, "ruleset_source_type": "Repository"}
+  ],
+  "ruleset": {"current_user_can_bypass": "never"}
  }
 }

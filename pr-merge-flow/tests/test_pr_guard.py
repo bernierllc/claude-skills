@@ -141,7 +141,8 @@ ACTIONS_APP = 15368
 def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(), owners=None, titles=None,
         branches=None, host="github.com", calls=None, check_runs=None, cr=None, policy=NOT_FOUND, rules=(),
         protection=NOT_PROTECTED, base="main", pulls=None, fresh=_R(0, "guard check fresh"),
-        steps=None, annotations=None, head_ref="feat", extra_jobs=None, head_repo="o/r"):
+        steps=None, annotations=None, head_ref="feat", extra_jobs=None, head_repo="o/r",
+        classic=NOT_PROTECTED, bypass="pull_requests_only"):
     """`gh pr view` returns the rollup for PR o/r#5 (head branch feat); `gh api .../actions/runs` resolves
     each run id to its workflow file. By default a run's path follows its workflowName; `paths` overrides
     it per run id (None = the API does not list that run), `events` the event, `owners` its pull_requests
@@ -199,6 +200,12 @@ def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(),
                 return policy
             text = policy if isinstance(policy, str) else json.dumps(policy)
             return _jq(args, {"type": "file", "encoding": "base64", "content": base64.b64encode(text.encode()).decode()}, 0)
+        if args[:2] == ["gh", "api"] and path.endswith("/protection"):  # classic protection, the --admin check
+            assert path == f"repos/o/r/branches/{quote(base, safe='')}/protection", args
+            return classic if isinstance(classic, _R) else _jq(args, classic, 0)
+        if args[:2] == ["gh", "api"] and "/rulesets/" in path:  # one ruleset, the --admin check
+            assert path == f"repos/o/r/rulesets/{ADMIN_RID}", args
+            return bypass if isinstance(bypass, _R) else _jq(args, {"current_user_can_bypass": bypass}, 0)
         if args[:2] == ["gh", "api"] and "/rules/branches/" in path:
             assert path == f"repos/o/r/rules/branches/{quote(base, safe='')}?per_page=100", args
             return rules if isinstance(rules, _R) else _jq(args, list(rules), 0)
@@ -1780,6 +1787,7 @@ assert g.NOT_GREEN_BASE == "staging"
 assert g.BILLING_ANNOTATION.startswith("The job was not started because recent account payments have failed")
 _real_prs, g.NOT_GREEN_PRS = g.NOT_GREEN_PRS, frozenset({("o/r", 5, "ci/ubicloud-runners")})
 BR = "ci/ubicloud-runners"
+ADMIN_RID = 777  # the stub's pinned ruleset
 MARK = f"# not-green-ok: {g.NOT_GREEN_REASON} {HEAD_SHA}"
 WAIVE = f"{PIN} {MARK}"
 BILL = [g.BILLING_ANNOTATION]
@@ -1880,4 +1888,144 @@ blocked(waive([good, {"context": "ci/x", "state": "FAILURE"}]), "ci/x: FAILURE")
 g.NOT_GREEN_PRS = _real_prs
 # Retired or not listed: with the real list, the o/r test PR gets no waiver at all.
 blocked(waive([good, bill_gate]), "Review Gate: FAILURE")
+
+# ---- --admin (ask#463, Matt via comment 8018266995: "Option 1, allow --admin for those five PRs") ----
+# The five PRs and their rulesets; nevar-plan #178 is waived for billing but has not been given --admin.
+assert g.ADMIN_RULESETS == {("bernierllc/nevar-api", 129, BR): 27286361, ("bernierllc/nevar-mail", 1425, BR): 23556242,
+                            ("bernierllc/mbernier.com", 348, BR): 27286363, ("bernierllc/nevar.io", 409, BR): 25755114,
+                            ("bernierllc/nevar-validator", 7, BR): 29127403}
+assert set(g.ADMIN_RULESETS) < _real_prs and not any("nevar-plan" in repo for repo, _, _ in g.ADMIN_RULESETS)
+g.NOT_GREEN_PRS = frozenset({("o/r", 5, BR)})
+_real_admin, g.ADMIN_RULESETS = g.ADMIN_RULESETS, {("o/r", 5, BR): ADMIN_RID}
+ADMIN = f"{PIN} --admin\n{MARK}"  # one stand-alone merge call, the marker on its own comment line
+OPEN_RULES = [{"type": "pull_request", "ruleset_id": ADMIN_RID}, {"type": "deletion", "ruleset_id": ADMIN_RID}]
+def req_rule(*contexts, rid=ADMIN_RID):
+    return {"type": "required_status_checks", "ruleset_id": rid,
+            "parameters": {"required_status_checks": [{"context": c} for c in contexts]}}
+def admin(rollup=None, notes=None, cmd=ADMIN, **kw):
+    kw.setdefault("rules", OPEN_RULES)
+    return waive(rollup or [good, bill_gate], notes, cmd=cmd, **kw)
+def refused(m, *words):
+    assert m and m.startswith("Blocked: never bypass required checks with --admin") and all(w in m for w in words), m
+# Accept: marker, pinned live head, a billing-failed check waived, the pinned ruleset applies to staging, no classic
+# protection, and the ruleset's bypass is open for pull requests. Both the waiver and the --admin use are logged.
+notes = []
+assert admin(notes=notes) is None
+assert len(notes) == 2 and notes[0].startswith("WAIVED billing-failed check Review Gate") \
+    and notes[1].startswith("ADMIN merge (--admin) of 5") and HEAD_SHA in notes[1] and "ask#463" in notes[1], notes
+assert admin(cmd=f"{PIN} --admin {MARK}") is None  # the marker as a trailing comment is the same comment
+assert admin(cmd=f"{PIN} --admin=true\n{MARK}") is None
+# Without the marker, or at another sha, --admin is the old refusal.
+assert waive([good, bill_gate], cmd=f"{PIN} --admin") == "Blocked: never bypass required checks with --admin; fix the red check or ask Matt."
+refused(admin(cmd=f"{PIN} --admin\n# not-green-ok: ask#999 8013193245 8016600761 {HEAD_SHA}"))
+blocked(admin(cmd=f"{PIN} --admin\n# not-green-ok: {g.NOT_GREEN_REASON} {other}"), "Review Gate: FAILURE")
+# A marker with nothing to waive buys no --admin: an all-green PR merges the plain way.
+refused(admin([good]), "billing-failed check was waived")
+# The window must be open right now, read live: never, always, exempt, an unknown word, a failed or cut-short read.
+for closed in ("never", "always", "exempt", "pull_requests", "", None):
+    refused(admin(bypass=closed), f"ruleset {ADMIN_RID} is not open")
+refused(admin(bypass=_gh_error(403, "Forbidden")), "not open")
+refused(admin(bypass=_R(0, "")), "not open")
+# The pinned ruleset must apply to the base branch, and classic protection (which --admin also skips) must be absent.
+refused(admin(rules=[]), f"ruleset {ADMIN_RID} to apply")
+refused(admin(rules=[{"type": "pull_request", "ruleset_id": 1}]), f"ruleset {ADMIN_RID} to apply")
+refused(admin(rules=OPEN_RULES + [{"type": "deletion", "ruleset_id": 1}]), "no other ruleset")  # --admin skips it too
+blocked(admin(rules=_gh_error(500, "boom")), "lookup unavailable under --admin")  # the required checks can't be read
+# --admin skips the base branch's required checks, so the guard enforces them with no policy file: a required
+# check missing from the rollup, or red, blocks; one that is present and green, or waived, does not.
+blocked(admin(rules=OPEN_RULES + [req_rule("Missing Check")]), "required check Missing Check is MISSING")
+blocked(admin(rules=OPEN_RULES + [req_rule("Review Gate", "Missing Check")]), "Missing Check is MISSING")
+blocked(admin([good, bill_gate, real_red], rules=OPEN_RULES + [req_rule("Test & Build")], annotations={jid(bill_gate): BILL}),
+        "Test & Build")
+assert admin(rules=OPEN_RULES + [req_rule("Review Gate")]) is None  # required and waived (billing-failed)
+assert admin(rules=OPEN_RULES + [req_rule(good["name"])]) is None  # required and green
+blocked(admin(rules=OPEN_RULES + [req_rule("Missing Check", rid=1)], cmd=ADMIN), "Missing Check is MISSING")  # any ruleset's
+# The same holds when the repo has a policy file (empty, or unreadable): --admin never relies on it alone, and a failed
+# required-check read blocks even though the policy's own requirements are met (round 3 P1).
+blocked(admin(rules=OPEN_RULES + [req_rule("Missing Check")], policy=EMPTY), "required check Missing Check is MISSING")
+blocked(admin(rules=_gh_error(500, "boom"), policy=EMPTY), "lookup unavailable under --admin")
+blocked(admin(policy=_gh_error(500, "boom")), "lookup unavailable under --admin")
+assert admin(policy=EMPTY) is None
+# No advisory exemption under --admin: a pinned advisory check (doctor) that is red blocks it, and a plain merge it does not.
+_adv = dict(policy=EMPTY, annotations={jid(bill_gate): BILL})
+blocked(admin([good, bill_gate, doctor_red], rules=OPEN_RULES + [req_rule("Review Gate")], **_adv), "doctor: FAILURE")
+assert waive([good, bill_gate, doctor_red], rules=RULESET_GATE, **_adv) is None
+# A lookup that fails once and then answers (admin_refusal re-reads rules/branches) still blocks: not_green sees the failure.
+for _once in ("rules/branches/", "/protection"):
+    _first = [True]
+    _inner = _gh(rollup=[good, bill_gate], head_ref=BR, base="staging", rules=OPEN_RULES + [req_rule("Missing Check")],
+                 annotations={jid(bill_gate): BILL}, policy=EMPTY)
+    def _run_once(args, *a, _inner=_inner, _once=_once, **k):
+        if args[:2] == ["gh", "api"] and _once in next(x for x in args if x.startswith("repos/")) and _first[0]:
+            _first[0] = False
+            return _gh_error(500, "boom")
+        return _inner(args, *a, **k)
+    g.subprocess.run = _run_once
+    try:
+        _m = g.check(ADMIN, "/r")
+    finally:
+        g.subprocess.run = _run
+    blocked(_m, "lookup unavailable under --admin")
+# Without --admin the same rules change nothing (a plain merge has GitHub enforce them).
+assert waive([good, bill_gate], rules=OPEN_RULES + [req_rule("Missing Check")]) is None
+refused(admin(classic={"url": "https://api.github.com/repos/o/r/branches/staging/protection"}), "classic branch protection")
+refused(admin(classic=_gh_error(403, "Forbidden")), "classic branch protection")
+refused(admin(classic=_gh_error(404, "Not Found")), "classic branch protection")  # only "Branch not protected" counts as none
+# Only a PR in ADMIN_RULESETS: another number, another head branch.
+g.ADMIN_RULESETS = {("o/r", 6, BR): ADMIN_RID}
+refused(admin(), "ADMIN_RULESETS")
+g.ADMIN_RULESETS = {("o/r", 5, "ci/ubicloud-runners-v2"): ADMIN_RID}
+refused(admin(), "ADMIN_RULESETS")
+g.ADMIN_RULESETS = {("o/r", 5, BR): ADMIN_RID}
+# --auto stays blocked, with the marker or without, and --admin never rides in a merge that is not the only command.
+assert "never `--auto`" in admin(cmd=f"{PIN} --admin --auto\n{MARK}")
+assert "run the merge on its own" in admin(cmd=f"echo hi && {PIN} --admin\n{MARK}")
+# --disable-auto merges nothing and skips the lookups, so it never carries --admin (even with a well-formed marker).
+refused(admin(cmd=f"{PIN} --admin --disable-auto\n{MARK}"))
+refused(admin(cmd=f"{PIN} --admin --disable-auto=true\n{MARK}"))
+# A lookup the time limit cuts short refuses too, whichever of the three it is: the required-check reads
+# (rules/branches/, /protection) run inside not_green under --admin and stop it, the ruleset read stops --admin itself.
+for _hit in ("rules/branches/", "/protection", "/rulesets/"):
+    _inner = _gh(rollup=[good, bill_gate], head_ref=BR, base="staging", rules=OPEN_RULES,
+                 annotations={jid(bill_gate): BILL})
+    def _run_cut_admin(args, *a, _inner=_inner, _hit=_hit, **k):
+        if args[:2] == ["gh", "api"] and _hit in next(x for x in args if x.startswith("repos/")):
+            raise g.subprocess.TimeoutExpired(args, k.get("timeout", 15))
+        return _inner(args, *a, **k)
+    g.subprocess.run = _run_cut_admin
+    try:
+        _m = g.check(ADMIN, "/r")
+    finally:
+        g.subprocess.run = _run
+    if _hit == "/rulesets/":
+        refused(_m, "could not")
+    else:
+        blocked(_m, g.OUT_OF_TIME)
+# The checks that --admin skips are still checked: a real red check blocks it as it blocks a plain merge.
+blocked(admin([bill_gate, real_red], annotations={jid(bill_gate): BILL}), "Test & Build: FAILURE")
+# Mock validation: against bodies recorded from the real API the guard reads the window as closed, and the same
+# body with only the bypass word changed as open (the fixture's ruleset id is not the test PR's, so it is pinned).
+_adm = REC["admin_window"]
+def _replay_admin(args, *a, **k):
+    path = next(x for x in args if x.startswith("repos/"))
+    if path.endswith("/protection"):
+        return _gh_error(404, "Branch not protected")
+    return _jq(args, _adm["ruleset"] if "/rulesets/" in path else _adm["rules_branch"], 0)
+_av = {"url": "https://github.com/o/r/pull/5", "number": 5, "headRefName": BR, "baseRefName": "staging",
+       "headRefOid": HEAD_SHA, "headRepository": {"nameWithOwner": "o/r"}}
+_ah = type("H", (), {"cwd": None, "deadline": 0})()
+g.ADMIN_RULESETS = {("o/r", 5, BR): _adm["rules_branch"][0]["ruleset_id"]}
+g.subprocess.run = _replay_admin
+try:
+    _ah.deadline = g.time.monotonic() + 15
+    assert "is not open" in g.admin_refusal(_ah, _av, HEAD_SHA, [good]), "recorded closed window"
+    _adm["ruleset"]["current_user_can_bypass"] = "pull_requests_only"
+    _ah.deadline = g.time.monotonic() + 15
+    assert g.admin_refusal(_ah, _av, HEAD_SHA, [good]) == ""
+finally:
+    g.subprocess.run = _run
+g.ADMIN_RULESETS = _real_admin
+g.NOT_GREEN_PRS = _real_prs
+# With the real lists, the o/r test PR is waived nothing, so --admin never gets past the not-green block.
+blocked(waive([good, bill_gate], cmd=ADMIN, rules=OPEN_RULES), "Review Gate: FAILURE")
 print("ok")

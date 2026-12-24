@@ -66,7 +66,7 @@ def load(name, path):
 def stubbed(name, path, cfg):
     m = load(name, path)
     m.pr_state = lambda d, b=cfg["base"]: (b, "CLEAN")
-    def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None):
+    def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None, admin=False):
         if seen is not None:  # as the real one: the view and head that stale_guard reads next
             seen.update(view={"baseRefName": cfg["base"], "number": 5}, head=None)
         return "" if cfg["green"] else "red"

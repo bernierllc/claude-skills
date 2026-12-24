@@ -1,7 +1,7 @@
 ---
 name: pr-merge-flow
 description: Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's traffic cop (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.
-version: 1.9.0
+version: 1.10.0
 author: Bernier LLC
 ---
 
@@ -61,7 +61,8 @@ hooks dormant). It blocks:
   the PR on the upstream repo).
 
 - `gh pr merge --admin`, always: never bypass required checks; fix the red check or ask Matt (the one temporary
-  `not-green-ok` waiver for GitHub billing refusals on six named PRs is under "What blocks a merge");
+  `not-green-ok` waiver for GitHub billing refusals on six named PRs, and its `--admin` exception for five of
+  them while a bypass window is open, are under "What blocks a merge");
 - `gh pr merge --auto`, always (see rule 2), and any `gh pr merge` without `--match-head-commit <sha>` naming the full 40-hex SHA;
 - `gh pr merge` unless every check is SUCCESS/SKIPPED/NEUTRAL, or, in a repo with `.github/required-checks.json`, unless
   the rules in "What blocks a merge" below pass (it asks
@@ -224,7 +225,7 @@ payments have failed, and that refusal shows as a red check with no steps. The `
 exist to move jobs off those runners, so they cannot go green first. Matt decided this in session ("A is my
 decision.", https://github.com/bernierllc/nevar-platform-ops/issues/463#issuecomment-8016600761, approving
 https://github.com/bernierllc/nevar-platform-ops/issues/463#issuecomment-8013193245; the two ids in the marker).
-Only the repo's traffic cop uses it, and only on the pinned PRs below. The cop ends the merge command with a real shell comment (not a quoted string, not an argument):
+Only the repo's traffic cop uses it, and only on the pinned PRs below. The cop ends the merge command with a real shell comment (not a quoted string, not an argument), either trailing or on its own second line:
 
 ```
 gh pr merge <n> -R <owner>/<repo> --squash --match-head-commit <sha> # not-green-ok: ask#463 8013193245 8016600761 <sha>
@@ -246,18 +247,59 @@ a lookup that failed, an earlier attempt that ran steps, no billing annotation):
 - every attempt of a same-named job in this PR's runs of that workflow also ran zero steps, so a refused
   rerun never hides an earlier real failure.
 
-`--admin` and `--auto` stay blocked, and every other check must still pass its normal rule. A waived check
-that a ruleset requires counts as satisfied; a required check that is missing still blocks.
+`--auto` stays blocked, `--admin` stays blocked except as the next section allows, and every other check must still
+pass its normal rule. A waived check that a ruleset requires counts as satisfied; a required check that is missing still blocks.
 
 Each waived check comes back as a `WAIVED billing-failed check …` line in the hook's `additionalContext` on the
 allowed merge (not plain stdout). The cop logs every line on nevar-platform-ops issue 463 and on the ACK log
 (issue 384 there), with the PR, head sha and run id.
 
+**Temporary `--admin` exception (1.10.0, ask#463; same marker, five PRs, only while a window is open):** GitHub's
+`gh pr merge` is refused under a `pull_request`-mode ruleset bypass unless it carries `--admin`. Matt decided
+("Option 1, allow --admin for those five PRs",
+https://github.com/bernierllc/nevar-platform-ops/issues/463#issuecomment-8018266995). Platform Ops opens each
+window (one bypass actor, at most 15 minutes) and the repo's traffic cop merges inside it. The merge is one
+stand-alone command, with the marker on its own comment line (the trailing-comment form works too):
+
+```
+gh pr merge <n> -R bernierllc/<repo> --squash --match-head-commit <sha> --admin
+# not-green-ok: ask#463 8013193245 8016600761 <sha>
+```
+
+`--admin` is allowed only when every one of these holds. With no marker it gets the old "never bypass required
+checks with --admin" block; with a marker that does not apply it gets the not-green block (a red check) or the
+same `--admin` block naming the missing condition (an all-green PR, or a window, ruleset or protection lookup):
+- the not-green waiver above applied and waived at least one billing-failed check (an all-green PR merges the plain way);
+- the PR is in `ADMIN_RULESETS`: `nevar-api` #129 (ruleset 27286361), `nevar-mail` #1425 (23556242),
+  `mbernier.com` #348 (27286363), `nevar.io` #409 (25755114) and `nevar-validator` #7 (29127403), each on
+  `ci/ubicloud-runners` into `staging`. `nevar-plan` #178 is waived for billing but has not been given `--admin`;
+- that ruleset is read live as the only ruleset applying to the base branch (`rules/branches/<base>`), because `--admin`
+  skips every ruleset the token can bypass;
+- every check the base branch requires (rulesets and classic protection) is green or waived, read from GitHub itself
+  whether or not `.github/required-checks.json` exists and with no advisory exemption, because `--admin` stops GitHub
+  enforcing them. A required check missing from the rollup blocks, and so does any required-check or policy-file lookup
+  that fails or is cut short;
+- the base branch has no classic branch protection (only a 404 "Branch not protected" counts; `--admin` skips it too);
+- the ruleset's `current_user_can_bypass` reads exactly `pull_requests_only`, which is the open window.
+  `never`, `always`, `exempt`, anything else and any failed or cut-short read mean closed.
+
+`--auto` stays blocked (so does `--admin` with `--disable-auto`), the merge must still be alone in its command, and the
+pin and live-head rules are unchanged. Scope: `--admin` skips everything the open window lets the cop's token
+bypass, including the ruleset's `pull_request` rule (approvals, conversation resolution), not only the waived billing
+check. The guard enforces required status checks and reads one ruleset, so review and thread state rest on the
+required Review Gate check and the traffic cop's live recheck before the merge. Any other rule type in the pinned
+ruleset (`workflows`, `code_scanning`, `required_deployments`) is skipped the same way and is not read, so whoever
+opens a window checks the ruleset's rule types first.
+Each allowed use adds an `ADMIN merge (--admin) …` line to the hook's `additionalContext`; the cop logs it on issue 463.
+
 Retirement (owner: the AEC traffic cop, tracked on ask#463): once the six PRs have merged, delete `NOT_GREEN_PRS`,
 `NOT_GREEN_REASON`, `NOT_GREEN_BASE`, `BILLING_ANNOTATION`, `waiver_sha`, `waiver_applies`, `billing_failure`,
 the `waive` argument and `waived` handling in `not_green`, the marker wiring at the merge call site, this section,
-the 1.9.0 tests, and the `waive=None` in the parity-test stub. A merged PR cannot be merged again, so until then
-the code is inert.
+the 1.9.0 tests, and the `waive=None` in the parity-test stub. Also delete the 1.10.0 pieces: `ADMIN_RULESETS`,
+`NO_CLASSIC_PROTECTION`, `admin_refusal`, `seen["waived"]`, the `--admin` branches in `check()`, the
+`admin_window` fixture, the `--admin` tests, the `admin` argument and `forced` handling in `not_green`, and the stub's
+`admin`, `classic` and `bypass` parameters, and restore the
+unconditional `--admin` block. A merged PR cannot be merged again, so until then the code is inert.
 
 **Identity in every mode:** with or without the file, a rollup entry joins the newest-run collapse only when
 its check run is the Actions job it claims (above). A check run that copies a real job's details URL makes
