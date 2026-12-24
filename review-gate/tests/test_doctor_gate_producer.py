@@ -158,7 +158,8 @@ class DoctorJobDrift(unittest.TestCase):
                         self.assertEqual(job.get("runs-on"), "${{ vars.CI_RUNNER || 'ubuntu-latest' }}", f"job {name}")
                         self.assertNotIn("DOCTOR_RUNNER", text)
                         # 5.4.1: PR code on a pool whose cache is shared per repo must not restore or save one
-                        self.assertNotRegex(text, r"actions/cache|actions/setup-\w+@|\bcache\s*:")
+                        code = "\n".join(ln.split(" #")[0] for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+                        self.assertNotRegex(code, r"(?i)/cache(@|/)|actions/setup-\w+@|\bcache(-\w+)?\s*:")
                     elif tpl.name in fallback:
                         self.assertEqual(job.get("runs-on"), "${{ vars.CI_RUNNER || '%s' }}" % fallback[tpl.name],
                                          f"job {name}")
