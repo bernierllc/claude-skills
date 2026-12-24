@@ -1,7 +1,7 @@
 ---
 name: pr-merge-flow
 description: Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's traffic cop (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.
-version: 1.8.2
+version: 1.9.0
 author: Bernier LLC
 ---
 
@@ -60,7 +60,8 @@ hooks dormant). It blocks:
 - `gh pr create` without `-R` in a fork that has no `gh repo set-default` (it would open
   the PR on the upstream repo).
 
-- `gh pr merge --admin`, always: never bypass required checks; fix the red check or ask Matt;
+- `gh pr merge --admin`, always: never bypass required checks; fix the red check or ask Matt (the one temporary
+  `not-green-ok` waiver for GitHub billing refusals on six named PRs is under "What blocks a merge");
 - `gh pr merge --auto`, always (see rule 2), and any `gh pr merge` without `--match-head-commit <sha>` naming the full 40-hex SHA;
 - `gh pr merge` unless every check is SUCCESS/SKIPPED/NEUTRAL, or, in a repo with `.github/required-checks.json`, unless
   the rules in "What blocks a merge" below pass (it asks
@@ -168,6 +169,8 @@ The reason stays in the transcript.
 `# codex-review-ok: <reason>` (a shell comment with a reason; the colon is optional, so
 `# codex-review-ok <reason>` works too; quoted text does not count).
 
+**Temporary `not-green-ok` waiver:** see "What blocks a merge" below; it is not a general override.
+
 Self-check: `python3 pr-merge-flow/tests/test_pr_guard.py`.
 
 ## What blocks a merge
@@ -213,7 +216,48 @@ deny-list test keeps tests, builds, security scans and Review Gate off it.
 classic protection or check-runs call failing), the advisory exemption is off and every check must be green;
 requirements from the sources that did resolve still apply. The block message adds
 `required-check lookup unavailable: <source> <status or error>; using the all-green rule` per failed source.
-No override comment or environment variable changes any of this.
+No override comment or environment variable changes any of this (the one temporary exception is the
+`not-green-ok` waiver below, which changes only the all-green rule for one named check shape).
+
+**Temporary `not-green-ok` waiver (1.9.0, ask#463; bernierllc repos only, inert everywhere else):** GitHub refuses to start a job when the account's
+payments have failed, and that refusal shows as a red check with no steps. The `ci/ubicloud-runners` PRs
+exist to move jobs off those runners, so they cannot go green first. Matt decided this in session ("A is my
+decision.", https://github.com/bernierllc/nevar-platform-ops/issues/463#issuecomment-8016600761, approving
+https://github.com/bernierllc/nevar-platform-ops/issues/463#issuecomment-8013193245; the two ids in the marker).
+Only the repo's traffic cop uses it, and only on the pinned PRs below. The cop ends the merge command with a real shell comment (not a quoted string, not an argument):
+
+```
+gh pr merge <n> -R <owner>/<repo> --squash --match-head-commit <sha> # not-green-ok: ask#463 8013193245 8016600761 <sha>
+```
+
+It waives a check only when all of these hold. A miss is silent: the merge gets the ordinary `Review Gate: FAILURE`
+block with no mention of a waiver, so check these when it does not apply (wrong or moved head, a PR off the list,
+a lookup that failed, an earlier attempt that ran steps, no billing annotation):
+- the marker's reason text is exactly the pinned one, and its sha equals the `--match-head-commit` pin
+  and the PR's live head;
+- host `github.com`, and the PR's (repo, PR number, head branch) is on the pinned list, into `staging`:
+  `nevar-api` #129, `nevar-mail` #1425, `mbernier.com` #348, `nevar.io` #409 and `nevar-validator` #7 on
+  `ci/ubicloud-runners`, and `nevar-plan` #178 on `ci/ubicloud-runners-v2`, all under `bernierllc/`, with
+  the head in that same repo (no fork). A later PR from the same branch name is not on the list;
+- the check is an authenticated Actions job of this PR (the provenance proof above) with conclusion
+  `FAILURE`, zero steps in the jobs API, and at least one annotation, every one the exact GitHub billing-refusal
+  message. Cancelled, timed-out, started or differently-failed checks are never waived, and neither is
+  a status context;
+- every attempt of a same-named job in this PR's runs of that workflow also ran zero steps, so a refused
+  rerun never hides an earlier real failure.
+
+`--admin` and `--auto` stay blocked, and every other check must still pass its normal rule. A waived check
+that a ruleset requires counts as satisfied; a required check that is missing still blocks.
+
+Each waived check comes back as a `WAIVED billing-failed check …` line in the hook's `additionalContext` on the
+allowed merge (not plain stdout). The cop logs every line on nevar-platform-ops issue 463 and on the ACK log
+(issue 384 there), with the PR, head sha and run id.
+
+Retirement (owner: the AEC traffic cop, tracked on ask#463): once the six PRs have merged, delete `NOT_GREEN_PRS`,
+`NOT_GREEN_REASON`, `NOT_GREEN_BASE`, `BILLING_ANNOTATION`, `waiver_sha`, `waiver_applies`, `billing_failure`,
+the `waive` argument and `waived` handling in `not_green`, the marker wiring at the merge call site, this section,
+the 1.9.0 tests, and the `waive=None` in the parity-test stub. A merged PR cannot be merged again, so until then
+the code is inert.
 
 **Identity in every mode:** with or without the file, a rollup entry joins the newest-run collapse only when
 its check run is the Actions job it claims (above). A check run that copies a real job's details URL makes

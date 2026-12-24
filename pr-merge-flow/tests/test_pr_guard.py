@@ -140,7 +140,8 @@ ACTIONS_APP = 15368
 
 def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(), owners=None, titles=None,
         branches=None, host="github.com", calls=None, check_runs=None, cr=None, policy=NOT_FOUND, rules=(),
-        protection=NOT_PROTECTED, base="main", pulls=None, fresh=_R(0, "guard check fresh")):
+        protection=NOT_PROTECTED, base="main", pulls=None, fresh=_R(0, "guard check fresh"),
+        steps=None, annotations=None, head_ref="feat", extra_jobs=None, head_repo="o/r"):
     """`gh pr view` returns the rollup for PR o/r#5 (head branch feat); `gh api .../actions/runs` resolves
     each run id to its workflow file. By default a run's path follows its workflowName; `paths` overrides
     it per run id (None = the API does not list that run), `events` the event, `owners` its pull_requests
@@ -166,6 +167,10 @@ def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(),
                 calls.append(args)
         if args[:2] == ["gh", "api"] and api_rc:
             return _R(api_rc, "", "boom")
+        if args[:2] == ["gh", "api"] and path.startswith("repos/o/r/actions/jobs/"):  # a job's steps (billing waiver)
+            return _jq(args, {"steps": [{"name": "s"}] * (steps or {}).get(path.rpartition("/")[2], 0)}, 0)
+        if args[:2] == ["gh", "api"] and path.endswith("/annotations"):  # a check run's annotations (billing waiver)
+            return _jq(args, [{"message": m} for m in (annotations or {}).get(path.split("/")[-2], [])], 0)
         if args[:2] == ["gh", "api"] and ("/check-runs" in path or "/check-suites" in path):
             app_q = path.partition("check-suites?app_id=")[2].partition("&")[0]
             assert path in (f"repos/o/r/commits/{HEAD_SHA}/check-runs?filter=all&per_page=100",
@@ -214,9 +219,11 @@ def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(),
             return fresh
         if args[:2] == ["gh", "api"] and "/jobs?" in path:
             run_id = re.search(r"/runs/(\d+)/jobs", path).group(1)
-            jobs = [{"id": int(m.group(2)), "name": e.get("name"), "conclusion": e.get("conclusion") or None}
+            jobs = [{"id": int(m.group(2)), "name": e.get("name"), "conclusion": e.get("conclusion") or None,
+                     "steps": [{"name": "s"}] * (steps or {}).get(m.group(2), 0)}
                     for e in rollup or [] if id(e) not in {id(f) for f in forged}
                     and (m := g.RUN_ID.search(e.get("detailsUrl") or "")) and m.group(1) == run_id]
+            jobs += (extra_jobs or {}).get(run_id, [])  # earlier attempts of a job: {"id","name","conclusion","steps"}
             return _jq(args, {"jobs": jobs}, api_rc)
         if args[:2] == ["gh", "api"]:
             assert f"head_sha={HEAD_SHA}" in path, args
@@ -228,12 +235,12 @@ def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(),
             rows.update(paths or {})
             out = [{"id": int(i) if i.isdigit() else i, "path": pth, "event": (events or {}).get(i, "pull_request"),
                     "pull_requests": [{"number": n} for n in (owners or {}).get(i, [5])],
-                    "display_title": (titles or {}).get(i, "feat: x"), "head_branch": (branches or {}).get(i, "feat"),
+                    "display_title": (titles or {}).get(i, "feat: x"), "head_branch": (branches or {}).get(i, head_ref),
                     "head_repository": {"full_name": "o/r"}} for i, pth in rows.items() if pth]
             return _jq(args, {"workflow_runs": out}, api_rc)
         return _R(rc, json.dumps({"statusCheckRollup": rollup, "headRefOid": HEAD_SHA, "number": 5,
-                                  "url": f"https://{host}/o/r/pull/5", "headRefName": "feat",
-                                  "headRepository": {"nameWithOwner": "o/r"}, "baseRefName": base}), err)
+                                  "url": f"https://{host}/o/r/pull/5", "headRefName": head_ref,
+                                  "headRepository": {"nameWithOwner": head_repo}, "baseRefName": base}), err)
     return run
 
 _run = g.subprocess.run
@@ -1764,4 +1771,113 @@ for c in more_fine:
 for c in ["gh pr merge 5 -R o/r --subject \"$X GH_REPO\"", "gh pr merge 5 -R o/r --body \"$(export GH_REPO=a/b)\"",
           "gh pr merge 5 -R o/r --subject 'a' ; export GH_REPO=x/y"]:
     assert g.selector_risk(c), c
+# ---- 1.9.0: not-green-ok waives GitHub's billing refusals on the ask#463 PRs, nothing else ----
+assert g.NOT_GREEN_PRS == {(f"bernierllc/{r}", n, "ci/ubicloud-runners")
+                           for r, n in (("nevar-api", 129), ("nevar-mail", 1425), ("mbernier.com", 348),
+                                        ("nevar.io", 409), ("nevar-validator", 7))} \
+    | {("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2")}
+assert g.NOT_GREEN_BASE == "staging"
+assert g.BILLING_ANNOTATION.startswith("The job was not started because recent account payments have failed")
+_real_prs, g.NOT_GREEN_PRS = g.NOT_GREEN_PRS, frozenset({("o/r", 5, "ci/ubicloud-runners")})
+BR = "ci/ubicloud-runners"
+MARK = f"# not-green-ok: {g.NOT_GREEN_REASON} {HEAD_SHA}"
+WAIVE = f"{PIN} {MARK}"
+BILL = [g.BILLING_ANNOTATION]
+def jid(e):
+    return g.RUN_ID.search(e["detailsUrl"]).group(2)
+def waive(rollup, notes=None, cmd=WAIVE, bill=True, **kw):
+    kw.setdefault("head_ref", BR)
+    kw.setdefault("base", "staging")
+    if bill:
+        kw.setdefault("annotations", {jid(e): BILL for e in rollup if e.get("conclusion") == "FAILURE"})
+    return guard(rollup, notes, cmd=cmd, **kw)
+def blocked(m, *words):
+    assert m and m.startswith("Blocked: checks are not all green") and all(w in m for w in words), m
+
+assert g.waiver_sha(MARK) == HEAD_SHA
+assert g.waiver_sha(f"{MARK}\n{MARK}") == HEAD_SHA
+assert g.waiver_sha(f"{MARK}\n# not-green-ok: {g.NOT_GREEN_REASON} {'b' * 40}") is None  # two shas: ambiguous
+for bad_marker in ["# not-green-ok: ask#999 8013193245 8016600761 " + HEAD_SHA, f"# not-green-ok: ask#463 8013193245 {HEAD_SHA}",
+                   f"# not-green-ok: {g.NOT_GREEN_REASON} abc1234", f"# not-green-ok: {g.NOT_GREEN_REASON}",
+                   f"# not-green-ok: {g.NOT_GREEN_REASON} {HEAD_SHA} and more", f"echo '{MARK}'",
+                   f"echo x\n  {MARK[2:]}"]:
+    assert g.waiver_sha(bad_marker) is None, bad_marker
+
+bill_gate = ck("Review Gate", "FAILURE", wf="Review Gate")
+bill_nsync = ck("Notion Sync", "FAILURE", wf="Notion Sync")
+good = ck("Test & Build")
+# Accept: every red check is a billing refusal on a listed PR at the marked, pinned, live head. Each is logged.
+notes = []
+assert waive([good, bill_gate, bill_nsync], notes) is None
+assert len(notes) == 2 and all(n.startswith("WAIVED billing-failed check ") and HEAD_SHA in n for n in notes), notes
+assert f"(run {rid(bill_gate)}," in notes[0] and "Review Gate" in notes[0], notes
+# ...also when the failed check is a required one (the ruleset names Review Gate), but a missing required check still blocks.
+assert waive([good, bill_gate], policy=EMPTY, rules=RULESET_GATE) is None
+blocked(waive([good], policy=EMPTY, rules=RULESET_GATE), "required check Review Gate is MISSING")
+# The same rollup without the marker, or with it aimed at another sha, blocks exactly as before.
+blocked(waive([good, bill_gate], cmd=PIN), "Review Gate: FAILURE")
+other = "b" * 40
+blocked(waive([good, bill_gate], cmd=f"{PIN} # not-green-ok: {g.NOT_GREEN_REASON} {other}"), "Review Gate: FAILURE")
+blocked(waive([good, bill_gate], cmd=f"gh pr merge 5 --squash --match-head-commit {other} # not-green-ok: {g.NOT_GREEN_REASON} {other}"),
+        "Review Gate: FAILURE")  # marker and pin agree, the PR's live head is another sha
+blocked(waive([good, bill_gate], cmd=f"{PIN} # not-green-ok: ask#999 8013193245 8016600761 {HEAD_SHA}"), "Review Gate: FAILURE")
+blocked(waive([good, bill_gate], cmd=f"{PIN} --body '{MARK}'"), "Review Gate: FAILURE")  # quoted text is not a comment
+# Only the listed PRs: another head ref, another repo, a fork branch, another host.
+blocked(waive([good, bill_gate], head_ref="feat"), "Review Gate: FAILURE")
+blocked(waive([good, bill_gate], head_ref="ci/ubicloud-runners-v2"), "Review Gate: FAILURE")
+blocked(waive([good, bill_gate], host="ghe.example.com"), "Review Gate: FAILURE")
+blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")  # the pinned PRs go into staging
+blocked(waive([good, bill_gate], head_repo="u/r"), "Review Gate: FAILURE")  # a fork's branch of the same name
+g.NOT_GREEN_PRS = frozenset({("o/other", 5, BR)})
+blocked(waive([good, bill_gate]), "Review Gate: FAILURE")
+g.NOT_GREEN_PRS = frozenset({("o/r", 6, BR)})  # a later PR from the same branch name is not the approved one
+blocked(waive([good, bill_gate]), "Review Gate: FAILURE")
+g.NOT_GREEN_PRS = frozenset({("o/r", 5, BR)})
+blocked(waive([good, bill_gate], cmd=f"gh pr merge 5 --squash --match-head-commit {other} {MARK}"), "Review Gate: FAILURE")  # marker is the live head, the pin is not
+# Marker forms: a heredoc body, a second different marker with the pin given twice, a marker only in a heredoc.
+assert "run the merge on its own" in waive([good, bill_gate], cmd=f"{PIN} --body-file - <<EOF\n{MARK}\nEOF")  # refused before any waiver
+assert g.waiver_sha(f"cat <<EOF\n{MARK}\nEOF") is None  # and a heredoc line is no comment
+blocked(waive([good, bill_gate], cmd=f"{PIN} {MARK}\n# not-green-ok: {g.NOT_GREEN_REASON} {other}"), "Review Gate: FAILURE")
+# A refused rerun never hides a real failure: an earlier attempt of the same job that ran steps blocks the waiver.
+rr = rid(bill_gate)
+blocked(waive([good, bill_gate], extra_jobs={rr: [{"id": 777, "name": "Review Gate", "conclusion": "failure", "steps": [{"name": "s"}]}]}),
+        "Review Gate: FAILURE")
+assert waive([good, bill_gate], extra_jobs={rr: [{"id": 778, "name": "Review Gate", "conclusion": "failure", "steps": []}]}) is None
+assert waive([good, bill_gate], extra_jobs={rr: [{"id": 779, "name": "Other job", "conclusion": "success", "steps": [{"name": "s"}]}]}) is None
+# ...also when the earlier attempt is a different run of the same workflow on this PR (a newer run superseded it).
+_old = "5550001"
+_oldjob = {_old: [{"id": 780, "name": "Review Gate", "conclusion": "failure", "steps": [{"name": "s"}]}]}
+_oldwf = {_old: ".github/workflows/review-gate.yml"}
+blocked(waive([good, bill_gate], paths=_oldwf, extra_jobs=_oldjob), "Review Gate: FAILURE")
+_oldjob[_old][0]["steps"] = []  # the older run was a refusal too: still waived
+assert waive([good, bill_gate], paths=_oldwf, extra_jobs=_oldjob) is None
+# A job that ran steps costs one lookup, not three (the annotations call is skipped).
+_calls = []
+waive([good, bill_gate], steps={jid(bill_gate): 2}, calls=_calls)
+assert not any(str(x).endswith("/annotations") for c in _calls for x in c), _calls
+# Only that exact failure: steps ran, other or extra or missing annotation text, another conclusion, another app.
+blocked(waive([good, bill_gate], steps={jid(bill_gate): 2}), "Review Gate: FAILURE")
+blocked(waive([good, bill_gate], annotations={jid(bill_gate): ["Process completed with exit code 1."]}), "Review Gate: FAILURE")
+blocked(waive([good, bill_gate], annotations={jid(bill_gate): BILL + ["Process completed with exit code 1."]}), "Review Gate: FAILURE")
+blocked(waive([good, bill_gate], annotations={jid(bill_gate): [g.BILLING_ANNOTATION.rstrip(".") + "."]}), "Review Gate: FAILURE")
+blocked(waive([good, bill_gate], annotations={jid(bill_gate): []}), "Review Gate: FAILURE")
+for concl in ("CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"):
+    e = ck("Review Gate", concl, wf="Review Gate")
+    blocked(waive([good, e], annotations={jid(e): BILL}), f"Review Gate: {concl}")
+forged = ck("Review Gate", "FAILURE", wf="Review Gate")
+forged["_app"] = 4242  # same name and job URL, published by another app that holds checks:write
+blocked(waive([good, forged], annotations={jid(forged): BILL}), "Review Gate: FAILURE")
+# One unwaivable check blocks the whole merge, and the waivable ones are not reported as waived.
+real_red = ck("Test & Build", "FAILURE")
+notes = []
+blocked(waive([bill_gate, real_red], notes, annotations={jid(bill_gate): BILL}), "Test & Build: FAILURE")
+assert notes == [], notes
+# A lookup that fails waives nothing; --admin and --auto stay blocked; a status context is never waived.
+blocked(waive([good, bill_gate], api_rc=1), "Review Gate: FAILURE")
+assert "never bypass" in waive([good, bill_gate], cmd=f"{PIN} --admin {MARK}")
+assert "never `--auto`" in waive([good, bill_gate], cmd=f"{PIN} --auto {MARK}")
+blocked(waive([good, {"context": "ci/x", "state": "FAILURE"}]), "ci/x: FAILURE")
+g.NOT_GREEN_PRS = _real_prs
+# Retired or not listed: with the real list, the o/r test PR gets no waiver at all.
+blocked(waive([good, bill_gate]), "Review Gate: FAILURE")
 print("ok")

@@ -1061,9 +1061,68 @@ def advisory_path(h, e, required_names):
     return next((p for n, p, ev in ADVISORY_CHECKS if e.get("name") == n and h.prov(e) == (p, ev)), None)
 
 
-def not_green(ref, repo="", cwd=None, notes=None, seen=None):
+# Temporary, narrow waiver for checks that GitHub never started because the account's billing failed (nevar-platform-ops
+# ask#463). Matt approved it for the ci/ubicloud-runners PR of each repo below only (comment 8013193245, decision
+# 8016600761 "A is my decision."). Retire it: delete this block, waiver_sha, waiver_applies, billing_failure and the
+# `waive` argument of not_green once those PRs have merged.
+NOT_GREEN_REASON = "ask#463 8013193245 8016600761"
+NOT_GREEN_BASE = "staging"
+NOT_GREEN_PRS = frozenset({("bernierllc/nevar-api", 129, "ci/ubicloud-runners"),
+                           ("bernierllc/nevar-mail", 1425, "ci/ubicloud-runners"),
+                           ("bernierllc/mbernier.com", 348, "ci/ubicloud-runners"),
+                           ("bernierllc/nevar.io", 409, "ci/ubicloud-runners"),
+                           ("bernierllc/nevar-validator", 7, "ci/ubicloud-runners"),
+                           ("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2")})  # (repo, PR number, head branch)
+BILLING_ANNOTATION = ("The job was not started because recent account payments have failed or your spending limit "
+                      "needs to be increased. Please check the 'Billing & plans' section in your settings")
+
+
+def waiver_sha(cmd):
+    """The head sha of a real `# not-green-ok: <NOT_GREEN_REASON> <40-hex sha>` comment, else None. Several
+    different shas are ambiguous and waive nothing."""
+    shas = {m.group(1) for c in shell_comments(cmd)
+            if (m := re.fullmatch(rf"#\s*not-green-ok:\s*{re.escape(NOT_GREEN_REASON)}\s+([0-9a-f]{{40}})\s*", c))}
+    return shas.pop() if len(shas) == 1 else None
+
+
+def waiver_applies(view, sha):
+    """True when this PR is one of NOT_GREEN_PRS (same-repo branch into NOT_GREEN_BASE on github.com) and sha is
+    its live head."""
+    m = PR_URL.fullmatch(view.get("url") or "")
+    return bool(m and m.group(1) == "github.com" and sha and view.get("headRefOid") == sha
+                and (m.group(2), view.get("number"), view.get("headRefName")) in NOT_GREEN_PRS
+                and view.get("baseRefName") == NOT_GREEN_BASE
+                and (view.get("headRepository") or {}).get("nameWithOwner") == m.group(2))
+
+
+def billing_failure(h, e):
+    """True when e is an authenticated Actions job of this PR that GitHub refused to start for billing: conclusion
+    failure, no steps, and only the billing annotation. prov() proves the job is this PR's own, published by the
+    Actions app (a third-party check run cannot forge the annotation). The collapse shows only a job's latest attempt,
+    so every attempt of a same-named job in this PR's runs of that workflow must also have run no steps: a refused
+    rerun never hides a real failure. Any lookup that does not answer is False."""
+    wf = h.prov(e) if check_state(e) == "FAILURE" else None
+    if not wf:
+        return False
+    job = RUN_ID.search(e["detailsUrl"]).group(2)
+    runs = [r for r, w in h.workflows.items() if w == wf]
+    h.deadline = min(h.deadline + PER_RUN_EXTRA_S * (2 + len(runs)), HOOK_END)  # sized per candidate, as for runs_to_look_up
+    if _api_lines(h.view, f"actions/jobs/{job}", ".steps | length", h.cwd, h.deadline) != [0]:
+        return False
+    for run in runs:
+        rows = _api_lines(h.view, f"actions/runs/{run}/jobs?filter=all&per_page=100",
+                          ".jobs[] | [.name, (.steps | length)]", h.cwd, h.deadline)
+        if not rows or any(len(r) != 2 or (r[0] == check_label(e) and r[1] != 0) for r in rows):
+            return False
+    notes = _api_lines(h.view, f"check-runs/{job}/annotations", ".[].message", h.cwd, h.deadline)
+    return bool(notes) and all(n == BILLING_ANNOTATION for n in notes)
+
+
+def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None):
     """Return '' when the PR's checks allow a merge, else a description of why not. seen, when given, gets the
     PR view and its Head, for the checks that run after this one on the same merge (stale_guard).
+    waive is the pinned head sha from a `# not-green-ok` comment: it waives billing_failure checks, and only on a
+    PR in NOT_GREEN_PRS whose live head is waive (waiver_applies).
 
     Without .github/required-checks.json on the default branch, every check must be green. With it,
     required checks (policy file, rulesets, classic protection) must be present, pinned and SUCCESS, and
@@ -1140,6 +1199,8 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None):
         newest = max(run_start[k] for k in runs)
         latest += [e for k, es in runs.items() if run_start[k] == newest for e in es]
     bad = [e for e in latest if not green(e)]
+    waived = [e for e in bad if billing_failure(h, e)] if waive and waiver_applies(view, waive) else []
+    bad = [e for e in bad if not any(e is w for w in waived)]
     required, why = read_policy(h)
     req_lines, advisory = [], []
     if required is not None or why:  # opted in (or the file is unreadable): requirements and advisory list
@@ -1154,7 +1215,8 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None):
             matches = [e for e in latest if check_label(e) == name and h.satisfies(e, pin)]
             if not matches:
                 req_lines.append(f"required check {name} is MISSING on {h.sha}")
-            req_lines += [f"required check {name} is {check_state(e)} on {h.sha}" for e in matches if not required_ok(e)]
+            req_lines += [f"required check {name} is {check_state(e)} on {h.sha}" for e in matches
+                          if not required_ok(e) and not any(e is w for w in waived)]
         names = {n for n, _ in req}
         advisory = [(e, p) for e in bad if (p := advisory_path(h, e, names))]
         if h.failed:  # any lookup that did not resolve turns the exemption off (never "none required")
@@ -1166,7 +1228,8 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None):
         return OUT_OF_TIME
     if not bad and not req_lines:
         if notes is not None:
-            notes += adv_lines
+            notes += adv_lines + [f"WAIVED billing-failed check {check_label(e)} (run {RUN_ID.search(e['detailsUrl']).group(1)}, "
+                                  f"head {h.sha}) under not-green-ok {NOT_GREEN_REASON}: log it on ask#463" for e in waived]
         return ""
     return "; ".join(filter(None, [", ".join(f"{check_label(e)}: {check_state(e)}" for e in bad), *req_lines,
                                    *adv_lines, *(f"required-check lookup unavailable: {s} {w}; using the all-green rule"
@@ -1545,7 +1608,8 @@ def _check(cmd, cwd, notes=None):
             continue
         heads = [t.partition("=")[2] for t in toks if t.partition("=")[0] == "--match-head-commit"]
         seen = {}
-        why = not_green(ref, repo, d, notes, seen)
+        marker = waiver_sha(cmd)
+        why = not_green(ref, repo, d, notes, seen, marker if heads[-1] == marker else None)
         if why:
             return (f"Blocked: checks are not all green for {ref or 'this branch'} ({why}): "
                     "wait for them (`gh pr checks <n> --watch --fail-fast` in the background) or fix the red "
