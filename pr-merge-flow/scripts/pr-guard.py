@@ -1144,10 +1144,10 @@ def billing_failure(h, e):
 # t3-thread://v2/1c0b8f40-397d-471a-b754-95f25be35d88/mcp:launch:9eebc4ffcf9961cdfeab6912a664bdc48360b24a2470245f26c5ac7715e3e09b).
 # It waives only the check named `doctor` of review-gate-doctor.yml, and only when it carries the billing signature
 # (billing_failure) and is required by no source. A moved head waives nothing. Retire with the ask#463 waiver
-# (same NOT_GREEN_UNTIL): delete this block, doctor_sha, the `doctor` argument of not_green and its branch in _check.
+# (same NOT_GREEN_UNTIL): delete this block, doctor_sha, the `doctor` argument of not_green (with its doc_waived lines) and its branch in _check.
 DOCTOR_WAIVER_REASON = "doctor-only"
 DOCTOR_CHECK, DOCTOR_WORKFLOW, DOCTOR_EVENT = ADVISORY_CHECKS[0]
-DOCTOR_WAIVER_PRS = {  # (repo, PR number) -> the full head sha Matt named
+DOCTOR_WAIVER_PRS = {  # (repo, PR number) -> its full head sha (#8 and #410: approved once green; the AEC cop checked)
     ("bernierllc/nevar-mail", 1430): "89fc888ebfdb1b1ef2f18a482312b086e3dc97c8",
     ("bernierllc/nevar-mail", 1379): "b67d082d17e947231b5e29c05113bb9853ddc59c",
     ("bernierllc/nevar-mail", 1382): "3d199af47b0d3bbcc99e75f3e304048d8cc6f573",

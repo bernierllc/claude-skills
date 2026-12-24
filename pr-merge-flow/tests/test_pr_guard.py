@@ -2170,6 +2170,21 @@ blocked(dwaive([good, dred()], protection=dict(_cl, contexts=["doctor"], checks=
 blocked(dwaive([good, dred()], policy=_gh_error(500, "boom")), "doctor: FAILURE")  # an unreadable policy fails closed
 blocked(dwaive([good, dred()], policy="not json"), "doctor: FAILURE")
 blocked(dwaive([good, dred()], api_rc=1), "doctor: FAILURE")
+blocked(dwaive([good, dred()], rules=_gh_error(500, "boom")), "doctor: FAILURE")  # only the rules lookup failed
+blocked(dwaive([good, dred()], protection=_gh_error(500, "boom")), "doctor: FAILURE")  # only classic protection failed
+# Refuse: only the job named doctor is waived, even in the doctor workflow and with the billing signature.
+_d3, _l3 = dred(), ck("lint", "FAILURE", wf="Review Gate Doctor")
+blocked(dwaive([good, _d3, _l3], annotations={jid(_d3): BILL, jid(_l3): BILL}), "lint: FAILURE")
+# doctor_applies on its own: the run-provenance check already refuses a fork's jobs, so pin each clause directly.
+_v = {"url": "https://github.com/o/r/pull/5", "number": 5, "headRefOid": HEAD_SHA, "baseRefName": "staging",
+      "headRepository": {"nameWithOwner": "o/r"}}
+assert g.doctor_applies(_v, HEAD_SHA)
+assert not g.doctor_applies(dict(_v, headRepository={"nameWithOwner": "u/r"}), HEAD_SHA)  # a fork's branch
+assert not g.doctor_applies(dict(_v, headRepository=None), HEAD_SHA)
+assert not g.doctor_applies(dict(_v, headRefOid=other), HEAD_SHA)  # the live head moved
+assert not g.doctor_applies(dict(_v, baseRefName="main"), HEAD_SHA)
+assert not g.doctor_applies(dict(_v, url="https://ghe.example.com/o/r/pull/5"), HEAD_SHA)
+assert not g.doctor_applies(_v, None)
 # Refuse: --admin (the doctor marker unlocks nothing there), both markers together, --auto, not stand-alone.
 assert "never takes --admin" in dwaive([good, dred()], cmd=f"{PIN} --admin\n{DM}")
 assert "never takes --admin" in dwaive([good, dred()], cmd=f"{PIN} --admin\n{DM}", rules=OPEN_RULES)
