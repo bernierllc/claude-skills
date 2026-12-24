@@ -1844,6 +1844,13 @@ blocked(waive([good, bill_gate], extra_jobs={rr: [{"id": 777, "name": "Review Ga
         "Review Gate: FAILURE")
 assert waive([good, bill_gate], extra_jobs={rr: [{"id": 778, "name": "Review Gate", "conclusion": "failure", "steps": []}]}) is None
 assert waive([good, bill_gate], extra_jobs={rr: [{"id": 779, "name": "Other job", "conclusion": "success", "steps": [{"name": "s"}]}]}) is None
+# ...also when the earlier attempt is a different run of the same workflow on this PR (a newer run superseded it).
+_old = "5550001"
+_oldjob = {_old: [{"id": 780, "name": "Review Gate", "conclusion": "failure", "steps": [{"name": "s"}]}]}
+_oldwf = {_old: ".github/workflows/review-gate.yml"}
+blocked(waive([good, bill_gate], paths=_oldwf, extra_jobs=_oldjob), "Review Gate: FAILURE")
+_oldjob[_old][0]["steps"] = []  # the older run was a refusal too: still waived
+assert waive([good, bill_gate], paths=_oldwf, extra_jobs=_oldjob) is None
 # A job that ran steps costs one lookup, not three (the annotations call is skipped).
 _calls = []
 waive([good, bill_gate], steps={jid(bill_gate): 2}, calls=_calls)
