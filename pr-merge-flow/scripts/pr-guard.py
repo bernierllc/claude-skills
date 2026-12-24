@@ -1622,7 +1622,8 @@ def _check(cmd, cwd, notes=None):
         if repo is None:
             return ("Blocked: can't parse this merge (a short-flag cluster such as `-dR x` or `-st 5`). "
                     "Spell each flag separately and pass the repo as a standalone `-R owner/repo`.")
-        if flag_on(toks, ("--admin",)) and not waiver_sha(cmd):  # the ADMIN_RULESETS exception is vetted after the lookups
+        # The ADMIN_RULESETS exception is vetted after the lookups; a `--disable-auto` call skips those, so it gets none.
+        if flag_on(toks, ("--admin",)) and (not waiver_sha(cmd) or flag_on(toks, ("--disable-auto",))):
             return "Blocked: never bypass required checks with --admin; fix the red check or ask Matt."
 
         if flag_on(toks, ("--auto",)):
@@ -1641,7 +1642,7 @@ def _check(cmd, cwd, notes=None):
     if calls and not merge_alone(cmd):
         return RUN_ALONE
     for d, ref, toks, repo in calls:
-        # merges nothing: cancels an enabled auto-merge (--admin/--auto blocked above). Only when on:
+        # merges nothing: cancels an enabled auto-merge (--auto, and --admin alongside it, blocked above). Only when on:
         # `--disable-auto=false` leaves the option off, so that call merges and takes the full checks.
         if flag_on(toks, ("--disable-auto",)):
             continue

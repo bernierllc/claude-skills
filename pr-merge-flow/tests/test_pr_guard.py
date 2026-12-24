@@ -1939,6 +1939,23 @@ g.ADMIN_RULESETS = {("o/r", 5, BR): ADMIN_RID}
 # --auto stays blocked, with the marker or without, and --admin never rides in a merge that is not the only command.
 assert "never `--auto`" in admin(cmd=f"{PIN} --admin --auto\n{MARK}")
 assert "run the merge on its own" in admin(cmd=f"echo hi && {PIN} --admin\n{MARK}")
+# --disable-auto merges nothing and skips the lookups, so it never carries --admin (even with a well-formed marker).
+refused(admin(cmd=f"{PIN} --admin --disable-auto\n{MARK}"))
+refused(admin(cmd=f"{PIN} --admin --disable-auto=true\n{MARK}"))
+# A lookup the time limit cuts short refuses too, whichever of the three it is.
+for _hit in ("rules/branches/", "/protection", "/rulesets/"):
+    _inner = _gh(rollup=[good, bill_gate], head_ref=BR, base="staging", rules=OPEN_RULES,
+                 annotations={jid(bill_gate): BILL})
+    def _run_cut_admin(args, *a, _inner=_inner, _hit=_hit, **k):
+        if args[:2] == ["gh", "api"] and _hit in next(x for x in args if x.startswith("repos/")):
+            raise g.subprocess.TimeoutExpired(args, k.get("timeout", 15))
+        return _inner(args, *a, **k)
+    g.subprocess.run = _run_cut_admin
+    try:
+        _m = g.check(ADMIN, "/r")
+    finally:
+        g.subprocess.run = _run
+    refused(_m, "could not")
 # The checks that --admin skips are still checked: a real red check blocks it as it blocks a plain merge.
 blocked(admin([bill_gate, real_red], annotations={jid(bill_gate): BILL}), "Test & Build: FAILURE")
 # Mock validation: against bodies recorded from the real API the guard reads the window as closed, and the same

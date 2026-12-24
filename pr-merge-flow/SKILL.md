@@ -266,8 +266,9 @@ gh pr merge <n> -R bernierllc/<repo> --squash --match-head-commit <sha> --admin
 # not-green-ok: ask#463 8013193245 8016600761 <sha>
 ```
 
-`--admin` is allowed only when every one of these holds; otherwise it gets the old "never bypass required checks
-with --admin" block, naming the missing condition:
+`--admin` is allowed only when every one of these holds. With no marker it gets the old "never bypass required
+checks with --admin" block; with a marker that does not apply it gets the not-green block (a red check) or the
+same `--admin` block naming the missing condition (an all-green PR, or a window, ruleset or protection lookup):
 - the not-green waiver above applied and waived at least one billing-failed check (an all-green PR merges the plain way);
 - the PR is in `ADMIN_RULESETS`: `nevar-api` #129 (ruleset 27286361), `nevar-mail` #1425 (23556242),
   `mbernier.com` #348 (27286363), `nevar.io` #409 (25755114) and `nevar-validator` #7 (29127403), each on
@@ -277,7 +278,11 @@ with --admin" block, naming the missing condition:
 - the ruleset's `current_user_can_bypass` reads exactly `pull_requests_only`, which is the open window.
   `never`, `always`, `exempt`, anything else and any failed or cut-short read mean closed.
 
-`--auto` stays blocked, the merge must still be alone in its command, and the pin and live-head rules are unchanged.
+`--auto` stays blocked (so does `--admin` with `--disable-auto`), the merge must still be alone in its command, and the
+pin and live-head rules are unchanged. Scope: `--admin` skips everything the open window lets the cop's token
+bypass, including the ruleset's `pull_request` rule (approvals, conversation resolution), not only the waived billing
+check. The guard enforces checks and reads one ruleset, so review and thread state rest on the required Review Gate
+check and the traffic cop's live recheck before the merge.
 Each allowed use adds an `ADMIN merge (--admin) …` line to the hook's `additionalContext`; the cop logs it on issue 463.
 
 Retirement (owner: the AEC traffic cop, tracked on ask#463): once the six PRs have merged, delete `NOT_GREEN_PRS`,
