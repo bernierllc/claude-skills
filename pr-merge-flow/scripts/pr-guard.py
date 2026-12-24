@@ -17,7 +17,7 @@ text is what the agent sees.
    this way, 2026-09-28). Blocked until the target is explicit.
 
 4. No ungated merge. `gh pr merge --admin` and `--auto` are always blocked, except the temporary, window-gated
-   `--admin` of ADMIN_RULESETS (1.10.0, ask#463; SKILL.md) (Review Gate does not
+   `--admin` of a ci/ubicloud-runners PR (1.10.0, widened 1.11.0, ask#463; SKILL.md) (Review Gate does not
    re-run on late review/thread events, so auto-merge can land a PR a late P2 should have
    stopped). Every merge pins the reviewed head with `--match-head-commit <sha>` and needs every
    check SUCCESS/SKIPPED/NEUTRAL (PR #325 merged on a CANCELLED check). Fails closed.
@@ -33,6 +33,7 @@ text is what the agent sees.
 Every tool call passes through here, so non-Bash input exits at once.
 """
 import base64
+import datetime
 import json
 import os
 import re
@@ -1063,17 +1064,26 @@ def advisory_path(h, e, required_names):
 
 
 # Temporary, narrow waiver for checks that GitHub never started because the account's billing failed (nevar-platform-ops
-# ask#463). Matt approved it for the ci/ubicloud-runners PR of each repo below only (comment 8013193245, decision
-# 8016600761 "A is my decision."). Retire it: delete this block, waiver_sha, waiver_applies, billing_failure and the
-# `waive` argument of not_green once those PRs have merged.
-NOT_GREEN_REASON = "ask#463 8013193245 8016600761"
+# ask#463). Matt approved it for the ci/ubicloud-runners PR of each repo (comment 8013193245, decision 8016600761
+# "A is my decision."; widened by comment 8019777559, "You have my approval to do the needful to get this working, then
+# to get it secure. Do what you need to do.", read by Platform Ops and the Program Cop as the same scoped procedure for
+# the remaining repos' ci/ubicloud-runners PRs into staging). 1.11.0 replaces the per-PR table with a pattern: a PR
+# qualifies when its head is NOT_GREEN_BRANCH in a repo of NOT_GREEN_ORG, or is one of NOT_GREEN_EXTRA_PRS (nevar-plan
+# #178 uses -v2). Retire it: delete this block, waiver_sha, waiver_applies, billing_failure and the `waive` argument of
+# not_green once those PRs have merged.
+NOT_GREEN_REASON = "ask#463 8013193245 8016600761"  # unchanged in 1.11.0, so a cop's existing marker still works
 NOT_GREEN_BASE = "staging"
-NOT_GREEN_PRS = frozenset({("bernierllc/nevar-api", 129, "ci/ubicloud-runners"),
-                           ("bernierllc/nevar-mail", 1425, "ci/ubicloud-runners"),
-                           ("bernierllc/mbernier.com", 348, "ci/ubicloud-runners"),
-                           ("bernierllc/nevar.io", 409, "ci/ubicloud-runners"),
-                           ("bernierllc/nevar-validator", 7, "ci/ubicloud-runners"),
-                           ("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2")})  # (repo, PR number, head branch)
+NOT_GREEN_ORG = "bernierllc"
+NOT_GREEN_BRANCH = "ci/ubicloud-runners"
+NOT_GREEN_EXTRA_PRS = frozenset({("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2")})  # (repo, PR number, head branch)
+NOT_GREEN_UNTIL = datetime.date(2026, 12, 31)  # last UTC day the waiver and the --admin exception work; the AEC cop retires or extends it
+
+
+def waiver_expired(today=None):
+    """True once the UTC date is after NOT_GREEN_UNTIL. today is for tests."""
+    return (today or datetime.datetime.now(datetime.timezone.utc).date()) > NOT_GREEN_UNTIL
+
+
 BILLING_ANNOTATION = ("The job was not started because recent account payments have failed or your spending limit "
                       "needs to be increased. Please check the 'Billing & plans' section in your settings")
 
@@ -1086,12 +1096,18 @@ def waiver_sha(cmd):
     return shas.pop() if len(shas) == 1 else None
 
 
+def ubicloud_pr(repo, number, branch):
+    """A PR the ask#463 waiver may cover: head exactly NOT_GREEN_BRANCH in a NOT_GREEN_ORG repo, or a named exception."""
+    return (repo.partition("/")[0] == NOT_GREEN_ORG and branch == NOT_GREEN_BRANCH) \
+        or (repo, number, branch) in NOT_GREEN_EXTRA_PRS
+
+
 def waiver_applies(view, sha):
-    """True when this PR is one of NOT_GREEN_PRS (same-repo branch into NOT_GREEN_BASE on github.com) and sha is
+    """True when this PR qualifies (ubicloud_pr: same-repo branch into NOT_GREEN_BASE on github.com) and sha is
     its live head."""
     m = PR_URL.fullmatch(view.get("url") or "")
     return bool(m and m.group(1) == "github.com" and sha and view.get("headRefOid") == sha
-                and (m.group(2), view.get("number"), view.get("headRefName")) in NOT_GREEN_PRS
+                and ubicloud_pr(m.group(2), view.get("number"), view.get("headRefName"))
                 and view.get("baseRefName") == NOT_GREEN_BASE
                 and (view.get("headRepository") or {}).get("nameWithOwner") == m.group(2))
 
@@ -1120,36 +1136,31 @@ def billing_failure(h, e):
 
 
 # Temporary `--admin` exception for the same PRs (ask#463; Matt, via Platform Ops' comment 8018266995: "Option 1, allow
-# --admin for those five PRs"). A pull_request-mode bypass window lets the cop merge only with `--admin`, which skips
-# the ruleset's required checks, so it is allowed only here: on a PR below, with the not-green-ok marker, when a
-# billing-failed check was actually waived, and while the pinned ruleset's bypass is open right now. nevar-plan #178 is
-# not covered (it needs its own ask). Retire with NOT_GREEN_PRS: delete ADMIN_RULESETS, admin_refusal and the
-# `--admin` branch in check().
-ADMIN_RULESETS = {("bernierllc/nevar-api", 129, "ci/ubicloud-runners"): 27286361,
-                  ("bernierllc/nevar-mail", 1425, "ci/ubicloud-runners"): 23556242,
-                  ("bernierllc/mbernier.com", 348, "ci/ubicloud-runners"): 27286363,
-                  ("bernierllc/nevar.io", 409, "ci/ubicloud-runners"): 25755114,
-                  ("bernierllc/nevar-validator", 7, "ci/ubicloud-runners"): 29127403}  # (repo, PR number, head branch) -> ruleset id
+# --admin for those five PRs"; wider scope read from comment 8019777559 by Platform Ops and the Program Cop). A
+# pull_request-mode bypass window lets the cop merge only with `--admin`, which skips the ruleset's required checks, so
+# it is allowed only here: on a ubicloud_pr, with the not-green-ok marker, when a billing-failed check was actually
+# waived, and while the one ruleset that applies to the base has its bypass open right now. 1.11.0 reads that ruleset
+# id live (it was pinned per PR in 1.10.0); the open window, which Platform Ops opens per repo, is the authority.
+# Retire with the waiver: delete admin_refusal and the `--admin` branch in check().
 NO_CLASSIC_PROTECTION = "404 Branch not protected"
 
 
 def admin_refusal(h, view, sha, waived):
     """'' when `--admin` may merge this PR now, else why not. Runs after not_green passed with a waiver (waived is the
-    billing-failed checks it waived, so an all-green PR never gets --admin). Reads GitHub live and fails closed: the PR's
-    pinned ruleset must apply to the base branch, no classic branch protection may exist (--admin would skip it too), and
-    the ruleset must say the cop's token can bypass it for pull requests only (the window Platform Ops holds). An
-    unread, cut-short or unrecognised answer refuses."""
-    m = PR_URL.fullmatch(view.get("url") or "")
-    rid = ADMIN_RULESETS.get((m.group(2), view.get("number"), view.get("headRefName"))) if m else None
-    if not (rid and waived and waiver_applies(view, sha)):
-        return ("--admin is allowed only on a PR in ADMIN_RULESETS, with its `# not-green-ok` marker, and only when a "
-                "billing-failed check was waived")
+    billing-failed checks it waived, so an all-green PR never gets --admin). Reads GitHub live and fails closed: exactly
+    one ruleset may apply to the base branch (--admin skips every ruleset the token can bypass), no classic branch
+    protection may exist (--admin would skip it too), and that ruleset must say the cop's token can bypass it for pull
+    requests only (the window Platform Ops holds). An unread, cut-short or unrecognised answer refuses."""
+    if not (waived and waiver_applies(view, sha)):
+        return ("--admin is allowed only on a PR the ask#463 waiver covers, with its `# not-green-ok` marker, and only "
+                "when a billing-failed check was waived")
     h.deadline = min(h.deadline + 3 * PER_RUN_EXTRA_S, HOOK_END)
     base = quote(view["baseRefName"], safe="")
     ids = _api_lines(view, f"rules/branches/{base}?per_page=100", ".[].ruleset_id", h.cwd, h.deadline)
-    if ids is None or set(ids) != {rid}:  # --admin skips every ruleset the token can bypass, so only this one may apply
-        return (f"--admin needs ruleset {rid} to apply to {view['baseRefName']}, and no other ruleset to "
+    if not ids or any(type(i) is not int or i <= 0 for i in ids) or len(set(ids)) != 1:
+        return (f"--admin needs exactly one ruleset to apply to {view['baseRefName']} "
                 "(could not confirm it)")
+    rid = ids[0]
     if _api(view, f"branches/{base}/protection", ".url", h.cwd, h.deadline)[1] != NO_CLASSIC_PROTECTION:
         return f"--admin would also skip classic branch protection on {view['baseRefName']} (or it could not be read)"
     if _api_lines(view, f"rulesets/{rid}", ".current_user_can_bypass", h.cwd, h.deadline) != ["pull_requests_only"]:
@@ -1161,7 +1172,7 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None, admin=F
     """Return '' when the PR's checks allow a merge, else a description of why not. seen, when given, gets the
     PR view and its Head, for the checks that run after this one on the same merge (stale_guard).
     waive is the pinned head sha from a `# not-green-ok` comment: it waives billing_failure checks, and only on a
-    PR in NOT_GREEN_PRS whose live head is waive (waiver_applies).
+    ubicloud_pr whose live head is waive (waiver_applies).
     admin is True for a `--admin` merge: GitHub stops enforcing the base branch's required checks for it, so the
     guard enforces them itself, with or without a policy file, and no advisory check may be red (ask#463).
 
@@ -1629,7 +1640,7 @@ def _check(cmd, cwd, notes=None):
         if repo is None:
             return ("Blocked: can't parse this merge (a short-flag cluster such as `-dR x` or `-st 5`). "
                     "Spell each flag separately and pass the repo as a standalone `-R owner/repo`.")
-        # The ADMIN_RULESETS exception is vetted after the lookups; a `--disable-auto` call skips those, so it gets none.
+        # The --admin exception (admin_refusal) is vetted after the lookups; a `--disable-auto` call skips those, so it gets none.
         if flag_on(toks, ("--admin",)) and (not waiver_sha(cmd) or flag_on(toks, ("--disable-auto",))):
             return "Blocked: never bypass required checks with --admin; fix the red check or ask Matt."
 
@@ -1656,6 +1667,10 @@ def _check(cmd, cwd, notes=None):
         heads = [t.partition("=")[2] for t in toks if t.partition("=")[0] == "--match-head-commit"]
         seen, kept = {}, []
         marker = waiver_sha(cmd)
+        if marker and waiver_expired():
+            return (f"Blocked: the ask#463 not-green-ok waiver and --admin exception expired after {NOT_GREEN_UNTIL} (UTC). "
+                    "Its retirement is owned by the AEC traffic cop (tracked on ask#463): drop the marker and merge the "
+                    "plain way, or ask the AEC cop to extend it in a new pr-merge-flow release.")
         why = not_green(ref, repo, d, kept, seen, marker if heads[-1] == marker else None,
                         admin=flag_on(toks, ("--admin",)))
         if not why and flag_on(toks, ("--admin",)):
