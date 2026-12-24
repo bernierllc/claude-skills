@@ -1,7 +1,7 @@
 ---
 name: pr-merge-flow
 description: Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's traffic cop (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.
-version: 1.10.0
+version: 1.11.0
 author: Bernier LLC
 ---
 
@@ -236,10 +236,10 @@ block with no mention of a waiver, so check these when it does not apply (wrong 
 a lookup that failed, an earlier attempt that ran steps, no billing annotation):
 - the marker's reason text is exactly the pinned one, and its sha equals the `--match-head-commit` pin
   and the PR's live head;
-- host `github.com`, and the PR's (repo, PR number, head branch) is on the pinned list, into `staging`:
-  `nevar-api` #129, `nevar-mail` #1425, `mbernier.com` #348, `nevar.io` #409 and `nevar-validator` #7 on
-  `ci/ubicloud-runners`, and `nevar-plan` #178 on `ci/ubicloud-runners-v2`, all under `bernierllc/`, with
-  the head in that same repo (no fork). A later PR from the same branch name is not on the list;
+- host `github.com`, base `staging`, and the PR is a `ubicloud_pr` (1.11.0; 1.9.0 and 1.10.0 pinned six PR numbers): its
+  head branch is exactly `ci/ubicloud-runners` in a repo under `bernierllc/`, or it is the one named exception,
+  `bernierllc/nevar-plan` #178 on `ci/ubicloud-runners-v2`; the head is in that same repo (no fork). Any other head branch
+  name, a `ci/ubicloud-runners-v2` anywhere else, another org and a base other than `staging` are outside it;
 - the check is an authenticated Actions job of this PR (the provenance proof above) with conclusion
   `FAILURE`, zero steps in the jobs API, and at least one annotation, every one the exact GitHub billing-refusal
   message. Cancelled, timed-out, started or differently-failed checks are never waived, and neither is
@@ -254,10 +254,17 @@ Each waived check comes back as a `WAIVED billing-failed check …` line in the 
 allowed merge (not plain stdout). The cop logs every line on nevar-platform-ops issue 463 and on the ACK log
 (issue 384 there), with the PR, head sha and run id.
 
-**Temporary `--admin` exception (1.10.0, ask#463; same marker, five PRs, only while a window is open):** GitHub's
+**Temporary `--admin` exception (1.10.0, widened in 1.11.0, ask#463; same marker, only while a window is open):** GitHub's
 `gh pr merge` is refused under a `pull_request`-mode ruleset bypass unless it carries `--admin`. Matt decided
 ("Option 1, allow --admin for those five PRs",
-https://github.com/bernierllc/nevar-platform-ops/issues/463#issuecomment-8018266995). Platform Ops opens each
+https://github.com/bernierllc/nevar-platform-ops/issues/463#issuecomment-8018266995), and later, after Platform Ops put
+two scope questions to him: "You have my approval to do the needful to get this working, then to get it secure. Do what
+you need to do." (https://github.com/bernierllc/nevar-platform-ops/issues/463#issuecomment-8019777559, comment id
+8019777559). That comment names neither question and picks no option. 1.11.0 follows the narrow reading Platform Ops and
+the Program Cop recorded, which is theirs and not Matt's words: the same scoped procedure for the remaining repos'
+`ci/ubicloud-runners` PRs into `staging` (and `nevar-plan` #178), one per window. Not main promotions, and not a
+widened waiver for a real non-billing failure (`mbernier.com` #348's Dependency Vulnerability Scan stays a block).
+Platform Ops opens each
 window (one bypass actor, at most 15 minutes) and the repo's traffic cop merges inside it. The merge is one
 stand-alone command, with the marker on its own comment line (the trailing-comment form works too):
 
@@ -270,11 +277,12 @@ gh pr merge <n> -R bernierllc/<repo> --squash --match-head-commit <sha> --admin
 checks with --admin" block; with a marker that does not apply it gets the not-green block (a red check) or the
 same `--admin` block naming the missing condition (an all-green PR, or a window, ruleset or protection lookup):
 - the not-green waiver above applied and waived at least one billing-failed check (an all-green PR merges the plain way);
-- the PR is in `ADMIN_RULESETS`: `nevar-api` #129 (ruleset 27286361), `nevar-mail` #1425 (23556242),
-  `mbernier.com` #348 (27286363), `nevar.io` #409 (25755114) and `nevar-validator` #7 (29127403), each on
-  `ci/ubicloud-runners` into `staging`. `nevar-plan` #178 is waived for billing but has not been given `--admin`;
-- that ruleset is read live as the only ruleset applying to the base branch (`rules/branches/<base>`), because `--admin`
-  skips every ruleset the token can bypass;
+- the PR is a `ubicloud_pr` (above), into `staging`. 1.10.0 pinned each PR's ruleset id; 1.11.0 does not, because the
+  per-repo ids are a table the guard would have to carry for roughly fifty repos;
+- exactly one ruleset applies to the base branch, read live (`rules/branches/<base>`: one distinct integer
+  `ruleset_id`; none, two or an unreadable answer refuses), because `--admin` skips every ruleset the token can bypass.
+  That ruleset is the one whose window is checked below. The open window, which Platform Ops opens per repo, is what
+  authorises the merge; the pattern only says which PRs may use one;
 - every check the base branch requires (rulesets and classic protection) is green or waived, read from GitHub itself
   whether or not `.github/required-checks.json` exists and with no advisory exemption, because `--admin` stops GitHub
   enforcing them. A required check missing from the rollup blocks, and so does any required-check or policy-file lookup
@@ -292,10 +300,11 @@ ruleset (`workflows`, `code_scanning`, `required_deployments`) is skipped the sa
 opens a window checks the ruleset's rule types first.
 Each allowed use adds an `ADMIN merge (--admin) …` line to the hook's `additionalContext`; the cop logs it on issue 463.
 
-Retirement (owner: the AEC traffic cop, tracked on ask#463): once the six PRs have merged, delete `NOT_GREEN_PRS`,
+Retirement (owner: the AEC traffic cop, tracked on ask#463): once the ask#463 PRs have merged, delete `NOT_GREEN_ORG`,
+`NOT_GREEN_BRANCH`, `NOT_GREEN_EXTRA_PRS`, `ubicloud_pr`,
 `NOT_GREEN_REASON`, `NOT_GREEN_BASE`, `BILLING_ANNOTATION`, `waiver_sha`, `waiver_applies`, `billing_failure`,
 the `waive` argument and `waived` handling in `not_green`, the marker wiring at the merge call site, this section,
-the 1.9.0 tests, and the `waive=None` in the parity-test stub. Also delete the 1.10.0 pieces: `ADMIN_RULESETS`,
+the 1.9.0 tests, and the `waive=None` in the parity-test stub. Also delete the 1.10.0 pieces:
 `NO_CLASSIC_PROTECTION`, `admin_refusal`, `seen["waived"]`, the `--admin` branches in `check()`, the
 `admin_window` fixture, the `--admin` tests, the `admin` argument and `forced` handling in `not_green`, and the stub's
 `admin`, `classic` and `bypass` parameters, and restore the

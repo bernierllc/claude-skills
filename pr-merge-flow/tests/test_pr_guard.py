@@ -204,7 +204,7 @@ def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(),
             assert path == f"repos/o/r/branches/{quote(base, safe='')}/protection", args
             return classic if isinstance(classic, _R) else _jq(args, classic, 0)
         if args[:2] == ["gh", "api"] and "/rulesets/" in path:  # one ruleset, the --admin check
-            assert path == f"repos/o/r/rulesets/{ADMIN_RID}", args
+            assert re.fullmatch(r"repos/o/r/rulesets/\d+", path), args  # the id comes from rules/branches (1.11.0)
             return bypass if isinstance(bypass, _R) else _jq(args, {"current_user_can_bypass": bypass}, 0)
         if args[:2] == ["gh", "api"] and "/rules/branches/" in path:
             assert path == f"repos/o/r/rules/branches/{quote(base, safe='')}?per_page=100", args
@@ -1779,13 +1779,27 @@ for c in ["gh pr merge 5 -R o/r --subject \"$X GH_REPO\"", "gh pr merge 5 -R o/r
           "gh pr merge 5 -R o/r --subject 'a' ; export GH_REPO=x/y"]:
     assert g.selector_risk(c), c
 # ---- 1.9.0: not-green-ok waives GitHub's billing refusals on the ask#463 PRs, nothing else ----
-assert g.NOT_GREEN_PRS == {(f"bernierllc/{r}", n, "ci/ubicloud-runners")
-                           for r, n in (("nevar-api", 129), ("nevar-mail", 1425), ("mbernier.com", 348),
-                                        ("nevar.io", 409), ("nevar-validator", 7))} \
-    | {("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2")}
+# 1.11.0: a pattern (head branch exactly ci/ubicloud-runners in the org) plus one named exception, not a PR table.
+assert (g.NOT_GREEN_ORG, g.NOT_GREEN_BRANCH) == ("bernierllc", "ci/ubicloud-runners")
+assert g.NOT_GREEN_EXTRA_PRS == {("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2")}
+for _repo, _n, _br, _ok in [("bernierllc/nevar-api", 129, "ci/ubicloud-runners", True),
+                            ("bernierllc/nevar-app", 69, "ci/ubicloud-runners", True),
+                            ("bernierllc/any-future-repo", 1, "ci/ubicloud-runners", True),
+                            ("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2", True),
+                            ("bernierllc/nevar-plan", 179, "ci/ubicloud-runners-v2", False),  # the exception is one PR
+                            ("bernierllc/nevar-api", 129, "ci/ubicloud-runners-v2", False),
+                            ("bernierllc/nevar-api", 129, "ci/ubicloud-runners-x", False),
+                            ("bernierllc/nevar-api", 129, "ci/ubicloud-runner", False),
+                            ("bernierllc/nevar-api", 129, "feat/ci/ubicloud-runners", False),
+                            ("bernierllc/nevar-api", 129, "CI/ubicloud-runners", False),
+                            ("bernierllc/nevar-api", 129, "main", False),
+                            ("bernierllc-evil/nevar-api", 129, "ci/ubicloud-runners", False),
+                            ("other/nevar-api", 129, "ci/ubicloud-runners", False)]:
+    assert g.ubicloud_pr(_repo, _n, _br) is _ok, (_repo, _n, _br)
 assert g.NOT_GREEN_BASE == "staging"
 assert g.BILLING_ANNOTATION.startswith("The job was not started because recent account payments have failed")
-_real_prs, g.NOT_GREEN_PRS = g.NOT_GREEN_PRS, frozenset({("o/r", 5, "ci/ubicloud-runners")})
+_real_org, _real_extra = g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS
+g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = "o", frozenset()  # the stub PRs live in o/r
 BR = "ci/ubicloud-runners"
 ADMIN_RID = 777  # the stub's pinned ruleset
 MARK = f"# not-green-ok: {g.NOT_GREEN_REASON} {HEAD_SHA}"
@@ -1836,11 +1850,15 @@ blocked(waive([good, bill_gate], head_ref="ci/ubicloud-runners-v2"), "Review Gat
 blocked(waive([good, bill_gate], host="ghe.example.com"), "Review Gate: FAILURE")
 blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")  # the pinned PRs go into staging
 blocked(waive([good, bill_gate], head_repo="u/r"), "Review Gate: FAILURE")  # a fork's branch of the same name
-g.NOT_GREEN_PRS = frozenset({("o/other", 5, BR)})
+g.NOT_GREEN_ORG = "other"
 blocked(waive([good, bill_gate]), "Review Gate: FAILURE")
-g.NOT_GREEN_PRS = frozenset({("o/r", 6, BR)})  # a later PR from the same branch name is not the approved one
-blocked(waive([good, bill_gate]), "Review Gate: FAILURE")
-g.NOT_GREEN_PRS = frozenset({("o/r", 5, BR)})
+g.NOT_GREEN_ORG = "o"
+# The named exception is one PR number on one branch: -v2 is waived only there.
+g.NOT_GREEN_EXTRA_PRS = frozenset({("o/r", 5, "ci/ubicloud-runners-v2")})
+assert waive([good, bill_gate], head_ref="ci/ubicloud-runners-v2") is None
+g.NOT_GREEN_EXTRA_PRS = frozenset({("o/r", 6, "ci/ubicloud-runners-v2")})
+blocked(waive([good, bill_gate], head_ref="ci/ubicloud-runners-v2"), "Review Gate: FAILURE")
+g.NOT_GREEN_EXTRA_PRS = frozenset()
 blocked(waive([good, bill_gate], cmd=f"gh pr merge 5 --squash --match-head-commit {other} {MARK}"), "Review Gate: FAILURE")  # marker is the live head, the pin is not
 # Marker forms: a heredoc body, a second different marker with the pin given twice, a marker only in a heredoc.
 assert "run the merge on its own" in waive([good, bill_gate], cmd=f"{PIN} --body-file - <<EOF\n{MARK}\nEOF")  # refused before any waiver
@@ -1885,18 +1903,15 @@ blocked(waive([good, bill_gate], api_rc=1), "Review Gate: FAILURE")
 assert "never bypass" in waive([good, bill_gate], cmd=f"{PIN} --admin {MARK}")
 assert "never `--auto`" in waive([good, bill_gate], cmd=f"{PIN} --auto {MARK}")
 blocked(waive([good, {"context": "ci/x", "state": "FAILURE"}]), "ci/x: FAILURE")
-g.NOT_GREEN_PRS = _real_prs
-# Retired or not listed: with the real list, the o/r test PR gets no waiver at all.
+g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = _real_org, _real_extra
+# With the real org, the o/r test PR gets no waiver at all.
 blocked(waive([good, bill_gate]), "Review Gate: FAILURE")
 
 # ---- --admin (ask#463, Matt via comment 8018266995: "Option 1, allow --admin for those five PRs") ----
-# The five PRs and their rulesets; nevar-plan #178 is waived for billing but has not been given --admin.
-assert g.ADMIN_RULESETS == {("bernierllc/nevar-api", 129, BR): 27286361, ("bernierllc/nevar-mail", 1425, BR): 23556242,
-                            ("bernierllc/mbernier.com", 348, BR): 27286363, ("bernierllc/nevar.io", 409, BR): 25755114,
-                            ("bernierllc/nevar-validator", 7, BR): 29127403}
-assert set(g.ADMIN_RULESETS) < _real_prs and not any("nevar-plan" in repo for repo, _, _ in g.ADMIN_RULESETS)
-g.NOT_GREEN_PRS = frozenset({("o/r", 5, BR)})
-_real_admin, g.ADMIN_RULESETS = g.ADMIN_RULESETS, {("o/r", 5, BR): ADMIN_RID}
+# 1.11.0 (Matt, comment 8019777559, read by Platform Ops and the Program Cop as the same scoped procedure for the
+# remaining repos): --admin covers the same PRs as the waiver (ubicloud_pr), and the ruleset id is read live, not pinned.
+g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = "o", frozenset()
+assert not hasattr(g, "ADMIN_RULESETS") and not hasattr(g, "NOT_GREEN_PRS")
 ADMIN = f"{PIN} --admin\n{MARK}"  # one stand-alone merge call, the marker on its own comment line
 OPEN_RULES = [{"type": "pull_request", "ruleset_id": ADMIN_RID}, {"type": "deletion", "ruleset_id": ADMIN_RID}]
 def req_rule(*contexts, rid=ADMIN_RID):
@@ -1927,9 +1942,13 @@ for closed in ("never", "always", "exempt", "pull_requests", "", None):
 refused(admin(bypass=_gh_error(403, "Forbidden")), "not open")
 refused(admin(bypass=_R(0, "")), "not open")
 # The pinned ruleset must apply to the base branch, and classic protection (which --admin also skips) must be absent.
-refused(admin(rules=[]), f"ruleset {ADMIN_RID} to apply")
-refused(admin(rules=[{"type": "pull_request", "ruleset_id": 1}]), f"ruleset {ADMIN_RID} to apply")
-refused(admin(rules=OPEN_RULES + [{"type": "deletion", "ruleset_id": 1}]), "no other ruleset")  # --admin skips it too
+refused(admin(rules=[]), "exactly one ruleset")
+refused(admin(rules=OPEN_RULES + [{"type": "deletion", "ruleset_id": 1}]), "exactly one ruleset")  # --admin skips it too
+refused(admin(rules=[{"type": "pull_request", "ruleset_id": "777"}]), "exactly one ruleset")  # an id is an integer
+# The one ruleset that applies is the one whose window is read (1.11.0: not a pinned id).
+_calls = []
+assert admin(rules=[{"type": "pull_request", "ruleset_id": 4242}], calls=_calls) is None
+assert any(str(x).endswith("/rulesets/4242") for c in _calls for x in c), _calls
 blocked(admin(rules=_gh_error(500, "boom")), "lookup unavailable under --admin")  # the required checks can't be read
 # --admin skips the base branch's required checks, so the guard enforces them with no policy file: a required
 # check missing from the rollup, or red, blocks; one that is present and green, or waived, does not.
@@ -1971,12 +1990,23 @@ assert waive([good, bill_gate], rules=OPEN_RULES + [req_rule("Missing Check")]) 
 refused(admin(classic={"url": "https://api.github.com/repos/o/r/branches/staging/protection"}), "classic branch protection")
 refused(admin(classic=_gh_error(403, "Forbidden")), "classic branch protection")
 refused(admin(classic=_gh_error(404, "Not Found")), "classic branch protection")  # only "Branch not protected" counts as none
-# Only a PR in ADMIN_RULESETS: another number, another head branch.
-g.ADMIN_RULESETS = {("o/r", 6, BR): ADMIN_RID}
-refused(admin(), "ADMIN_RULESETS")
-g.ADMIN_RULESETS = {("o/r", 5, "ci/ubicloud-runners-v2"): ADMIN_RID}
-refused(admin(), "ADMIN_RULESETS")
-g.ADMIN_RULESETS = {("o/r", 5, BR): ADMIN_RID}
+# Only a ubicloud_pr gets --admin. Another head branch (the -v2 name included), another org and a base other than
+# staging fall back to the not-green block, so --admin never reaches the window read.
+blocked(admin(head_ref="feat"), "Review Gate: FAILURE")
+blocked(admin(head_ref="ci/ubicloud-runners-v2"), "Review Gate: FAILURE")
+blocked(admin(head_ref="ci/ubicloud-runners-x"), "Review Gate: FAILURE")
+blocked(admin(base="main"), "Review Gate: FAILURE")
+blocked(admin(head_repo="u/r"), "Review Gate: FAILURE")
+g.NOT_GREEN_ORG = "other"
+blocked(admin(), "Review Gate: FAILURE")
+g.NOT_GREEN_ORG = "o"
+# The named exception (nevar-plan #178 in production) gets --admin on its own PR number only.
+g.NOT_GREEN_EXTRA_PRS = frozenset({("o/r", 5, "ci/ubicloud-runners-v2")})
+assert admin(head_ref="ci/ubicloud-runners-v2") is None
+refused(admin(head_ref="ci/ubicloud-runners-v2", bypass="never"), "not open")
+g.NOT_GREEN_EXTRA_PRS = frozenset({("o/r", 6, "ci/ubicloud-runners-v2")})
+blocked(admin(head_ref="ci/ubicloud-runners-v2"), "Review Gate: FAILURE")
+g.NOT_GREEN_EXTRA_PRS = frozenset()
 # --auto stays blocked, with the marker or without, and --admin never rides in a merge that is not the only command.
 assert "never `--auto`" in admin(cmd=f"{PIN} --admin --auto\n{MARK}")
 assert "run the merge on its own" in admin(cmd=f"echo hi && {PIN} --admin\n{MARK}")
@@ -2004,17 +2034,17 @@ for _hit in ("rules/branches/", "/protection", "/rulesets/"):
 # The checks that --admin skips are still checked: a real red check blocks it as it blocks a plain merge.
 blocked(admin([bill_gate, real_red], annotations={jid(bill_gate): BILL}), "Test & Build: FAILURE")
 # Mock validation: against bodies recorded from the real API the guard reads the window as closed, and the same
-# body with only the bypass word changed as open (the fixture's ruleset id is not the test PR's, so it is pinned).
+# body with only the bypass word changed as open. The PR is a real-org one (nevar-app #69), so the real pattern runs.
 _adm = REC["admin_window"]
 def _replay_admin(args, *a, **k):
     path = next(x for x in args if x.startswith("repos/"))
     if path.endswith("/protection"):
         return _gh_error(404, "Branch not protected")
     return _jq(args, _adm["ruleset"] if "/rulesets/" in path else _adm["rules_branch"], 0)
-_av = {"url": "https://github.com/o/r/pull/5", "number": 5, "headRefName": BR, "baseRefName": "staging",
-       "headRefOid": HEAD_SHA, "headRepository": {"nameWithOwner": "o/r"}}
+_av = {"url": "https://github.com/bernierllc/nevar-app/pull/69", "number": 69, "headRefName": BR,
+       "baseRefName": "staging", "headRefOid": HEAD_SHA, "headRepository": {"nameWithOwner": "bernierllc/nevar-app"}}
 _ah = type("H", (), {"cwd": None, "deadline": 0})()
-g.ADMIN_RULESETS = {("o/r", 5, BR): _adm["rules_branch"][0]["ruleset_id"]}
+g.NOT_GREEN_ORG = _real_org
 g.subprocess.run = _replay_admin
 try:
     _ah.deadline = g.time.monotonic() + 15
@@ -2022,10 +2052,13 @@ try:
     _adm["ruleset"]["current_user_can_bypass"] = "pull_requests_only"
     _ah.deadline = g.time.monotonic() + 15
     assert g.admin_refusal(_ah, _av, HEAD_SHA, [good]) == ""
+    _ah.deadline = g.time.monotonic() + 15
+    assert "ask#463 waiver" in g.admin_refusal(_ah, dict(_av, headRefName="feat"), HEAD_SHA, [good])  # other branch
+    assert "ask#463 waiver" in g.admin_refusal(_ah, dict(_av, baseRefName="main"), HEAD_SHA, [good])  # base main
+    assert "ask#463 waiver" in g.admin_refusal(_ah, _av, HEAD_SHA, [])  # nothing was waived
 finally:
     g.subprocess.run = _run
-g.ADMIN_RULESETS = _real_admin
-g.NOT_GREEN_PRS = _real_prs
-# With the real lists, the o/r test PR is waived nothing, so --admin never gets past the not-green block.
+g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = _real_org, _real_extra
+# With the real org, the o/r test PR is waived nothing, so --admin never gets past the not-green block.
 blocked(waive([good, bill_gate], cmd=ADMIN, rules=OPEN_RULES), "Review Gate: FAILURE")
 print("ok")
