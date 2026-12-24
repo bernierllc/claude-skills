@@ -13,7 +13,8 @@
 # Trust boundary: this job runs Python from the PR's own head (the vendored doctor), so a PR can change what
 # the doctor does. That is acceptable only because the job has a read-only token and no secrets, and because
 # this check is advisory, not required. Never add a secret, a write permission or a required-check status here.
-# Never point DOCTOR_RUNNER at a persistent host or at the pool the privileged gate and refresh jobs use.
+# Point DOCTOR_RUNNER only at an ephemeral one-job-per-VM runner, never at a persistent host. Add no cache restore
+# or cache action here: a runner cache can be shared per repo, so PR code could poison what a privileged job restores.
 name: Review Gate doctor
 
 on: pull_request
