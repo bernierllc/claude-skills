@@ -218,6 +218,16 @@ class VendoredDetector(unittest.TestCase):
                              (SKILL / "scripts" / "check-forged-gate-names.py").read_bytes())
             self.assertNotIn("KEPT", proc.stderr)
 
+    def test_install_reminds_who_must_vet_ci_runner(self):
+        # 5.4.0: the gate and refresh jobs hold credentials and read vars.CI_RUNNER, so every (re-)vendor says so
+        with tempfile.TemporaryDirectory() as repo:
+            proc = install(repo)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            out = " ".join(proc.stdout.split())
+            for part in ("vars.CI_RUNNER", "ephemeral one-job-per-VM runner", "never runs pull-request code",
+                         "a Linux runner", "GATE_REFRESH_APP_*"):
+                self.assertIn(part, out)
+
     def test_linter_is_vendored_and_runs_beside_the_checker(self):
         with tempfile.TemporaryDirectory() as repo:
             proc = install(repo)

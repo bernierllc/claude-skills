@@ -161,6 +161,15 @@ class DoctorJobDrift(unittest.TestCase):
                         self.assertNotIn("vars.CI_RUNNER", text)
                         self.assertIn(job.get("runs-on"), hosted, f"job {name}")
 
+    def test_gate_runs_every_downloaded_checker_in_isolated_mode(self):
+        # 5.4.0: the gate may now run on a runner the repo picked; `python3 -I` keeps a stray cwd or PYTHONPATH
+        # from shadowing the stdlib modules the trusted /tmp/check-*.py scripts import
+        import re
+        calls = [ln.strip() for ln in GATE_YML.splitlines() if re.search(r"python3 .*?/tmp/check-[\w-]+\.py", ln)]
+        self.assertEqual(len(calls), 4, calls)
+        for ln in calls:
+            self.assertRegex(ln, r"python3 -I /tmp/check-", ln)
+
 
 @unittest.skipUnless(SCAN_TEMPLATE.is_file(), "nevar-security-review not beside this skill (a consuming repo)")
 class SecurityLaneState(unittest.TestCase):
