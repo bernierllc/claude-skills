@@ -2080,4 +2080,111 @@ try:
         assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m and "AEC traffic cop" in _m, _m
 finally:
     g.NOT_GREEN_UNTIL = g.datetime.date.max
+
+# ---- 1.11.1: the doctor-only waiver, a second path apart from ask#463 ----
+# Matt: "Yes, doctor only (Recommended)" (Platform Ops thread, relayed by the Program Cop). One check, six PRs at their
+# shas, no --admin, no --auto, nothing else red.
+assert g.DOCTOR_WAIVER_REASON == "doctor-only"
+assert (g.DOCTOR_CHECK, g.DOCTOR_WORKFLOW, g.DOCTOR_EVENT) == ("doctor", DOCTOR_PATH, "pull_request")
+_real_doctor = g.DOCTOR_WAIVER_PRS
+assert _real_doctor == {
+    ("bernierllc/nevar-mail", 1430): "89fc888ebfdb1b1ef2f18a482312b086e3dc97c8",
+    ("bernierllc/nevar-mail", 1379): "b67d082d17e947231b5e29c05113bb9853ddc59c",
+    ("bernierllc/nevar-mail", 1382): "3d199af47b0d3bbcc99e75f3e304048d8cc6f573",
+    ("bernierllc/nevar-api", 131): "96a5368269f3f80c66dd76abbfefa3a977369c3a",
+    ("bernierllc/nevar-validator", 8): "de1ce851aa6c97147c3d5c5cbec1b530595c97c7",
+    ("bernierllc/nevar.io", 410): "3dccebc07b9c802f701035d808b9e406c150402f"}
+DM = f"# not-green-ok: doctor-only {HEAD_SHA}"
+DCMD = f"{PIN} {DM}"
+assert g.doctor_sha(DM) == HEAD_SHA and g.doctor_sha(f"{DM}\n{DM}") == HEAD_SHA
+assert g.doctor_sha(f"{DM}\n# not-green-ok: doctor-only {other}") is None  # two shas: ambiguous
+for _bad in [MARK, f"# not-green-ok: doctor {HEAD_SHA}", "# not-green-ok: doctor-only abc1234", "# not-green-ok: doctor-only",
+             f"{DM} and more", f"echo '{DM}'", f"cat <<EOF\n{DM}\nEOF"]:
+    assert g.doctor_sha(_bad) is None, _bad
+assert g.waiver_sha(DM) is None and g.doctor_sha(MARK) is None  # the markers are distinct: neither unlocks the other
+def dred(concl="FAILURE", wf="Review Gate Doctor"):
+    return ck("doctor", concl, wf=wf)
+def dwaive(rollup, notes=None, cmd=DCMD, **kw):
+    """The doctor-only waiver on PR o/r#5 into staging; every red doctor job carries the billing annotation."""
+    ann = {jid(e): BILL for e in rollup if e.get("name") == "doctor" and e.get("conclusion") == "FAILURE"}
+    return waive(rollup, notes, cmd=cmd, bill=False, **{"annotations": ann, **kw})
+g.DOCTOR_WAIVER_PRS = {("o/r", 5): HEAD_SHA}
+# Accept: a billing-failed doctor on a listed PR at its pinned live head, every other check green. It is logged.
+notes, _d = [], dred()
+assert dwaive([good, _d], notes) is None
+assert len(notes) == 1 and notes[0].startswith("WAIVED doctor check") and HEAD_SHA in notes[0] \
+    and f"(run {rid(_d)}," in notes[0] and "doctor-only" in notes[0], notes
+assert dwaive([good, gate, dred()], policy=EMPTY, rules=RULESET_GATE) is None  # another required check, green
+assert dwaive([good, dred()], policy=TB_CI) is None  # a policy file that does not name doctor
+# Refuse: the marker, the pin, the live head and the table's sha must all agree.
+blocked(dwaive([good, dred()], cmd=PIN), "doctor: FAILURE")
+blocked(dwaive([good, dred()], cmd=f"{PIN} # not-green-ok: doctor-only {other}"), "doctor: FAILURE")
+blocked(dwaive([good, dred()], cmd=f"gh pr merge 5 --squash --match-head-commit {other} # not-green-ok: doctor-only {other}"),
+        "doctor: FAILURE")  # marker and pin agree, the PR's live head is another sha
+blocked(dwaive([good, dred()], cmd=f"gh pr merge 5 --squash --match-head-commit {other} {DM}"), "doctor: FAILURE")
+blocked(dwaive([good, dred()], cmd=f"{PIN} --body '{DM}'"), "doctor: FAILURE")  # quoted text is not a comment
+g.DOCTOR_WAIVER_PRS = {("o/r", 5): other}  # the table names another sha for this PR
+blocked(dwaive([good, dred()]), "doctor: FAILURE")
+g.DOCTOR_WAIVER_PRS = {("o/r", 6): HEAD_SHA}  # an unlisted PR
+blocked(dwaive([good, dred()]), "doctor: FAILURE")
+g.DOCTOR_WAIVER_PRS = {("other/r", 5): HEAD_SHA}  # an unlisted repo
+blocked(dwaive([good, dred()]), "doctor: FAILURE")
+g.DOCTOR_WAIVER_PRS = {("o/r", 5): HEAD_SHA}
+blocked(dwaive([good, dred()], base="main"), "doctor: FAILURE")  # the six PRs go into staging
+blocked(dwaive([good, dred()], head_repo="u/r"), "doctor: FAILURE")  # a fork's branch
+blocked(dwaive([good, dred()], host="ghe.example.com"), "doctor: FAILURE")
+# Refuse: any other red check blocks the whole merge (a billing-failed one too: that is the ask#463 path), and nothing is logged.
+notes = []
+blocked(dwaive([real_red, dred()], notes), "Test & Build: FAILURE")
+assert notes == [], notes
+_d2 = dred()
+blocked(dwaive([good, bill_gate, _d2], annotations={jid(bill_gate): BILL, jid(_d2): BILL}), "Review Gate: FAILURE")
+blocked(dwaive([good, {"context": "ci/x", "state": "FAILURE"}, dred()]), "ci/x: FAILURE")
+# Refuse: a doctor that is not the billing refusal: steps ran, other, extra or missing annotation, another conclusion.
+_x = dred()
+blocked(dwaive([good, _x], steps={jid(_x): 2}), "doctor: FAILURE")
+blocked(dwaive([good, _x], annotations={jid(_x): ["Process completed with exit code 1."]}), "doctor: FAILURE")
+blocked(dwaive([good, _x], annotations={jid(_x): BILL + ["Process completed with exit code 1."]}), "doctor: FAILURE")
+blocked(dwaive([good, _x], annotations={jid(_x): []}), "doctor: FAILURE")
+for _c in ("CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"):
+    _y = dred(_c)
+    blocked(dwaive([good, _y], annotations={jid(_y): BILL}), f"doctor: {_c}")
+_f = dred()
+_f["_app"] = 4242  # same name and job URL, published by another app that holds checks:write
+blocked(dwaive([good, _f], annotations={jid(_f): BILL}), "doctor: FAILURE")
+_z = dred(wf="Notion Sync")  # a job named doctor from another workflow file
+blocked(dwaive([good, _z], annotations={jid(_z): BILL}), "doctor: FAILURE")
+_ev = dred()
+blocked(dwaive([good, _ev], annotations={jid(_ev): BILL}, events={rid(_ev): "pull_request_target"}), "doctor: FAILURE")
+blocked(dwaive([good, {"context": "doctor", "state": "FAILURE"}]), "doctor: FAILURE")  # a status context is never a job
+# Refuse: a refused rerun never hides a real failure of the same job.
+_w = dred()
+blocked(dwaive([good, _w], extra_jobs={rid(_w): [{"id": 777, "name": "doctor", "conclusion": "failure", "steps": [{"name": "s"}]}]}),
+        "doctor: FAILURE")
+# Refuse: doctor is required by any source (policy file, ruleset, classic protection), or a lookup did not answer.
+DOC_POLICY = {"schema": 1, "required": [{"name": "doctor", "workflow": DOCTOR_PATH, "event": "pull_request"}]}
+blocked(dwaive([good, dred()], policy=DOC_POLICY), "doctor: FAILURE")
+blocked(dwaive([good, dred()], rules=[req_rule("doctor")]), "doctor: FAILURE")
+_cl = REC["classic_protection"]  # classic protection naming doctor as a required context
+blocked(dwaive([good, dred()], protection=dict(_cl, contexts=["doctor"], checks=[dict(_cl["checks"][0], context="doctor")])), "doctor: FAILURE")
+blocked(dwaive([good, dred()], policy=_gh_error(500, "boom")), "doctor: FAILURE")  # an unreadable policy fails closed
+blocked(dwaive([good, dred()], policy="not json"), "doctor: FAILURE")
+blocked(dwaive([good, dred()], api_rc=1), "doctor: FAILURE")
+# Refuse: --admin (the doctor marker unlocks nothing there), both markers together, --auto, not stand-alone.
+assert "never takes --admin" in dwaive([good, dred()], cmd=f"{PIN} --admin\n{DM}")
+assert "never takes --admin" in dwaive([good, dred()], cmd=f"{PIN} --admin\n{DM}", rules=OPEN_RULES)
+assert "never takes --admin" in dwaive([good, dred()], cmd=f"{PIN} --admin\n{DM}\n{MARK}", rules=OPEN_RULES)
+assert "never takes --admin" in dwaive([good, dred()], cmd=f"{PIN}\n{DM}\n{MARK}")
+assert "never `--auto`" in dwaive([good, dred()], cmd=f"{PIN} --auto {DM}")
+assert "never bypass" in dwaive([good, dred()], cmd=f"{PIN} --admin")  # no marker: --admin is blocked as before
+assert "run the merge on its own" in dwaive([good, dred()], cmd=f"{PIN} --body-file - <<EOF\n{DM}\nEOF")
+# Refuse: after expiry the marker blocks, naming the owner.
+try:
+    g.NOT_GREEN_UNTIL = D(2000, 1, 1)
+    _m = dwaive([good, dred()])
+    assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m and "doctor-only" in _m, _m
+finally:
+    g.NOT_GREEN_UNTIL = g.datetime.date.max
+g.DOCTOR_WAIVER_PRS = _real_doctor
+blocked(dwaive([good, dred()]), "doctor: FAILURE")  # with the real table, the o/r test PR gets no waiver
 print("ok")

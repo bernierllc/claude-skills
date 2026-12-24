@@ -1135,6 +1135,60 @@ def billing_failure(h, e):
     return bool(notes) and all(n == BILLING_ANNOTATION for n in notes)
 
 
+# Temporary doctor-only waiver (1.11.1), a second path apart from the ask#463 one above and never combined with it. Matt
+# answered "Yes, doctor only (Recommended)" to: "Allow a not-green waiver for ONE check only: the hosted, non-required
+# review-gate `doctor` check, which is red on the GitHub Actions billing stop? No --admin, no other red check waived, the
+# repo's traffic cop merges with --match-head-commit, and only for these PRs at their shas: nevar-mail #1430 (89fc888e),
+# #1379 (b67d082d), #1382 (3d199af4); nevar-api #131 (96a53682); and later nevar-validator #8 and nevar.io #410 once
+# their repinned heads are green." (Platform Ops thread, relayed by the Program Cop; thread
+# t3-thread://v2/1c0b8f40-397d-471a-b754-95f25be35d88/mcp:launch:9eebc4ffcf9961cdfeab6912a664bdc48360b24a2470245f26c5ac7715e3e09b).
+# It waives only the check named `doctor` of review-gate-doctor.yml, and only when it carries the billing signature
+# (billing_failure) and is required by no source. A moved head waives nothing. Retire with the ask#463 waiver
+# (same NOT_GREEN_UNTIL): delete this block, doctor_sha, the `doctor` argument of not_green and its branch in _check.
+DOCTOR_WAIVER_REASON = "doctor-only"
+DOCTOR_CHECK, DOCTOR_WORKFLOW, DOCTOR_EVENT = ADVISORY_CHECKS[0]
+DOCTOR_WAIVER_PRS = {  # (repo, PR number) -> the full head sha Matt named
+    ("bernierllc/nevar-mail", 1430): "89fc888ebfdb1b1ef2f18a482312b086e3dc97c8",
+    ("bernierllc/nevar-mail", 1379): "b67d082d17e947231b5e29c05113bb9853ddc59c",
+    ("bernierllc/nevar-mail", 1382): "3d199af47b0d3bbcc99e75f3e304048d8cc6f573",
+    ("bernierllc/nevar-api", 131): "96a5368269f3f80c66dd76abbfefa3a977369c3a",
+    ("bernierllc/nevar-validator", 8): "de1ce851aa6c97147c3d5c5cbec1b530595c97c7",
+    ("bernierllc/nevar.io", 410): "3dccebc07b9c802f701035d808b9e406c150402f",
+}
+
+
+def doctor_sha(cmd):
+    """The head sha of a real `# not-green-ok: doctor-only <40-hex sha>` comment, else None (several shas: None)."""
+    shas = {m.group(1) for c in shell_comments(cmd)
+            if (m := re.fullmatch(rf"#\s*not-green-ok:\s*{re.escape(DOCTOR_WAIVER_REASON)}\s+([0-9a-f]{{40}})\s*", c))}
+    return shas.pop() if len(shas) == 1 else None
+
+
+def doctor_applies(view, sha):
+    """True when this PR is in DOCTOR_WAIVER_PRS at exactly sha, which is also its live head: a same-repo branch into
+    NOT_GREEN_BASE on github.com."""
+    m = PR_URL.fullmatch(view.get("url") or "")
+    return bool(m and m.group(1) == "github.com" and sha and view.get("headRefOid") == sha
+                and DOCTOR_WAIVER_PRS.get((m.group(2), view.get("number"))) == sha
+                and view.get("baseRefName") == NOT_GREEN_BASE
+                and (view.get("headRepository") or {}).get("nameWithOwner") == m.group(2))
+
+
+def doctor_waived(h, view, bad, policy, why):
+    """(red doctor jobs the marker may waive, the base branch's required checks when they were read). Waives a red
+    `doctor` job only when it is an authenticated job of review-gate-doctor.yml (h.prov), carries the billing
+    signature, and no source requires a check named doctor (the policy file, rulesets, classic protection). Fails
+    closed: an unreadable policy or a lookup that did not answer waives nothing."""
+    cands = [e for e in bad if e.get("name") == DOCTOR_CHECK and h.prov(e) == (DOCTOR_WORKFLOW, DOCTOR_EVENT)]
+    if not cands or why or not view.get("baseRefName"):
+        return [], None
+    base_req = branch_required(h, view["baseRefName"])
+    names = {n for n, _ in (policy or ())} | {n for n, _ in base_req}
+    if h.failed or DOCTOR_CHECK in names:
+        return [], base_req
+    return [e for e in cands if billing_failure(h, e)], base_req
+
+
 # Temporary `--admin` exception for the same PRs (ask#463; Matt, via Platform Ops' comment 8018266995: "Option 1, allow
 # --admin for those five PRs"; wider scope read from comment 8019777559 by Platform Ops and the Program Cop). A
 # pull_request-mode bypass window lets the cop merge only with `--admin`, which skips the ruleset's required checks, so
@@ -1168,11 +1222,13 @@ def admin_refusal(h, view, sha, waived):
     return ""
 
 
-def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None, admin=False):
+def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None, admin=False, doctor=None):
     """Return '' when the PR's checks allow a merge, else a description of why not. seen, when given, gets the
     PR view and its Head, for the checks that run after this one on the same merge (stale_guard).
     waive is the pinned head sha from a `# not-green-ok` comment: it waives billing_failure checks, and only on a
     ubicloud_pr whose live head is waive (waiver_applies).
+    doctor is the pinned head sha from a `# not-green-ok: doctor-only` comment: it waives a billing-failed `doctor`
+    job and nothing else, on a PR of DOCTOR_WAIVER_PRS whose live head is doctor (doctor_applies, doctor_waived).
     admin is True for a `--admin` merge: GitHub stops enforcing the base branch's required checks for it, so the
     guard enforces them itself, with or without a policy file, and no advisory check may be red (ask#463).
 
@@ -1254,6 +1310,8 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None, admin=F
     waived = [e for e in bad if billing_failure(h, e)] if waive and waiver_applies(view, waive) else []
     bad = [e for e in bad if not any(e is w for w in waived)]
     required, why = read_policy(h)
+    doc_waived, base_req = doctor_waived(h, view, bad, required, why) if doctor and doctor_applies(view, doctor) else ([], None)
+    bad = [e for e in bad if not any(e is w for w in doc_waived)]
     req_lines, advisory = [], []
     forced = admin  # --admin always reads the rulesets and takes no advisory exemption, whatever the policy file says
     if required is not None or why or forced:  # opted in (or the file is unreadable): requirements and advisory list
@@ -1261,7 +1319,7 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None, admin=F
             h.failed.append((POLICY_FILE, why))
         req = set(required or ())
         if view.get("baseRefName"):
-            req |= branch_required(h, view["baseRefName"])
+            req |= base_req if base_req is not None else branch_required(h, view["baseRefName"])
         else:
             h.failed.append(("rules", "no base branch"))
         for name, pin in sorted(req, key=repr):
@@ -1287,6 +1345,8 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None, admin=F
         if notes is not None:
             notes += adv_lines + [f"WAIVED billing-failed check {check_label(e)} (run {RUN_ID.search(e['detailsUrl']).group(1)}, "
                                   f"head {h.sha}) under not-green-ok {NOT_GREEN_REASON}: log it on ask#463" for e in waived]
+            notes += [f"WAIVED doctor check (run {RUN_ID.search(e['detailsUrl']).group(1)}, head {h.sha}) under "
+                      f"not-green-ok {DOCTOR_WAIVER_REASON}: log it on ask#463" for e in doc_waived]
         return ""
     return "; ".join(filter(None, [", ".join(f"{check_label(e)}: {check_state(e)}" for e in bad), *req_lines,
                                    *adv_lines, *(f"required-check lookup unavailable: {s} {w}; using the all-green rule"
@@ -1640,6 +1700,9 @@ def _check(cmd, cwd, notes=None):
         if repo is None:
             return ("Blocked: can't parse this merge (a short-flag cluster such as `-dR x` or `-st 5`). "
                     "Spell each flag separately and pass the repo as a standalone `-R owner/repo`.")
+        if doctor_sha(cmd) and (flag_on(toks, ("--admin",)) or waiver_sha(cmd)):
+            return ("Blocked: the doctor-only not-green-ok waiver never takes --admin and is never combined with the "
+                    "ask#463 marker: use one marker, without --admin.")
         # The --admin exception (admin_refusal) is vetted after the lookups; a `--disable-auto` call skips those, so it gets none.
         if flag_on(toks, ("--admin",)) and (not waiver_sha(cmd) or flag_on(toks, ("--disable-auto",))):
             return "Blocked: never bypass required checks with --admin; fix the red check or ask Matt."
@@ -1671,8 +1734,13 @@ def _check(cmd, cwd, notes=None):
             return (f"Blocked: the ask#463 not-green-ok waiver and --admin exception expired after {NOT_GREEN_UNTIL} (UTC). "
                     "Its retirement is owned by the AEC traffic cop (tracked on ask#463): drop the marker and merge the "
                     "plain way, or ask the AEC cop to extend it in a new pr-merge-flow release.")
+        doc_marker = doctor_sha(cmd)
+        if doc_marker and waiver_expired():
+            return (f"Blocked: the doctor-only not-green-ok waiver expired after {NOT_GREEN_UNTIL} (UTC). Its retirement "
+                    "is owned by the AEC traffic cop (tracked on ask#463): drop the marker and merge the plain way, or "
+                    "ask the AEC cop to extend it in a new pr-merge-flow release.")
         why = not_green(ref, repo, d, kept, seen, marker if heads[-1] == marker else None,
-                        admin=flag_on(toks, ("--admin",)))
+                        admin=flag_on(toks, ("--admin",)), doctor=doc_marker if heads[-1] == doc_marker else None)
         if not why and flag_on(toks, ("--admin",)):
             denied = admin_refusal(seen["head"], seen["view"], marker if heads[-1] == marker else None, seen.get("waived"))
             if denied:
