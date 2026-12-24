@@ -1,7 +1,7 @@
 ---
 name: pr-merge-flow
 description: Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's traffic cop (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.
-version: 1.8.2
+version: 1.9.0
 author: Bernier LLC
 ---
 
@@ -213,7 +213,33 @@ deny-list test keeps tests, builds, security scans and Review Gate off it.
 classic protection or check-runs call failing), the advisory exemption is off and every check must be green;
 requirements from the sources that did resolve still apply. The block message adds
 `required-check lookup unavailable: <source> <status or error>; using the all-green rule` per failed source.
-No override comment or environment variable changes any of this.
+No override comment or environment variable changes any of this (the one temporary exception is the
+`not-green-ok` waiver below, which changes only the all-green rule for one named check shape).
+
+**Temporary `not-green-ok` waiver (1.9.0, ask#463):** GitHub refuses to start a job when the account's
+payments have failed, and that refusal shows as a red check with no steps. The `ci/ubicloud-runners` PRs
+exist to move jobs off those runners, so they cannot go green first. A cop may merge such a PR by
+ending the merge command with a real shell comment (not a quoted string, not an argument):
+
+```
+gh pr merge <n> -R <owner>/<repo> --squash --match-head-commit <sha> # not-green-ok: ask#463 8013193245 8016600761 <sha>
+```
+
+It waives a check only when all of these hold, and any miss means the normal block:
+- the marker's reason text is exactly the pinned one, and its sha equals the `--match-head-commit` pin
+  and the PR's live head;
+- host `github.com`, and the PR's (repo, head branch) is on the pinned list: `nevar-api`, `nevar-mail`,
+  `mbernier.com`, `nevar.io` and `nevar-validator` on `ci/ubicloud-runners`, and `nevar-plan` on
+  `ci/ubicloud-runners-v2`, all under `bernierllc/`, with the head in that same repo (no fork);
+- the check is an authenticated Actions job of this PR (the provenance proof above) with conclusion
+  `FAILURE`, zero steps in the jobs API, and annotations that are all the exact GitHub billing-refusal
+  message. Cancelled, timed-out, started or differently-failed checks are never waived, and neither is
+  a status context.
+
+`--admin` and `--auto` stay blocked, and every other check must still be green or required-and-green. Each
+waived check is printed as a `WAIVED billing-failed check …` note on the allowed merge: log it on ask#463.
+Retire this by deleting the pinned list, `waiver_sha`, `waiver_applies`, `billing_failure` and the
+`waive` argument once those PRs have merged.
 
 **Identity in every mode:** with or without the file, a rollup entry joins the newest-run collapse only when
 its check run is the Actions job it claims (above). A check run that copies a real job's details URL makes
