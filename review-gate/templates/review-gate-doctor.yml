@@ -13,6 +13,7 @@
 # Trust boundary: this job runs Python from the PR's own head (the vendored doctor), so a PR can change what
 # the doctor does. That is acceptable only because the job has a read-only token and no secrets, and because
 # this check is advisory, not required. Never add a secret, a write permission or a required-check status here.
+# Never point DOCTOR_RUNNER at a persistent host or at the pool the privileged gate and refresh jobs use.
 name: Review Gate doctor
 
 on: pull_request
@@ -22,9 +23,11 @@ permissions:
 
 jobs:
   doctor:
-    # GitHub-hosted on purpose: this job runs the PR's own code, so it never shares CI_RUNNER's runner with the
-    # privileged gate and refresh jobs (a persistent self-hosted host would let a PR reach their credentials)
-    runs-on: ubuntu-latest
+    # This job runs the PR's own code, so it never reads CI_RUNNER (shared with the privileged gate and refresh jobs).
+    # DOCTOR_RUNNER is its own variable, set by people with write access or org admins, never by a PR. Set it only to an
+    # ephemeral one-job-per-VM runner (a fresh VM for every job, as Ubicloud gives): a persistent host would let a PR
+    # plant something that outlives the job. Unset, the job stays on GitHub-hosted ubuntu-latest (SKILL.md, 5.4.1).
+    runs-on: ${{ vars.DOCTOR_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
