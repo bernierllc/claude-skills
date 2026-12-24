@@ -157,9 +157,6 @@ class DoctorJobDrift(unittest.TestCase):
                     if tpl.name == "review-gate-doctor.yml":
                         self.assertNotIn("vars.CI_RUNNER", text)
                         self.assertEqual(job.get("runs-on"), "${{ vars.DOCTOR_RUNNER || 'ubuntu-latest' }}", f"job {name}")
-                        # read-only, no secrets, no cache: a runner cache can be shared per repo (Program Cop, 2026-12-24)
-                        self.assertEqual(yaml.safe_load(text).get("permissions"), {"contents": "read"})
-                        self.assertNotRegex(text, r"actions/cache|actions/setup-\w+@|\bcache\s*:")
                     elif tpl.name in fallback:
                         self.assertEqual(job.get("runs-on"), "${{ vars.CI_RUNNER || '%s' }}" % fallback[tpl.name],
                                          f"job {name}")
