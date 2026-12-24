@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-24T05:10:17.919706+00:00",
+  "generatedAt": "2026-12-24T05:21:22.357293+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.1.0",
@@ -231,7 +231,7 @@
       "version": "5.4.1",
       "description": "Enforce adversarial review before merge via a trusted pull_request_target gate and PreToolUse merge guard. Use when installing review gates on a repo, when merge must wait for unresolved threads or unanswered P2s, or when doctoring whether a repo's ruleset and review-gate.yml are configured. Companion to adversarial-review and pr-merge-flow.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:a712d0db6354e74a3b3caf559f5f2d3aa5008ca937ecc277285cc4169db54f11"
+      "contentDigest": "sha256:7e0cdb406387e0510d43b8b08c870aba12dad5b0b2cb0719dcaae489c0bf4802"
     },
     "seed-data": {
       "version": "1.1.0",

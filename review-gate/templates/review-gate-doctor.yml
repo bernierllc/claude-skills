@@ -1,5 +1,6 @@
 # Review Gate doctor: optional, written by `install-workflow.py --doctor-job` and refreshed by any install where it
-# is already present. Installed from bernierllc/claude-skills skill `review-gate`.
+# is already present. Installed from
+# bernierllc/claude-skills skill `review-gate`.
 #
 # Runs this repo's OWN vendored doctor (.claude/skills/review-gate, committed by `aec install skill
 # review-gate`) with --strict: fails when review-gate.yml or a vendored scripts/ file is missing or differs
