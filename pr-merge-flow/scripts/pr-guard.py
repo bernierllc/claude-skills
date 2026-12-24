@@ -1147,7 +1147,7 @@ def billing_failure(h, e):
 # (same NOT_GREEN_UNTIL): delete this block, doctor_sha, the `doctor` argument of not_green (with its doc_waived lines) and its branch in _check.
 DOCTOR_WAIVER_REASON = "doctor-only"
 DOCTOR_CHECK, DOCTOR_WORKFLOW, DOCTOR_EVENT = ADVISORY_CHECKS[0]
-DOCTOR_WAIVER_PRS = {  # (repo, PR number) -> its full head sha (#8 and #410: approved once green; the AEC cop checked)
+DOCTOR_WAIVER_PRS = {  # (repo, PR number) -> its full head sha (#8 and #410: approved once green; the guard cannot check that)
     ("bernierllc/nevar-mail", 1430): "89fc888ebfdb1b1ef2f18a482312b086e3dc97c8",
     ("bernierllc/nevar-mail", 1379): "b67d082d17e947231b5e29c05113bb9853ddc59c",
     ("bernierllc/nevar-mail", 1382): "3d199af47b0d3bbcc99e75f3e304048d8cc6f573",

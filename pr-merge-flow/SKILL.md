@@ -317,8 +317,8 @@ the 1.9.0 tests, and the `waive=None` in the parity-test stub. Also delete the 1
 unconditional `--admin` block. A merged PR cannot be merged again, so until then the code is inert.
 
 **Temporary doctor-only waiver (1.11.1; a second path, apart from the ask#463 waiver and never `--admin`):** the hosted
-review-gate `doctor` check is red on the GitHub Actions billing stop and is not a required check, yet the guard blocks
-any red check that is not advisory in the repo's own policy, so the merge stays blocked. Matt's answer, relayed by the Program Cop
+review-gate `doctor` check is red on the GitHub Actions billing stop and is not a required check, yet a repo with no
+`.github/required-checks.json` requires every check green, so a red `doctor` blocks the merge. Matt's answer, relayed by the Program Cop
 and not read by the AEC cop: "Yes, doctor only (Recommended)", to "Allow a not-green waiver for ONE check only: the
 hosted, non-required review-gate `doctor` check, which is red on the GitHub Actions billing stop? No --admin, no other
 red check waived, the repo's traffic cop merges with --match-head-commit, and only for these PRs at their shas".
@@ -329,9 +329,9 @@ The marker goes in a comment (its own line or trailing) of the one stand-alone m
 gh pr merge <n> -R <owner>/<repo> --squash --match-head-commit <sha> # not-green-ok: doctor-only <sha>
 ```
 
-- the table `DOCTOR_WAIVER_PRS` names exactly six (repo, number) pairs, each with its full head sha (the first four from the Program Cop's relayed text; nevar-validator #8 and nevar.io #410
-  were approved "once their repinned heads are green", a condition the guard cannot check, so the AEC cop confirmed
-  those heads green before adding them):
+- the table `DOCTOR_WAIVER_PRS` names exactly six (repo, number) pairs, each with its full head sha, as the Program Cop gave them (nevar-validator #8 and nevar.io #410
+  were approved "once their repinned heads are green", a condition the guard cannot check: the merging cop must see
+  every other check green on that head first):
   nevar-mail #1430 `89fc888e`, #1379 `b67d082d`, #1382 `3d199af4`; nevar-api #131 `96a53682`; nevar-validator #8
   `de1ce851`; nevar.io #410 `3dccebc0`. The marker sha, the `--match-head-commit` sha, the PR's live head and the
   table's sha must all be equal, so a moved head (a repin, a rebase) has no waiver until the AEC cop adds a new release;
