@@ -1118,6 +1118,43 @@ def billing_failure(h, e):
     return bool(notes) and all(n == BILLING_ANNOTATION for n in notes)
 
 
+# Temporary `--admin` exception for the same PRs (ask#463; Matt, via Platform Ops' comment 8018266995: "Option 1, allow
+# --admin for those five PRs"). A pull_request-mode bypass window lets the cop merge only with `--admin`, which skips
+# the ruleset's required checks, so it is allowed only here: on a PR below, with the not-green-ok marker, when a
+# billing-failed check was actually waived, and while the pinned ruleset's bypass is open right now. nevar-plan #178 is
+# not covered (it needs its own ask). Retire with NOT_GREEN_PRS: delete ADMIN_RULESETS, admin_refusal and the
+# `--admin` branch in check().
+ADMIN_RULESETS = {("bernierllc/nevar-api", 129, "ci/ubicloud-runners"): 27286361,
+                  ("bernierllc/nevar-mail", 1425, "ci/ubicloud-runners"): 23556242,
+                  ("bernierllc/mbernier.com", 348, "ci/ubicloud-runners"): 27286363,
+                  ("bernierllc/nevar.io", 409, "ci/ubicloud-runners"): 25755114,
+                  ("bernierllc/nevar-validator", 7, "ci/ubicloud-runners"): 29127403}  # (repo, PR number, head branch) -> ruleset id
+NO_CLASSIC_PROTECTION = "404 Branch not protected"
+
+
+def admin_refusal(h, view, sha, waived):
+    """'' when `--admin` may merge this PR now, else why not. Runs after not_green passed with a waiver (waived is the
+    billing-failed checks it waived, so an all-green PR never gets --admin). Reads GitHub live and fails closed: the PR's
+    pinned ruleset must apply to the base branch, no classic branch protection may exist (--admin would skip it too), and
+    the ruleset must say the cop's token can bypass it for pull requests only (the window Platform Ops holds). An
+    unread, cut-short or unrecognised answer refuses."""
+    m = PR_URL.fullmatch(view.get("url") or "")
+    rid = ADMIN_RULESETS.get((m.group(2), view.get("number"), view.get("headRefName"))) if m else None
+    if not (rid and waived and waiver_applies(view, sha)):
+        return ("--admin is allowed only on a PR in ADMIN_RULESETS, with its `# not-green-ok` marker, and only when a "
+                "billing-failed check was waived")
+    h.deadline = min(h.deadline + 3 * PER_RUN_EXTRA_S, HOOK_END)
+    base = quote(view["baseRefName"], safe="")
+    ids = _api_lines(view, f"rules/branches/{base}?per_page=100", ".[].ruleset_id", h.cwd, h.deadline)
+    if ids is None or rid not in ids:
+        return f"--admin needs ruleset {rid} to apply to {view['baseRefName']} (could not confirm it)"
+    if _api(view, f"branches/{base}/protection", ".url", h.cwd, h.deadline)[1] != NO_CLASSIC_PROTECTION:
+        return f"--admin would also skip classic branch protection on {view['baseRefName']} (or it could not be read)"
+    if _api_lines(view, f"rulesets/{rid}", ".current_user_can_bypass", h.cwd, h.deadline) != ["pull_requests_only"]:
+        return f"the bypass window on ruleset {rid} is not open (or could not be read)"
+    return ""
+
+
 def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None):
     """Return '' when the PR's checks allow a merge, else a description of why not. seen, when given, gets the
     PR view and its Head, for the checks that run after this one on the same merge (stale_guard).
@@ -1227,6 +1264,8 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None):
     if CUT_SHORT:  # a lookup a time limit cut short: never "all green", whatever that lookup was
         return OUT_OF_TIME
     if not bad and not req_lines:
+        if seen is not None:
+            seen["waived"] = waived
         if notes is not None:
             notes += adv_lines + [f"WAIVED billing-failed check {check_label(e)} (run {RUN_ID.search(e['detailsUrl']).group(1)}, "
                                   f"head {h.sha}) under not-green-ok {NOT_GREEN_REASON}: log it on ask#463" for e in waived]
@@ -1583,7 +1622,7 @@ def _check(cmd, cwd, notes=None):
         if repo is None:
             return ("Blocked: can't parse this merge (a short-flag cluster such as `-dR x` or `-st 5`). "
                     "Spell each flag separately and pass the repo as a standalone `-R owner/repo`.")
-        if flag_on(toks, ("--admin",)):
+        if flag_on(toks, ("--admin",)) and not waiver_sha(cmd):  # the ADMIN_RULESETS exception is vetted after the lookups
             return "Blocked: never bypass required checks with --admin; fix the red check or ask Matt."
 
         if flag_on(toks, ("--auto",)):
@@ -1607,9 +1646,17 @@ def _check(cmd, cwd, notes=None):
         if flag_on(toks, ("--disable-auto",)):
             continue
         heads = [t.partition("=")[2] for t in toks if t.partition("=")[0] == "--match-head-commit"]
-        seen = {}
+        seen, kept = {}, []
         marker = waiver_sha(cmd)
-        why = not_green(ref, repo, d, notes, seen, marker if heads[-1] == marker else None)
+        why = not_green(ref, repo, d, kept, seen, marker if heads[-1] == marker else None)
+        if not why and flag_on(toks, ("--admin",)):
+            denied = admin_refusal(seen["head"], seen["view"], marker if heads[-1] == marker else None, seen.get("waived"))
+            if denied:
+                return f"Blocked: never bypass required checks with --admin ({denied}); fix the red check or ask Matt."
+            kept.append(f"ADMIN merge (--admin) of {ref or 'this branch'} on head {heads[-1]} under not-green-ok "
+                        f"{NOT_GREEN_REASON}: log it on ask#463")
+        if notes is not None and not why:
+            notes += kept
         if why:
             return (f"Blocked: checks are not all green for {ref or 'this branch'} ({why}): "
                     "wait for them (`gh pr checks <n> --watch --fail-fast` in the background) or fix the red "
