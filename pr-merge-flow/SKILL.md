@@ -228,13 +228,16 @@ gh pr merge <n> -R <owner>/<repo> --squash --match-head-commit <sha> # not-green
 It waives a check only when all of these hold, and any miss means the normal block:
 - the marker's reason text is exactly the pinned one, and its sha equals the `--match-head-commit` pin
   and the PR's live head;
-- host `github.com`, and the PR's (repo, head branch) is on the pinned list: `nevar-api`, `nevar-mail`,
-  `mbernier.com`, `nevar.io` and `nevar-validator` on `ci/ubicloud-runners`, and `nevar-plan` on
-  `ci/ubicloud-runners-v2`, all under `bernierllc/`, with the head in that same repo (no fork);
+- host `github.com`, and the PR's (repo, PR number, head branch) is on the pinned list, into `staging`:
+  `nevar-api` #129, `nevar-mail` #1425, `mbernier.com` #348, `nevar.io` #409 and `nevar-validator` #7 on
+  `ci/ubicloud-runners`, and `nevar-plan` #178 on `ci/ubicloud-runners-v2`, all under `bernierllc/`, with
+  the head in that same repo (no fork). A later PR from the same branch name is not on the list;
 - the check is an authenticated Actions job of this PR (the provenance proof above) with conclusion
   `FAILURE`, zero steps in the jobs API, and annotations that are all the exact GitHub billing-refusal
   message. Cancelled, timed-out, started or differently-failed checks are never waived, and neither is
-  a status context.
+  a status context;
+- every attempt of a same-named job in this PR's runs of that workflow also ran zero steps, so a refused
+  rerun never hides an earlier real failure.
 
 `--admin` and `--auto` stay blocked, and every other check must still be green or required-and-green. Each
 waived check is printed as a `WAIVED billing-failed check …` note on the allowed merge: log it on ask#463.

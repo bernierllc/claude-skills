@@ -1066,9 +1066,13 @@ def advisory_path(h, e, required_names):
 # 8016600761 "A is my decision."). Retire it: delete this block, waiver_sha, waiver_applies, billing_failure and the
 # `waive` argument of not_green once those PRs have merged.
 NOT_GREEN_REASON = "ask#463 8013193245 8016600761"
-NOT_GREEN_PRS = frozenset({(f"bernierllc/{r}", "ci/ubicloud-runners")
-                           for r in ("nevar-api", "nevar-mail", "mbernier.com", "nevar.io", "nevar-validator")}
-                          | {("bernierllc/nevar-plan", "ci/ubicloud-runners-v2")})
+NOT_GREEN_BASE = "staging"
+NOT_GREEN_PRS = frozenset({("bernierllc/nevar-api", 129, "ci/ubicloud-runners"),
+                           ("bernierllc/nevar-mail", 1425, "ci/ubicloud-runners"),
+                           ("bernierllc/mbernier.com", 348, "ci/ubicloud-runners"),
+                           ("bernierllc/nevar.io", 409, "ci/ubicloud-runners"),
+                           ("bernierllc/nevar-validator", 7, "ci/ubicloud-runners"),
+                           ("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2")})  # (repo, PR number, head branch)
 BILLING_ANNOTATION = ("The job was not started because recent account payments have failed or your spending limit "
                       "needs to be increased. Please check the 'Billing & plans' section in your settings")
 
@@ -1082,23 +1086,36 @@ def waiver_sha(cmd):
 
 
 def waiver_applies(view, sha):
-    """True when this PR is one of NOT_GREEN_PRS (same-repo branch on github.com) and sha is its live head."""
+    """True when this PR is one of NOT_GREEN_PRS (same-repo branch into NOT_GREEN_BASE on github.com) and sha is
+    its live head."""
     m = PR_URL.fullmatch(view.get("url") or "")
     return bool(m and m.group(1) == "github.com" and sha and view.get("headRefOid") == sha
-                and (m.group(2), view.get("headRefName")) in NOT_GREEN_PRS
+                and (m.group(2), view.get("number"), view.get("headRefName")) in NOT_GREEN_PRS
+                and view.get("baseRefName") == NOT_GREEN_BASE
                 and (view.get("headRepository") or {}).get("nameWithOwner") == m.group(2))
 
 
 def billing_failure(h, e):
     """True when e is an authenticated Actions job of this PR that GitHub refused to start for billing: conclusion
     failure, no steps, and only the billing annotation. prov() proves the job is this PR's own, published by the
-    Actions app (a third-party check run cannot forge the annotation). Any lookup that does not answer is False."""
-    if check_state(e) != "FAILURE" or not h.prov(e):
+    Actions app (a third-party check run cannot forge the annotation). The collapse shows only a job's latest attempt,
+    so every attempt of a same-named job in this PR's runs of that workflow must also have run no steps: a refused
+    rerun never hides a real failure. Any lookup that does not answer is False."""
+    wf = h.prov(e) if check_state(e) == "FAILURE" else None
+    if not wf:
         return False
     job = RUN_ID.search(e["detailsUrl"]).group(2)
-    steps = _api_lines(h.view, f"actions/jobs/{job}", ".steps | length", h.cwd, h.deadline)
+    runs = [r for r, w in h.workflows.items() if w == wf]
+    h.deadline = min(h.deadline + PER_RUN_EXTRA_S * (2 + len(runs)), HOOK_END)  # sized per candidate, as for runs_to_look_up
+    if _api_lines(h.view, f"actions/jobs/{job}", ".steps | length", h.cwd, h.deadline) != [0]:
+        return False
+    for run in runs:
+        rows = _api_lines(h.view, f"actions/runs/{run}/jobs?filter=all&per_page=100",
+                          ".jobs[] | [.name, (.steps | length)]", h.cwd, h.deadline)
+        if not rows or any(len(r) != 2 or (r[0] == check_label(e) and r[1] != 0) for r in rows):
+            return False
     notes = _api_lines(h.view, f"check-runs/{job}/annotations", ".[].message", h.cwd, h.deadline)
-    return steps == [0] and bool(notes) and all(n == BILLING_ANNOTATION for n in notes)
+    return bool(notes) and all(n == BILLING_ANNOTATION for n in notes)
 
 
 def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None):
