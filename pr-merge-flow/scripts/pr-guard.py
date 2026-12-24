@@ -1146,8 +1146,9 @@ def admin_refusal(h, view, sha, waived):
     h.deadline = min(h.deadline + 3 * PER_RUN_EXTRA_S, HOOK_END)
     base = quote(view["baseRefName"], safe="")
     ids = _api_lines(view, f"rules/branches/{base}?per_page=100", ".[].ruleset_id", h.cwd, h.deadline)
-    if ids is None or rid not in ids:
-        return f"--admin needs ruleset {rid} to apply to {view['baseRefName']} (could not confirm it)"
+    if ids is None or set(ids) != {rid}:  # --admin skips every ruleset the token can bypass, so only this one may apply
+        return (f"--admin needs ruleset {rid} to apply to {view['baseRefName']}, and no other ruleset to "
+                "(could not confirm it)")
     if _api(view, f"branches/{base}/protection", ".url", h.cwd, h.deadline)[1] != NO_CLASSIC_PROTECTION:
         return f"--admin would also skip classic branch protection on {view['baseRefName']} (or it could not be read)"
     if _api_lines(view, f"rulesets/{rid}", ".current_user_can_bypass", h.cwd, h.deadline) != ["pull_requests_only"]:
@@ -1155,11 +1156,13 @@ def admin_refusal(h, view, sha, waived):
     return ""
 
 
-def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None):
+def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None, admin=False):
     """Return '' when the PR's checks allow a merge, else a description of why not. seen, when given, gets the
     PR view and its Head, for the checks that run after this one on the same merge (stale_guard).
     waive is the pinned head sha from a `# not-green-ok` comment: it waives billing_failure checks, and only on a
     PR in NOT_GREEN_PRS whose live head is waive (waiver_applies).
+    admin is True for a `--admin` merge: GitHub stops enforcing the base branch's required checks for it, so the
+    guard enforces them itself, with or without a policy file, and no advisory check may be red (ask#463).
 
     Without .github/required-checks.json on the default branch, every check must be green. With it,
     required checks (policy file, rulesets, classic protection) must be present, pinned and SUCCESS, and
@@ -1240,7 +1243,8 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None):
     bad = [e for e in bad if not any(e is w for w in waived)]
     required, why = read_policy(h)
     req_lines, advisory = [], []
-    if required is not None or why:  # opted in (or the file is unreadable): requirements and advisory list
+    forced = admin and required is None and not why  # --admin without the policy file: still read the rulesets
+    if required is not None or why or forced:  # opted in (or the file is unreadable): requirements and advisory list
         if why:
             h.failed.append((POLICY_FILE, why))
         req = set(required or ())
@@ -1255,9 +1259,11 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None):
             req_lines += [f"required check {name} is {check_state(e)} on {h.sha}" for e in matches
                           if not required_ok(e) and not any(e is w for w in waived)]
         names = {n for n, _ in req}
-        advisory = [(e, p) for e in bad if (p := advisory_path(h, e, names))]
+        advisory = [] if forced else [(e, p) for e in bad if (p := advisory_path(h, e, names))]
         if h.failed:  # any lookup that did not resolve turns the exemption off (never "none required")
             advisory = []
+            if forced:  # and an --admin merge cannot go on without the requirements it is skipping
+                req_lines.append("required-check lookup unavailable under --admin")
         bad = [e for e in bad if not any(e is a for a, _ in advisory)]
     adv_lines = [f"advisory check {check_label(e)} is {check_state(e)} (pinned advisory: {p}); not blocking"
                  for e, p in advisory]
@@ -1649,7 +1655,8 @@ def _check(cmd, cwd, notes=None):
         heads = [t.partition("=")[2] for t in toks if t.partition("=")[0] == "--match-head-commit"]
         seen, kept = {}, []
         marker = waiver_sha(cmd)
-        why = not_green(ref, repo, d, kept, seen, marker if heads[-1] == marker else None)
+        why = not_green(ref, repo, d, kept, seen, marker if heads[-1] == marker else None,
+                        admin=flag_on(toks, ("--admin",)))
         if not why and flag_on(toks, ("--admin",)):
             denied = admin_refusal(seen["head"], seen["view"], marker if heads[-1] == marker else None, seen.get("waived"))
             if denied:

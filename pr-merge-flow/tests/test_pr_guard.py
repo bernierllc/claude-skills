@@ -1898,7 +1898,10 @@ assert set(g.ADMIN_RULESETS) < _real_prs and not any("nevar-plan" in repo for re
 g.NOT_GREEN_PRS = frozenset({("o/r", 5, BR)})
 _real_admin, g.ADMIN_RULESETS = g.ADMIN_RULESETS, {("o/r", 5, BR): ADMIN_RID}
 ADMIN = f"{PIN} --admin\n{MARK}"  # one stand-alone merge call, the marker on its own comment line
-OPEN_RULES = [{"type": "pull_request", "ruleset_id": ADMIN_RID}, {"type": "deletion", "ruleset_id": 1}]
+OPEN_RULES = [{"type": "pull_request", "ruleset_id": ADMIN_RID}, {"type": "deletion", "ruleset_id": ADMIN_RID}]
+def req_rule(*contexts, rid=ADMIN_RID):
+    return {"type": "required_status_checks", "ruleset_id": rid,
+            "parameters": {"required_status_checks": [{"context": c} for c in contexts]}}
 def admin(rollup=None, notes=None, cmd=ADMIN, **kw):
     kw.setdefault("rules", OPEN_RULES)
     return waive(rollup or [good, bill_gate], notes, cmd=cmd, **kw)
@@ -1926,7 +1929,19 @@ refused(admin(bypass=_R(0, "")), "not open")
 # The pinned ruleset must apply to the base branch, and classic protection (which --admin also skips) must be absent.
 refused(admin(rules=[]), f"ruleset {ADMIN_RID} to apply")
 refused(admin(rules=[{"type": "pull_request", "ruleset_id": 1}]), f"ruleset {ADMIN_RID} to apply")
-refused(admin(rules=_gh_error(500, "boom")), "to apply")
+refused(admin(rules=OPEN_RULES + [{"type": "deletion", "ruleset_id": 1}]), "no other ruleset")  # --admin skips it too
+blocked(admin(rules=_gh_error(500, "boom")), "lookup unavailable under --admin")  # the required checks can't be read
+# --admin skips the base branch's required checks, so the guard enforces them with no policy file: a required
+# check missing from the rollup, or red, blocks; one that is present and green, or waived, does not.
+blocked(admin(rules=OPEN_RULES + [req_rule("Missing Check")]), "required check Missing Check is MISSING")
+blocked(admin(rules=OPEN_RULES + [req_rule("Review Gate", "Missing Check")]), "Missing Check is MISSING")
+blocked(admin([good, bill_gate, real_red], rules=OPEN_RULES + [req_rule("Test & Build")], annotations={jid(bill_gate): BILL}),
+        "Test & Build")
+assert admin(rules=OPEN_RULES + [req_rule("Review Gate")]) is None  # required and waived (billing-failed)
+assert admin(rules=OPEN_RULES + [req_rule(good["name"])]) is None  # required and green
+blocked(admin(rules=OPEN_RULES + [req_rule("Missing Check", rid=1)], cmd=ADMIN), "Missing Check is MISSING")  # any ruleset's
+# Without --admin the same rules change nothing (a plain merge has GitHub enforce them).
+assert waive([good, bill_gate], rules=OPEN_RULES + [req_rule("Missing Check")]) is None
 refused(admin(classic={"url": "https://api.github.com/repos/o/r/branches/staging/protection"}), "classic branch protection")
 refused(admin(classic=_gh_error(403, "Forbidden")), "classic branch protection")
 refused(admin(classic=_gh_error(404, "Not Found")), "classic branch protection")  # only "Branch not protected" counts as none
@@ -1942,7 +1957,8 @@ assert "run the merge on its own" in admin(cmd=f"echo hi && {PIN} --admin\n{MARK
 # --disable-auto merges nothing and skips the lookups, so it never carries --admin (even with a well-formed marker).
 refused(admin(cmd=f"{PIN} --admin --disable-auto\n{MARK}"))
 refused(admin(cmd=f"{PIN} --admin --disable-auto=true\n{MARK}"))
-# A lookup the time limit cuts short refuses too, whichever of the three it is.
+# A lookup the time limit cuts short refuses too, whichever of the three it is: the required-check reads
+# (rules/branches/, /protection) run inside not_green under --admin and stop it, the ruleset read stops --admin itself.
 for _hit in ("rules/branches/", "/protection", "/rulesets/"):
     _inner = _gh(rollup=[good, bill_gate], head_ref=BR, base="staging", rules=OPEN_RULES,
                  annotations={jid(bill_gate): BILL})
@@ -1955,7 +1971,10 @@ for _hit in ("rules/branches/", "/protection", "/rulesets/"):
         _m = g.check(ADMIN, "/r")
     finally:
         g.subprocess.run = _run
-    refused(_m, "could not")
+    if _hit == "/rulesets/":
+        refused(_m, "could not")
+    else:
+        assert _m and (_m.startswith("Blocked: checks are not all green") or _m == g.OUT_OF_TIME or "could not" in _m), _m
 # The checks that --admin skips are still checked: a real red check blocks it as it blocks a plain merge.
 blocked(admin([bill_gate, real_red], annotations={jid(bill_gate): BILL}), "Test & Build: FAILURE")
 # Mock validation: against bodies recorded from the real API the guard reads the window as closed, and the same

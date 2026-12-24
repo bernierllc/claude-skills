@@ -273,7 +273,11 @@ same `--admin` block naming the missing condition (an all-green PR, or a window,
 - the PR is in `ADMIN_RULESETS`: `nevar-api` #129 (ruleset 27286361), `nevar-mail` #1425 (23556242),
   `mbernier.com` #348 (27286363), `nevar.io` #409 (25755114) and `nevar-validator` #7 (29127403), each on
   `ci/ubicloud-runners` into `staging`. `nevar-plan` #178 is waived for billing but has not been given `--admin`;
-- that ruleset is read live as applying to the base branch (`rules/branches/<base>`);
+- that ruleset is read live as the only ruleset applying to the base branch (`rules/branches/<base>`), because `--admin`
+  skips every ruleset the token can bypass;
+- every check the base branch requires (rulesets and classic protection) is green or waived, read from GitHub itself
+  with no `.github/required-checks.json` needed and no advisory exemption, because `--admin` stops GitHub enforcing
+  them. A required check missing from the rollup blocks, and so does a required-check lookup that fails or is cut short;
 - the base branch has no classic branch protection (only a 404 "Branch not protected" counts; `--admin` skips it too);
 - the ruleset's `current_user_can_bypass` reads exactly `pull_requests_only`, which is the open window.
   `never`, `always`, `exempt`, anything else and any failed or cut-short read mean closed.
@@ -290,7 +294,8 @@ Retirement (owner: the AEC traffic cop, tracked on ask#463): once the six PRs ha
 the `waive` argument and `waived` handling in `not_green`, the marker wiring at the merge call site, this section,
 the 1.9.0 tests, and the `waive=None` in the parity-test stub. Also delete the 1.10.0 pieces: `ADMIN_RULESETS`,
 `NO_CLASSIC_PROTECTION`, `admin_refusal`, `seen["waived"]`, the `--admin` branches in `check()`, the
-`admin_window` fixture, the `--admin` tests and the stub's `classic` and `bypass` parameters, and restore the
+`admin_window` fixture, the `--admin` tests, the `admin` argument and `forced` handling in `not_green`, and the stub's
+`admin`, `classic` and `bypass` parameters, and restore the
 unconditional `--admin` block. A merged PR cannot be merged again, so until then the code is inert.
 
 **Identity in every mode:** with or without the file, a rollup entry joins the newest-run collapse only when
