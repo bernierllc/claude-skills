@@ -1075,15 +1075,17 @@ NOT_GREEN_REASON = "ask#463 8013193245 8016600761"  # unchanged in 1.11.0, so a 
 NOT_GREEN_BASE = "staging"
 NOT_GREEN_ORG = "bernierllc"
 NOT_GREEN_BRANCH = "ci/ubicloud-runners"
-NOT_GREEN_EXTRA_PRS = frozenset({("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2")})  # (repo, PR number, head branch)
+NOT_GREEN_EXTRA_PRS = frozenset({("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2"),
+                                 # 1.11.2: head is not ci/ubicloud-runners, so only a named entry lets ubicloud_pr see it
+                                 ("bernierllc/nevar-platform-ops", 478, "feat/service-template-render")})  # (repo, PR number, head branch)
 NOT_GREEN_UNTIL = datetime.date(2026, 12, 31)  # last UTC day the waiver and the --admin exception work; the AEC cop retires or extends it
-# 1.11.2: ci/ubicloud-runners PRs whose base is main, each named at one head sha, and only those. A main-based PR is outside
-# the staging pattern above, so it is covered only when (repo, PR number) is a key here and its live head equals the value.
-# Each entry is a PR the Program Cop named (ruling 384#8043843418, "at least"); this release ships HELD until the
-# Program Cop posts Matt's words with the PRs. A head that moves needs a new entry, so a push can never ride an old one.
+# 1.11.2: PRs whose base is main, each named at one head sha, and only those. A main-based PR is outside the staging
+# pattern above, so it is covered only when (repo, PR number) is a key here and its live head equals the value.
+# The one entry is the PR Matt named, in the words the Program Cop posted at nevar-platform-ops issue 384 comment
+# 8050103231 (nevar-platform-ops #478). Every other main-based PR stays out until her next post names it with his words.
+# A head that moves needs a new entry, so a push can never ride an old one.
 NOT_GREEN_MAIN_PRS = {  # (repo, PR number) -> full 40-hex head sha
-    ("bernierllc/tools", 459): "8bb246f6907a8b297e06888941a86ea0c1c45083",
-    ("bernierllc/nevar-aec-catalog", 36): "e6e55d73ad10f062351a670629e42123e079d02c",
+    ("bernierllc/nevar-platform-ops", 478): "583ee0304cf32863605dbf5404644f37b12a4d8c",
 }
 
 

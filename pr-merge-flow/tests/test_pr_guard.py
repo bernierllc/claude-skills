@@ -1781,12 +1781,17 @@ for c in ["gh pr merge 5 -R o/r --subject \"$X GH_REPO\"", "gh pr merge 5 -R o/r
 # ---- 1.9.0: not-green-ok waives GitHub's billing refusals on the ask#463 PRs, nothing else ----
 # 1.11.0: a pattern (head branch exactly ci/ubicloud-runners in the org) plus one named exception, not a PR table.
 assert (g.NOT_GREEN_ORG, g.NOT_GREEN_BRANCH) == ("bernierllc", "ci/ubicloud-runners")
-assert g.NOT_GREEN_EXTRA_PRS == {("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2")}
+assert g.NOT_GREEN_EXTRA_PRS == {("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2"),
+                                 ("bernierllc/nevar-platform-ops", 478, "feat/service-template-render")}
 for _repo, _n, _br, _ok in [("bernierllc/nevar-api", 129, "ci/ubicloud-runners", True),
                             ("bernierllc/nevar-app", 69, "ci/ubicloud-runners", True),
                             ("bernierllc/any-future-repo", 1, "ci/ubicloud-runners", True),
                             ("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2", True),
                             ("bernierllc/nevar-plan", 179, "ci/ubicloud-runners-v2", False),  # the exception is one PR
+                            ("bernierllc/nevar-platform-ops", 478, "feat/service-template-render", True),
+                            ("bernierllc/nevar-platform-ops", 479, "feat/service-template-render", False),  # one PR number
+                            ("bernierllc/nevar-platform-ops", 478, "feat/other", False),  # one head branch
+                            ("bernierllc/tools", 478, "feat/service-template-render", False),  # one repo
                             ("bernierllc/nevar-api", 129, "ci/ubicloud-runners-v2", False),
                             ("bernierllc/nevar-api", 129, "ci/ubicloud-runners-x", False),
                             ("bernierllc/nevar-api", 129, "ci/ubicloud-runner", False),
@@ -1855,8 +1860,7 @@ blocked(waive([good, bill_gate], head_ref="ci/ubicloud-runners-v2"), "Review Gat
 blocked(waive([good, bill_gate], host="ghe.example.com"), "Review Gate: FAILURE")
 blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")  # a main-based PR needs its own table entry
 # 1.11.2: a main-based PR is waived only when NOT_GREEN_MAIN_PRS names (repo, number) at exactly the marked live head.
-assert g.NOT_GREEN_MAIN_PRS == {("bernierllc/tools", 459): "8bb246f6907a8b297e06888941a86ea0c1c45083",
-                                ("bernierllc/nevar-aec-catalog", 36): "e6e55d73ad10f062351a670629e42123e079d02c"}
+assert g.NOT_GREEN_MAIN_PRS == {("bernierllc/nevar-platform-ops", 478): "583ee0304cf32863605dbf5404644f37b12a4d8c"}
 _real_main = g.NOT_GREEN_MAIN_PRS
 g.NOT_GREEN_MAIN_PRS = {("o/r", 5): HEAD_SHA}
 assert waive([good, bill_gate], base="main") is None

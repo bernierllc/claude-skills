@@ -238,8 +238,9 @@ a lookup that failed, an earlier attempt that ran steps, no billing annotation):
 - the marker's reason text is exactly the pinned one, and its sha equals the `--match-head-commit` pin
   and the PR's live head;
 - host `github.com`, base `staging`, and the PR is a `ubicloud_pr` (1.11.0; 1.9.0 and 1.10.0 pinned six PR numbers): its
-  head branch is exactly `ci/ubicloud-runners` in a repo under `bernierllc/`, or it is the one named exception,
-  `bernierllc/nevar-plan` #178 on `ci/ubicloud-runners-v2`; the head is in that same repo (no fork). Any other head branch
+  head branch is exactly `ci/ubicloud-runners` in a repo under `bernierllc/`, or it is one of the two named exceptions,
+  `bernierllc/nevar-plan` #178 on `ci/ubicloud-runners-v2` and (1.11.2) `bernierllc/nevar-platform-ops` #478 on
+  `feat/service-template-render`; the head is in that same repo (no fork). Any other head branch
   name, a `ci/ubicloud-runners-v2` anywhere else, another org and a base other than `staging` are outside it;
 - the check is an authenticated Actions job of this PR (the provenance proof above) with conclusion
   `FAILURE`, zero steps in the jobs API, and at least one annotation, every one the exact GitHub billing-refusal
@@ -305,18 +306,19 @@ Expiry (1.11.0): the waiver and the `--admin` exception stop working after `NOT_
 After that date a merge that carries the marker is blocked with a message naming the retirement owner (the AEC traffic
 cop, tracked on ask#463); drop the marker and merge the plain way, or ask the AEC cop to extend it in a new release.
 
-Main-based PRs (1.11.2; HELD, not for use until the Program Cop posts Matt's words with the PRs): the ask#463 marker
-also covers a `ci/ubicloud-runners` PR whose base is `main`, but only when `NOT_GREEN_MAIN_PRS` names that
-(repo, PR number) at its full head sha, and the marker sha, the `--match-head-commit` sha and the live head all equal it.
-Every other rule above is unchanged: the same-repo head, the billing-failure proof, the live ruleset and classic
+Main-based PRs (1.11.2): the ask#463 marker also covers a PR whose base is `main`, but only when `NOT_GREEN_MAIN_PRS`
+names that (repo, PR number) at its full head sha, the PR is a `ubicloud_pr` (so it also needs its `NOT_GREEN_EXTRA_PRS`
+entry when its head is not `ci/ubicloud-runners`), and the marker sha, the `--match-head-commit` sha and the live head all
+equal it. Every other rule above is unchanged: the same-repo head, the billing-failure proof, the live ruleset and classic
 protection reads under `--admin`, no `--auto`, one stand-alone merge call, and the 2026-12-31 expiry. A push to the PR
-moves its head, so the entry stops matching until a new release names the new sha. The table starts with the two PRs
-the Program Cop named in ruling 384#8043843418 (tools #459, nevar-aec-catalog #36). Matt's earlier "A is my decision"
-(ask#463 comment 8016600761) named no base; the staging-only limit came from the guard, and the Program Cop's reading
-that his answer covers `ci/ubicloud-runners` PRs generally is hers, not his. Do not vendor this release, or merge a main-based PR with
-the marker, before she posts his words with the PRs. The hold is process, not code: the code is live in anyone who vendors this
-release, so the claude-skills cop merges this PR only after those words are linked on it. A named PR is a feature PR, not a
-promotion, so it merges with `--squash` and the promotion freshness check (merge-commit merges into `main`) does not apply.
+moves its head, so the entry stops matching until a new release names the new sha. The table holds one PR,
+`bernierllc/nevar-platform-ops` #478 at `583ee0304cf32863605dbf5404644f37b12a4d8c` (head branch
+`feat/service-template-render`), named in the words the Program Cop posted at nevar-platform-ops issue 384 comment
+8050103231. The marker's reason text is unchanged, so a cop's existing marker still works; the Matt-words source is that
+comment, recorded here and in the guard source, not in the marker. Every other main-based PR (tools #459,
+nevar-aec-catalog #36, nevar-platform-ops #466 and any other) stays outside until the Program Cop posts a new comment
+naming it with Matt's words and a new release adds it. A named PR is a feature PR, not a promotion, so it merges with
+`--squash` and the promotion freshness check (merge-commit merges into `main`) does not apply.
 
 Retirement (owner: the AEC traffic cop, tracked on ask#463): once the ask#463 PRs have merged, delete `NOT_GREEN_UNTIL`, `NOT_GREEN_MAIN_PRS`,
 `waiver_expired`, their marker check at the merge call site and the expiry tests, plus `NOT_GREEN_ORG`,
