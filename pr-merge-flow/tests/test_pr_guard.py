@@ -1853,7 +1853,28 @@ blocked(waive([good, bill_gate], cmd=f"{PIN} --body '{MARK}'"), "Review Gate: FA
 blocked(waive([good, bill_gate], head_ref="feat"), "Review Gate: FAILURE")
 blocked(waive([good, bill_gate], head_ref="ci/ubicloud-runners-v2"), "Review Gate: FAILURE")
 blocked(waive([good, bill_gate], host="ghe.example.com"), "Review Gate: FAILURE")
-blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")  # the pinned PRs go into staging
+blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")  # a main-based PR needs its own table entry
+# 1.11.2: a main-based PR is waived only when NOT_GREEN_MAIN_PRS names (repo, number) at exactly the marked live head.
+assert g.NOT_GREEN_MAIN_PRS == {("bernierllc/tools", 459): "8bb246f6907a8b297e06888941a86ea0c1c45083",
+                                ("bernierllc/nevar-aec-catalog", 36): "e6e55d73ad10f062351a670629e42123e079d02c"}
+_real_main = g.NOT_GREEN_MAIN_PRS
+g.NOT_GREEN_MAIN_PRS = {("o/r", 5): HEAD_SHA}
+assert waive([good, bill_gate], base="main") is None
+assert waive([good, bill_gate]) is None  # staging is unchanged
+blocked(waive([good, bill_gate], base="main", head_ref="ci/ubicloud-runners-v2"), "Review Gate: FAILURE")  # branch must match
+blocked(waive([good, bill_gate], base="main", head_ref="feat"), "Review Gate: FAILURE")
+blocked(waive([good, bill_gate], base="main", head_repo="u/r"), "Review Gate: FAILURE")
+blocked(waive([good, bill_gate], base="main", host="ghe.example.com"), "Review Gate: FAILURE")
+blocked(waive([good, bill_gate], base="release"), "Review Gate: FAILURE")  # only staging or a named main PR
+g.NOT_GREEN_MAIN_PRS = {("o/r", 5): "c" * 40}  # named at another head: a push after the ask cannot ride the entry
+blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")
+g.NOT_GREEN_MAIN_PRS = {("o/r", 6): HEAD_SHA}  # another PR number in the same repo
+blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")
+g.NOT_GREEN_MAIN_PRS = {("x/r", 5): HEAD_SHA}  # the same number in another repo
+blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")
+g.NOT_GREEN_MAIN_PRS = {}
+blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")
+g.NOT_GREEN_MAIN_PRS = _real_main
 blocked(waive([good, bill_gate], head_repo="u/r"), "Review Gate: FAILURE")  # a fork's branch of the same name
 g.NOT_GREEN_ORG = "other"
 blocked(waive([good, bill_gate]), "Review Gate: FAILURE")
@@ -2002,7 +2023,12 @@ refused(admin(classic=_gh_error(404, "Not Found")), "classic branch protection")
 blocked(admin(head_ref="feat"), "Review Gate: FAILURE")
 blocked(admin(head_ref="ci/ubicloud-runners-v2"), "Review Gate: FAILURE")
 blocked(admin(head_ref="ci/ubicloud-runners-x"), "Review Gate: FAILURE")
-blocked(admin(base="main"), "Review Gate: FAILURE")
+blocked(admin(base="main"), "Review Gate: FAILURE")  # unnamed main-based PR (the named-PR cases follow the waiver tests)
+g.NOT_GREEN_MAIN_PRS = {("o/r", 5): HEAD_SHA}
+assert admin(base="main") is None  # named at this head; admin_refusal still reads the live ruleset and classic protection
+refused(admin(base="main", classic={"url": "https://api.github.com/repos/o/r/branches/main/protection"}), "classic branch protection")
+refused(admin(base="main", rules=OPEN_RULES + [{"type": "pull_request", "ruleset_id": 778}]), "ruleset")  # main has more than one ruleset
+g.NOT_GREEN_MAIN_PRS = {}
 blocked(admin(head_repo="u/r"), "Review Gate: FAILURE")
 g.NOT_GREEN_ORG = "other"
 blocked(admin(), "Review Gate: FAILURE")

@@ -1,7 +1,7 @@
 ---
 name: pr-merge-flow
 description: Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's traffic cop (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.
-version: 1.11.1
+version: 1.11.2
 author: Bernier LLC
 ---
 
@@ -305,7 +305,18 @@ Expiry (1.11.0): the waiver and the `--admin` exception stop working after `NOT_
 After that date a merge that carries the marker is blocked with a message naming the retirement owner (the AEC traffic
 cop, tracked on ask#463); drop the marker and merge the plain way, or ask the AEC cop to extend it in a new release.
 
-Retirement (owner: the AEC traffic cop, tracked on ask#463): once the ask#463 PRs have merged, delete `NOT_GREEN_UNTIL`,
+Main-based PRs (1.11.2; HELD, not for use until the Program Cop posts Matt's words with the PRs): the ask#463 marker
+also covers a `ci/ubicloud-runners` PR whose base is `main`, but only when `NOT_GREEN_MAIN_PRS` names that
+(repo, PR number) at its full head sha, and the marker sha, the `--match-head-commit` sha and the live head all equal it.
+Every other rule above is unchanged: the same-repo head, the billing-failure proof, the live ruleset and classic
+protection reads under `--admin`, no `--auto`, one stand-alone merge call, and the 2026-12-31 expiry. A push to the PR
+moves its head, so the entry stops matching until a new release names the new sha. The table starts with the two PRs
+the Program Cop named in ruling 384#8043843418 (tools #459, nevar-aec-catalog #36). Matt's earlier "A is my decision"
+(ask#463 comment 8016600761) named no base; the staging-only limit came from the guard, and the Program Cop's reading
+that his answer covers `ci/ubicloud-runners` PRs generally is hers, not his. Do not vendor this release, or merge a main-based PR with
+the marker, before she posts his words with the PRs.
+
+Retirement (owner: the AEC traffic cop, tracked on ask#463): once the ask#463 PRs have merged, delete `NOT_GREEN_UNTIL`, `NOT_GREEN_MAIN_PRS`,
 `waiver_expired`, their marker check at the merge call site and the expiry tests, plus `NOT_GREEN_ORG`,
 `NOT_GREEN_BRANCH`, `NOT_GREEN_EXTRA_PRS`, `ubicloud_pr`,
 `NOT_GREEN_REASON`, `NOT_GREEN_BASE`, `BILLING_ANNOTATION`, `waiver_sha`, `waiver_applies`, `billing_failure`,

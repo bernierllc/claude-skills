@@ -1077,6 +1077,14 @@ NOT_GREEN_ORG = "bernierllc"
 NOT_GREEN_BRANCH = "ci/ubicloud-runners"
 NOT_GREEN_EXTRA_PRS = frozenset({("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2")})  # (repo, PR number, head branch)
 NOT_GREEN_UNTIL = datetime.date(2026, 12, 31)  # last UTC day the waiver and the --admin exception work; the AEC cop retires or extends it
+# 1.11.2: ci/ubicloud-runners PRs whose base is main, each named at one head sha, and only those. A main-based PR is outside
+# the staging pattern above, so it is covered only when (repo, PR number) is a key here and its live head equals the value.
+# Each entry is a PR the Program Cop named (ruling 384#8043843418, "at least"); this release ships HELD until the
+# Program Cop posts Matt's words with the PRs. A head that moves needs a new entry, so a push can never ride an old one.
+NOT_GREEN_MAIN_PRS = {  # (repo, PR number) -> full 40-hex head sha
+    ("bernierllc/tools", 459): "8bb246f6907a8b297e06888941a86ea0c1c45083",
+    ("bernierllc/nevar-aec-catalog", 36): "e6e55d73ad10f062351a670629e42123e079d02c",
+}
 
 
 def waiver_expired(today=None):
@@ -1103,12 +1111,14 @@ def ubicloud_pr(repo, number, branch):
 
 
 def waiver_applies(view, sha):
-    """True when this PR qualifies (ubicloud_pr: same-repo branch into NOT_GREEN_BASE on github.com) and sha is
-    its live head."""
+    """True when this PR qualifies (ubicloud_pr: same-repo branch into NOT_GREEN_BASE on github.com, or into main when
+    NOT_GREEN_MAIN_PRS names it at exactly sha) and sha is its live head."""
     m = PR_URL.fullmatch(view.get("url") or "")
+    base = view.get("baseRefName")
     return bool(m and m.group(1) == "github.com" and sha and view.get("headRefOid") == sha
                 and ubicloud_pr(m.group(2), view.get("number"), view.get("headRefName"))
-                and view.get("baseRefName") == NOT_GREEN_BASE
+                and (base == NOT_GREEN_BASE
+                     or (base == "main" and NOT_GREEN_MAIN_PRS.get((m.group(2), view.get("number"))) == sha))
                 and (view.get("headRepository") or {}).get("nameWithOwner") == m.group(2))
 
 
