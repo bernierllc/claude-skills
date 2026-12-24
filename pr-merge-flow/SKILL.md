@@ -314,7 +314,9 @@ moves its head, so the entry stops matching until a new release names the new sh
 the Program Cop named in ruling 384#8043843418 (tools #459, nevar-aec-catalog #36). Matt's earlier "A is my decision"
 (ask#463 comment 8016600761) named no base; the staging-only limit came from the guard, and the Program Cop's reading
 that his answer covers `ci/ubicloud-runners` PRs generally is hers, not his. Do not vendor this release, or merge a main-based PR with
-the marker, before she posts his words with the PRs.
+the marker, before she posts his words with the PRs. The hold is process, not code: the code is live in anyone who vendors this
+release, so the claude-skills cop merges this PR only after those words are linked on it. A named PR is a feature PR, not a
+promotion, so it merges with `--squash` and the promotion freshness check (merge-commit merges into `main`) does not apply.
 
 Retirement (owner: the AEC traffic cop, tracked on ask#463): once the ask#463 PRs have merged, delete `NOT_GREEN_UNTIL`, `NOT_GREEN_MAIN_PRS`,
 `waiver_expired`, their marker check at the merge call site and the expiry tests, plus `NOT_GREEN_ORG`,

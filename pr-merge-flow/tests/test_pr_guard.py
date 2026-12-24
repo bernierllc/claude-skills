@@ -2104,8 +2104,15 @@ try:
     for _cmd in (WAIVE, ADMIN):
         _m = waive([good, bill_gate], cmd=_cmd, rules=OPEN_RULES) if _cmd == ADMIN else waive([good, bill_gate], cmd=_cmd)
         assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m and "AEC traffic cop" in _m, _m
+    g.NOT_GREEN_MAIN_PRS = {("o/r", 5): HEAD_SHA}  # 1.11.2: a named main-based PR expires with the rest
+    _m = waive([good, bill_gate], base="main")
+    assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m, _m
 finally:
     g.NOT_GREEN_UNTIL = g.datetime.date.max
+    g.NOT_GREEN_MAIN_PRS = {}
+# the shipped table is full lowercase 40-hex shas keyed (repo, int PR number)
+assert all(isinstance(k[1], int) and k[0].count("/") == 1 and len(v) == 40 and v == v.lower() and set(v) <= set("0123456789abcdef")
+           for k, v in _real_main.items())
 
 # ---- 1.11.1: the doctor-only waiver, a second path apart from ask#463 ----
 # Matt: "Yes, doctor only (Recommended)" (Platform Ops thread, relayed by the Program Cop). One check, six PRs at their
