@@ -1788,7 +1788,7 @@ assert g.BILLING_ANNOTATION.startswith("The job was not started because recent a
 _real_prs, g.NOT_GREEN_PRS = g.NOT_GREEN_PRS, frozenset({("o/r", 5, "ci/ubicloud-runners")})
 BR = "ci/ubicloud-runners"
 ADMIN_RID = 777  # the stub's pinned ruleset
-MARK =f"# not-green-ok: {g.NOT_GREEN_REASON} {HEAD_SHA}"
+MARK = f"# not-green-ok: {g.NOT_GREEN_REASON} {HEAD_SHA}"
 WAIVE = f"{PIN} {MARK}"
 BILL = [g.BILLING_ANNOTATION]
 def jid(e):
@@ -1946,6 +1946,26 @@ blocked(admin(rules=OPEN_RULES + [req_rule("Missing Check")], policy=EMPTY), "re
 blocked(admin(rules=_gh_error(500, "boom"), policy=EMPTY), "lookup unavailable under --admin")
 blocked(admin(policy=_gh_error(500, "boom")), "lookup unavailable under --admin")
 assert admin(policy=EMPTY) is None
+# No advisory exemption under --admin: a pinned advisory check (doctor) that is red blocks it, and a plain merge it does not.
+_adv = dict(policy=EMPTY, annotations={jid(bill_gate): BILL})
+blocked(admin([good, bill_gate, doctor_red], rules=OPEN_RULES + [req_rule("Review Gate")], **_adv), "doctor: FAILURE")
+assert waive([good, bill_gate, doctor_red], rules=RULESET_GATE, **_adv) is None
+# A lookup that fails once and then answers (admin_refusal re-reads rules/branches) still blocks: not_green sees the failure.
+for _once in ("rules/branches/", "/protection"):
+    _first = [True]
+    _inner = _gh(rollup=[good, bill_gate], head_ref=BR, base="staging", rules=OPEN_RULES + [req_rule("Missing Check")],
+                 annotations={jid(bill_gate): BILL}, policy=EMPTY)
+    def _run_once(args, *a, _inner=_inner, _once=_once, **k):
+        if args[:2] == ["gh", "api"] and _once in next(x for x in args if x.startswith("repos/")) and _first[0]:
+            _first[0] = False
+            return _gh_error(500, "boom")
+        return _inner(args, *a, **k)
+    g.subprocess.run = _run_once
+    try:
+        _m = g.check(ADMIN, "/r")
+    finally:
+        g.subprocess.run = _run
+    blocked(_m, "lookup unavailable under --admin")
 # Without --admin the same rules change nothing (a plain merge has GitHub enforce them).
 assert waive([good, bill_gate], rules=OPEN_RULES + [req_rule("Missing Check")]) is None
 refused(admin(classic={"url": "https://api.github.com/repos/o/r/branches/staging/protection"}), "classic branch protection")

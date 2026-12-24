@@ -286,8 +286,10 @@ same `--admin` block naming the missing condition (an all-green PR, or a window,
 `--auto` stays blocked (so does `--admin` with `--disable-auto`), the merge must still be alone in its command, and the
 pin and live-head rules are unchanged. Scope: `--admin` skips everything the open window lets the cop's token
 bypass, including the ruleset's `pull_request` rule (approvals, conversation resolution), not only the waived billing
-check. The guard enforces checks and reads one ruleset, so review and thread state rest on the required Review Gate
-check and the traffic cop's live recheck before the merge.
+check. The guard enforces required status checks and reads one ruleset, so review and thread state rest on the
+required Review Gate check and the traffic cop's live recheck before the merge. Any other rule type in the pinned
+ruleset (`workflows`, `code_scanning`, `required_deployments`) is skipped the same way and is not read, so whoever
+opens a window checks the ruleset's rule types first.
 Each allowed use adds an `ADMIN merge (--admin) …` line to the hook's `additionalContext`; the cop logs it on issue 463.
 
 Retirement (owner: the AEC traffic cop, tracked on ask#463): once the six PRs have merged, delete `NOT_GREEN_PRS`,

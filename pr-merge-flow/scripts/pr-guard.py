@@ -16,7 +16,8 @@ text is what the agent sees.
    targets the UPSTREAM repo (a claude-skills PR landed on anthropics/skills
    this way, 2026-09-28). Blocked until the target is explicit.
 
-4. No ungated merge. `gh pr merge --admin` and `--auto` are always blocked (Review Gate does not
+4. No ungated merge. `gh pr merge --admin` and `--auto` are always blocked, except the temporary, window-gated
+   `--admin` of ADMIN_RULESETS (1.10.0, ask#463; SKILL.md) (Review Gate does not
    re-run on late review/thread events, so auto-merge can land a PR a late P2 should have
    stopped). Every merge pins the reviewed head with `--match-head-commit <sha>` and needs every
    check SUCCESS/SKIPPED/NEUTRAL (PR #325 merged on a CANCELLED check). Fails closed.
