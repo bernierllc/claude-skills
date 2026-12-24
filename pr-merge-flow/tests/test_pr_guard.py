@@ -1940,6 +1940,12 @@ blocked(admin([good, bill_gate, real_red], rules=OPEN_RULES + [req_rule("Test & 
 assert admin(rules=OPEN_RULES + [req_rule("Review Gate")]) is None  # required and waived (billing-failed)
 assert admin(rules=OPEN_RULES + [req_rule(good["name"])]) is None  # required and green
 blocked(admin(rules=OPEN_RULES + [req_rule("Missing Check", rid=1)], cmd=ADMIN), "Missing Check is MISSING")  # any ruleset's
+# The same holds when the repo has a policy file (empty, or unreadable): --admin never relies on it alone, and a failed
+# required-check read blocks even though the policy's own requirements are met (round 3 P1).
+blocked(admin(rules=OPEN_RULES + [req_rule("Missing Check")], policy=EMPTY), "required check Missing Check is MISSING")
+blocked(admin(rules=_gh_error(500, "boom"), policy=EMPTY), "lookup unavailable under --admin")
+blocked(admin(policy=_gh_error(500, "boom")), "lookup unavailable under --admin")
+assert admin(policy=EMPTY) is None
 # Without --admin the same rules change nothing (a plain merge has GitHub enforce them).
 assert waive([good, bill_gate], rules=OPEN_RULES + [req_rule("Missing Check")]) is None
 refused(admin(classic={"url": "https://api.github.com/repos/o/r/branches/staging/protection"}), "classic branch protection")
@@ -1974,7 +1980,7 @@ for _hit in ("rules/branches/", "/protection", "/rulesets/"):
     if _hit == "/rulesets/":
         refused(_m, "could not")
     else:
-        assert _m and (_m.startswith("Blocked: checks are not all green") or _m == g.OUT_OF_TIME or "could not" in _m), _m
+        blocked(_m, g.OUT_OF_TIME)
 # The checks that --admin skips are still checked: a real red check blocks it as it blocks a plain merge.
 blocked(admin([bill_gate, real_red], annotations={jid(bill_gate): BILL}), "Test & Build: FAILURE")
 # Mock validation: against bodies recorded from the real API the guard reads the window as closed, and the same

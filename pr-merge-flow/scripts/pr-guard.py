@@ -1243,7 +1243,7 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None, admin=F
     bad = [e for e in bad if not any(e is w for w in waived)]
     required, why = read_policy(h)
     req_lines, advisory = [], []
-    forced = admin and required is None and not why  # --admin without the policy file: still read the rulesets
+    forced = admin  # --admin always reads the rulesets and takes no advisory exemption, whatever the policy file says
     if required is not None or why or forced:  # opted in (or the file is unreadable): requirements and advisory list
         if why:
             h.failed.append((POLICY_FILE, why))
@@ -1262,7 +1262,7 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None, admin=F
         advisory = [] if forced else [(e, p) for e in bad if (p := advisory_path(h, e, names))]
         if h.failed:  # any lookup that did not resolve turns the exemption off (never "none required")
             advisory = []
-            if forced:  # and an --admin merge cannot go on without the requirements it is skipping
+            if forced:  # and an --admin merge cannot go on with any lookup unresolved (it skips what they would enforce)
                 req_lines.append("required-check lookup unavailable under --admin")
         bad = [e for e in bad if not any(e is a for a, _ in advisory)]
     adv_lines = [f"advisory check {check_label(e)} is {check_state(e)} (pinned advisory: {p}); not blocking"

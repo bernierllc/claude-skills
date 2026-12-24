@@ -276,8 +276,9 @@ same `--admin` block naming the missing condition (an all-green PR, or a window,
 - that ruleset is read live as the only ruleset applying to the base branch (`rules/branches/<base>`), because `--admin`
   skips every ruleset the token can bypass;
 - every check the base branch requires (rulesets and classic protection) is green or waived, read from GitHub itself
-  with no `.github/required-checks.json` needed and no advisory exemption, because `--admin` stops GitHub enforcing
-  them. A required check missing from the rollup blocks, and so does a required-check lookup that fails or is cut short;
+  whether or not `.github/required-checks.json` exists and with no advisory exemption, because `--admin` stops GitHub
+  enforcing them. A required check missing from the rollup blocks, and so does any required-check or policy-file lookup
+  that fails or is cut short;
 - the base branch has no classic branch protection (only a 404 "Branch not protected" counts; `--admin` skips it too);
 - the ruleset's `current_user_can_bypass` reads exactly `pull_requests_only`, which is the open window.
   `never`, `always`, `exempt`, anything else and any failed or cut-short read mean closed.
