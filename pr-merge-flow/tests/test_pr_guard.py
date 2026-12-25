@@ -1781,12 +1781,17 @@ for c in ["gh pr merge 5 -R o/r --subject \"$X GH_REPO\"", "gh pr merge 5 -R o/r
 # ---- 1.9.0: not-green-ok waives GitHub's billing refusals on the ask#463 PRs, nothing else ----
 # 1.11.0: a pattern (head branch exactly ci/ubicloud-runners in the org) plus one named exception, not a PR table.
 assert (g.NOT_GREEN_ORG, g.NOT_GREEN_BRANCH) == ("bernierllc", "ci/ubicloud-runners")
-assert g.NOT_GREEN_EXTRA_PRS == {("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2")}
+assert g.NOT_GREEN_EXTRA_PRS == {("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2"),
+                                 ("bernierllc/nevar-platform-ops", 478, "feat/service-template-render")}
 for _repo, _n, _br, _ok in [("bernierllc/nevar-api", 129, "ci/ubicloud-runners", True),
                             ("bernierllc/nevar-app", 69, "ci/ubicloud-runners", True),
                             ("bernierllc/any-future-repo", 1, "ci/ubicloud-runners", True),
                             ("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2", True),
                             ("bernierllc/nevar-plan", 179, "ci/ubicloud-runners-v2", False),  # the exception is one PR
+                            ("bernierllc/nevar-platform-ops", 478, "feat/service-template-render", True),
+                            ("bernierllc/nevar-platform-ops", 479, "feat/service-template-render", False),  # one PR number
+                            ("bernierllc/nevar-platform-ops", 478, "feat/other", False),  # one head branch
+                            ("bernierllc/tools", 478, "feat/service-template-render", False),  # one repo
                             ("bernierllc/nevar-api", 129, "ci/ubicloud-runners-v2", False),
                             ("bernierllc/nevar-api", 129, "ci/ubicloud-runners-x", False),
                             ("bernierllc/nevar-api", 129, "ci/ubicloud-runner", False),
@@ -1853,7 +1858,41 @@ blocked(waive([good, bill_gate], cmd=f"{PIN} --body '{MARK}'"), "Review Gate: FA
 blocked(waive([good, bill_gate], head_ref="feat"), "Review Gate: FAILURE")
 blocked(waive([good, bill_gate], head_ref="ci/ubicloud-runners-v2"), "Review Gate: FAILURE")
 blocked(waive([good, bill_gate], host="ghe.example.com"), "Review Gate: FAILURE")
-blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")  # the pinned PRs go into staging
+blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")  # a main-based PR needs its own table entry
+# 1.11.2: a main-based PR is waived only when NOT_GREEN_MAIN_PRS names (repo, number) at exactly the marked live head.
+assert g.NOT_GREEN_MAIN_PRS == {("bernierllc/nevar-platform-ops", 478): "583ee0304cf32863605dbf5404644f37b12a4d8c"}
+_real_main = g.NOT_GREEN_MAIN_PRS
+g.NOT_GREEN_MAIN_PRS = {("o/r", 5): HEAD_SHA}
+assert waive([good, bill_gate], base="main") is None
+blocked(waive([good, bill_gate]), "Review Gate: FAILURE")  # a PR named for main is waived on main only, never retargeted to staging
+g.NOT_GREEN_MAIN_PRS = {("o/r", 6): HEAD_SHA}
+assert waive([good, bill_gate]) is None  # staging is unchanged for every PR the table does not name
+g.NOT_GREEN_MAIN_PRS = {("o/r", 5): HEAD_SHA}
+blocked(waive([good, bill_gate], base="main", head_ref="ci/ubicloud-runners-v2"), "Review Gate: FAILURE")  # branch must match
+blocked(waive([good, bill_gate], base="main", head_ref="feat"), "Review Gate: FAILURE")
+blocked(waive([good, bill_gate], base="main", head_repo="u/r"), "Review Gate: FAILURE")
+blocked(waive([good, bill_gate], base="main", host="ghe.example.com"), "Review Gate: FAILURE")
+blocked(waive([good, bill_gate], base="release"), "Review Gate: FAILURE")  # only staging or a named main PR
+g.NOT_GREEN_MAIN_PRS = {("o/r", 5): "c" * 40}  # named at another head: a push after the ask cannot ride the entry
+blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")
+g.NOT_GREEN_MAIN_PRS = {("o/r", 6): HEAD_SHA}  # another PR number in the same repo
+blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")
+g.NOT_GREEN_MAIN_PRS = {("x/r", 5): HEAD_SHA}  # the same number in another repo
+blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")
+g.NOT_GREEN_MAIN_PRS = {}
+blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")
+g.NOT_GREEN_MAIN_PRS = _real_main
+# the shipped entry end to end through waiver_applies: org and tables real, head branch not ci/ubicloud-runners
+g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = _real_org, _real_extra
+_p478 = {"url": "https://github.com/bernierllc/nevar-platform-ops/pull/478", "number": 478, "baseRefName": "main",
+         "headRefName": "feat/service-template-render", "headRefOid": "583ee0304cf32863605dbf5404644f37b12a4d8c",
+         "headRepository": {"nameWithOwner": "bernierllc/nevar-platform-ops"}}
+assert g.waiver_applies(_p478, _p478["headRefOid"])
+_other = "5" * 40
+assert not g.waiver_applies({**_p478, "headRefOid": _other}, _other)  # a push after the ask
+assert not g.waiver_applies({**_p478, "baseRefName": "staging"}, _p478["headRefOid"])  # retargeted
+assert not g.waiver_applies({**_p478, "number": 466}, _p478["headRefOid"])
+g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = "o", frozenset()
 blocked(waive([good, bill_gate], head_repo="u/r"), "Review Gate: FAILURE")  # a fork's branch of the same name
 g.NOT_GREEN_ORG = "other"
 blocked(waive([good, bill_gate]), "Review Gate: FAILURE")
@@ -2002,7 +2041,12 @@ refused(admin(classic=_gh_error(404, "Not Found")), "classic branch protection")
 blocked(admin(head_ref="feat"), "Review Gate: FAILURE")
 blocked(admin(head_ref="ci/ubicloud-runners-v2"), "Review Gate: FAILURE")
 blocked(admin(head_ref="ci/ubicloud-runners-x"), "Review Gate: FAILURE")
-blocked(admin(base="main"), "Review Gate: FAILURE")
+blocked(admin(base="main"), "Review Gate: FAILURE")  # unnamed main-based PR (the named-PR cases follow the waiver tests)
+g.NOT_GREEN_MAIN_PRS = {("o/r", 5): HEAD_SHA}
+assert admin(base="main") is None  # named at this head; admin_refusal still reads the live ruleset and classic protection
+refused(admin(base="main", classic={"url": "https://api.github.com/repos/o/r/branches/main/protection"}), "classic branch protection")
+refused(admin(base="main", rules=OPEN_RULES + [{"type": "pull_request", "ruleset_id": 778}]), "ruleset")  # main has more than one ruleset
+g.NOT_GREEN_MAIN_PRS = {}
 blocked(admin(head_repo="u/r"), "Review Gate: FAILURE")
 g.NOT_GREEN_ORG = "other"
 blocked(admin(), "Review Gate: FAILURE")
@@ -2078,8 +2122,15 @@ try:
     for _cmd in (WAIVE, ADMIN):
         _m = waive([good, bill_gate], cmd=_cmd, rules=OPEN_RULES) if _cmd == ADMIN else waive([good, bill_gate], cmd=_cmd)
         assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m and "AEC traffic cop" in _m, _m
+    g.NOT_GREEN_MAIN_PRS = {("o/r", 5): HEAD_SHA}  # 1.11.2: a named main-based PR expires with the rest
+    _m = waive([good, bill_gate], base="main")
+    assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m, _m
 finally:
     g.NOT_GREEN_UNTIL = g.datetime.date.max
+    g.NOT_GREEN_MAIN_PRS = {}
+# the shipped table is full lowercase 40-hex shas keyed (repo, int PR number)
+assert all(isinstance(k[1], int) and k[0].count("/") == 1 and len(v) == 40 and v == v.lower() and set(v) <= set("0123456789abcdef")
+           for k, v in _real_main.items())
 
 # ---- 1.11.1: the doctor-only waiver, a second path apart from ask#463 ----
 # Matt: "Yes, doctor only (Recommended)" (Platform Ops thread, relayed by the Program Cop). One check, six PRs at their
