@@ -1,7 +1,7 @@
 ---
 name: pr-merge-flow
 description: Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's traffic cop (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.
-version: 1.11.2
+version: 1.11.3
 author: Bernier LLC
 ---
 
@@ -239,9 +239,9 @@ a lookup that failed, an earlier attempt that ran steps, no billing annotation):
   and the PR's live head;
 - host `github.com`, base `staging` (or `main` for the one PR `NOT_GREEN_MAIN_PRS` names, at its pinned head only; that PR is never
   waived on `staging`), and the PR is a `ubicloud_pr` (1.11.0; 1.9.0 and 1.10.0 pinned six PR numbers): its
-  head branch is exactly `ci/ubicloud-runners` in a repo under `bernierllc/`, or it is one of the two named exceptions,
-  `bernierllc/nevar-plan` #178 on `ci/ubicloud-runners-v2` and (1.11.2) `bernierllc/nevar-platform-ops` #478 on
-  `feat/service-template-render`; the head is in that same repo (no fork). Any other head branch
+  head branch is exactly `ci/ubicloud-runners` in a repo under `bernierllc/`, or it is the one named exception,
+  `bernierllc/nevar-plan` #178 on `ci/ubicloud-runners-v2` (1.11.3 removed the 1.11.2 exception for
+  `bernierllc/nevar-platform-ops` #478); the head is in that same repo (no fork). Any other head branch
   name, a `ci/ubicloud-runners-v2` anywhere else, another org and a base other than `staging` (or `main` for the named PR) are outside it;
 - the check is an authenticated Actions job of this PR (the provenance proof above) with conclusion
   `FAILURE`, zero steps in the jobs API, and at least one annotation, every one the exact GitHub billing-refusal
@@ -312,12 +312,15 @@ names that (repo, PR number) at its full head sha, the PR is a `ubicloud_pr` (so
 entry when its head is not `ci/ubicloud-runners`), and the marker sha, the `--match-head-commit` sha and the live head all
 equal it. Every other rule above is unchanged: the same-repo head, the billing-failure proof, the live ruleset and classic
 protection reads under `--admin`, no `--auto`, one stand-alone merge call, and the 2026-12-31 expiry. A push to the PR
-moves its head, so the entry stops matching until a new release names the new sha. The table holds one PR,
-`bernierllc/nevar-platform-ops` #478 at `583ee0304cf32863605dbf5404644f37b12a4d8c` (head branch
-`feat/service-template-render`), named in the words the Program Cop posted at nevar-platform-ops issue 384 comment
-8050103231. The marker's reason text is unchanged, so a cop's existing marker still works; the Matt-words source is that
-comment, recorded here and in the guard source, not in the marker. Every other main-based PR (tools #459,
-nevar-aec-catalog #36, nevar-platform-ops #466 and any other) stays outside until the Program Cop posts a new comment
+moves its head, so the entry stops matching until a new release names the new sha. The table holds one PR (1.11.3
+replaced the 1.11.2 entry for #478), `bernierllc/nevar-platform-ops` #466 at `96f76f49e34a4fcc893654ce198a7b08344842f0`
+(head branch `ci/ubicloud-runners`, which carries the review-gate 5.4.1 re-vendor that main needs before any agent merge
+there passes review-gate's vendored-skill check), named in the Program Cop's ruling at nevar-platform-ops issue 384
+comment 8050713584, which quotes Matt on #478: "For #478, the nevar service template - we are a go on moving that
+forward. Do the needful to keep that moving forward." #478 itself is not named: after #466 lands it syncs main and
+merges on green checks with no marker. The marker's reason text is unchanged, so a cop's existing marker still works; the
+Matt-words source is that comment, recorded here and in the guard source, not in the marker. Every other main-based PR
+(tools #459, nevar-aec-catalog #36 and any other) stays outside until the Program Cop posts a new comment
 naming it with Matt's words and a new release adds it. A named PR is a feature PR, not a promotion, so it merges with
 `--squash` and the promotion freshness check (merge-commit merges into `main`) does not apply.
 
