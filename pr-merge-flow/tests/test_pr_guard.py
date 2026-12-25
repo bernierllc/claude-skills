@@ -1861,7 +1861,7 @@ blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")  # a main
 # 1.11.4: plus the 14 held main-based ci/ubicloud-runners PRs of ruling work:ubicloud-rollout-finish, each at one head.
 assert g.NOT_GREEN_MAIN_PRS[("bernierllc/nevar-platform-ops", 466)] == "96f76f49e34a4fcc893654ce198a7b08344842f0"
 assert len(g.NOT_GREEN_MAIN_PRS) == 15 and all(re.fullmatch(r"[0-9a-f]{40}", v) for v in g.NOT_GREEN_MAIN_PRS.values())
-assert ("bernierllc/tools", 459) in g.NOT_GREEN_MAIN_PRS and ("bernierllc/nevar-aec-catalog", 36) in g.NOT_GREEN_MAIN_PRS
+assert sorted(k for k in g.NOT_GREEN_MAIN_PRS if k[1] != 466) == [('bernierllc/agency-agents', 22), ('bernierllc/aihelp', 5), ('bernierllc/brain-trust-mcp', 22), ('bernierllc/claude-skills', 235), ('bernierllc/communitycenter', 2), ('bernierllc/demo-repository', 1), ('bernierllc/nevar-aec-catalog', 36), ('bernierllc/neverhub', 1), ('bernierllc/retrograde', 3), ('bernierllc/review-gate-repro14', 7), ('bernierllc/rondemo', 6), ('bernierllc/spammer_evidence', 18), ('bernierllc/symmetrical-octo-couscous-demo-repository', 1), ('bernierllc/tools', 459)]  # the ruling's 14, nothing else
 assert ("bernierllc/nevar-aec-catalog", 37) not in g.NOT_GREEN_MAIN_PRS  # excluded: not in the ruling
 assert not any(k[0] == "bernierllc/shopify-shadow-cart" for k in g.NOT_GREEN_MAIN_PRS)
 _real_main = g.NOT_GREEN_MAIN_PRS
