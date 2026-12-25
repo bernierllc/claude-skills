@@ -1068,7 +1068,8 @@ def advisory_path(h, e, required_names):
 # "A is my decision."; widened by comment 8019777559, "You have my approval to do the needful to get this working, then
 # to get it secure. Do what you need to do.", read by Platform Ops and the Program Cop as the same scoped procedure for
 # the remaining repos' ci/ubicloud-runners PRs into staging). 1.11.0 replaces the per-PR table with a pattern: a PR
-# qualifies when its head is NOT_GREEN_BRANCH in a repo of NOT_GREEN_ORG, or is one of NOT_GREEN_EXTRA_PRS (nevar-plan
+# qualifies when its head is NOT_GREEN_BRANCH (or, on a staging base only, one of NOT_GREEN_STAGING_BRANCHES) in a repo of
+# NOT_GREEN_ORG, or is one of NOT_GREEN_EXTRA_PRS (nevar-plan
 # #178 uses -v2). Retire it: delete this block, waiver_sha, waiver_applies, billing_failure and the `waive` argument of
 # not_green once those PRs have merged.
 NOT_GREEN_REASON = "ask#463 8013193245 8016600761"  # unchanged in 1.11.0, so a cop's existing marker still works
@@ -1076,6 +1077,11 @@ NOT_GREEN_BASE = "staging"
 NOT_GREEN_ORG = "bernierllc"
 NOT_GREEN_BRANCH = "ci/ubicloud-runners"
 NOT_GREEN_EXTRA_PRS = frozenset({("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2")})  # (repo, PR number, head branch)
+# 1.11.5: head branches covered on a NOT_GREEN_BASE (staging) base only, never main. Basis: the Program Cop's ruling
+# work:hub-runner-revendor at nevar-platform-ops issue 479 comment 8059504641 item 2, which reads Matt's "You are approved
+# to do what you need to do to get the repos working on ubicloud" and "roll this out to all the repos" as covering the
+# hub-runner re-vendor PRs; the ruling logs that reading as owed to Matt, so it is not his naming of this branch.
+NOT_GREEN_STAGING_BRANCHES = frozenset({"ci/hub-runner-revendor"})
 NOT_GREEN_UNTIL = datetime.date(2026, 12, 31)  # last UTC day the waiver and the --admin exception work; the AEC cop retires or extends it
 # 1.11.2: PRs whose base is main, each named at one head sha, and only those. A main-based PR is outside the staging
 # pattern above, so it is covered only when (repo, PR number) is a key here and its live head equals the value.
@@ -1126,7 +1132,7 @@ def waiver_sha(cmd):
 
 def ubicloud_pr(repo, number, branch):
     """A PR the ask#463 waiver may cover: head exactly NOT_GREEN_BRANCH in a NOT_GREEN_ORG repo, or a named exception."""
-    return (repo.partition("/")[0] == NOT_GREEN_ORG and branch == NOT_GREEN_BRANCH) \
+    return (repo.partition("/")[0] == NOT_GREEN_ORG and (branch == NOT_GREEN_BRANCH or branch in NOT_GREEN_STAGING_BRANCHES)) \
         or (repo, number, branch) in NOT_GREEN_EXTRA_PRS
 
 
@@ -1138,7 +1144,8 @@ def waiver_applies(view, sha):
     return bool(m and m.group(1) == "github.com" and sha and view.get("headRefOid") == sha
                 and ubicloud_pr(m.group(2), view.get("number"), view.get("headRefName"))
                 and ((base == NOT_GREEN_BASE and (m.group(2), view.get("number")) not in NOT_GREEN_MAIN_PRS)
-                     or (base == "main" and NOT_GREEN_MAIN_PRS.get((m.group(2), view.get("number"))) == sha))
+                     or (base == "main" and view.get("headRefName") not in NOT_GREEN_STAGING_BRANCHES
+                         and NOT_GREEN_MAIN_PRS.get((m.group(2), view.get("number"))) == sha))
                 and (view.get("headRepository") or {}).get("nameWithOwner") == m.group(2))
 
 
