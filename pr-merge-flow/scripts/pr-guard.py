@@ -1075,17 +1075,19 @@ NOT_GREEN_REASON = "ask#463 8013193245 8016600761"  # unchanged in 1.11.0, so a 
 NOT_GREEN_BASE = "staging"
 NOT_GREEN_ORG = "bernierllc"
 NOT_GREEN_BRANCH = "ci/ubicloud-runners"
-NOT_GREEN_EXTRA_PRS = frozenset({("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2"),
-                                 # 1.11.2: head is not ci/ubicloud-runners, so only a named entry lets ubicloud_pr see it
-                                 ("bernierllc/nevar-platform-ops", 478, "feat/service-template-render")})  # (repo, PR number, head branch)
+NOT_GREEN_EXTRA_PRS = frozenset({("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2")})  # (repo, PR number, head branch)
 NOT_GREEN_UNTIL = datetime.date(2026, 12, 31)  # last UTC day the waiver and the --admin exception work; the AEC cop retires or extends it
 # 1.11.2: PRs whose base is main, each named at one head sha, and only those. A main-based PR is outside the staging
 # pattern above, so it is covered only when (repo, PR number) is a key here and its live head equals the value.
-# The one entry is the PR Matt named, in the words the Program Cop posted at nevar-platform-ops issue 384 comment
-# 8050103231 (nevar-platform-ops #478). Every other main-based PR stays out until her next post names it with his words.
-# A head that moves needs a new entry, so a push can never ride an old one.
+# 1.11.3: the one entry is nevar-platform-ops #466 (ci/ubicloud-runners into main, which carries the review-gate 5.4.1
+# re-vendor that main needs before any agent merge there passes review-gate's vendored-skill check). Basis: the Program
+# Cop's ruling at nevar-platform-ops issue 384 comment 8050713584, quoting Matt on #478: "For #478, the nevar service
+# template - we are a go on moving that forward. Do the needful to keep that moving forward." (her reading: the prerequisite
+# is the needful). #478 itself is no longer named: after #466 lands it syncs main and merges on green checks, no marker.
+# Every other main-based PR stays out until her next post names it with his words. A head that moves needs a new entry,
+# so a push can never ride an old one.
 NOT_GREEN_MAIN_PRS = {  # (repo, PR number) -> full 40-hex head sha
-    ("bernierllc/nevar-platform-ops", 478): "583ee0304cf32863605dbf5404644f37b12a4d8c",
+    ("bernierllc/nevar-platform-ops", 466): "96f76f49e34a4fcc893654ce198a7b08344842f0",
 }
 
 
