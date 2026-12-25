@@ -237,11 +237,12 @@ block with no mention of a waiver, so check these when it does not apply (wrong 
 a lookup that failed, an earlier attempt that ran steps, no billing annotation):
 - the marker's reason text is exactly the pinned one, and its sha equals the `--match-head-commit` pin
   and the PR's live head;
-- host `github.com`, base `staging`, and the PR is a `ubicloud_pr` (1.11.0; 1.9.0 and 1.10.0 pinned six PR numbers): its
+- host `github.com`, base `staging` (or `main` for the one PR `NOT_GREEN_MAIN_PRS` names, at its pinned head only; that PR is never
+  waived on `staging`), and the PR is a `ubicloud_pr` (1.11.0; 1.9.0 and 1.10.0 pinned six PR numbers): its
   head branch is exactly `ci/ubicloud-runners` in a repo under `bernierllc/`, or it is one of the two named exceptions,
   `bernierllc/nevar-plan` #178 on `ci/ubicloud-runners-v2` and (1.11.2) `bernierllc/nevar-platform-ops` #478 on
   `feat/service-template-render`; the head is in that same repo (no fork). Any other head branch
-  name, a `ci/ubicloud-runners-v2` anywhere else, another org and a base other than `staging` are outside it;
+  name, a `ci/ubicloud-runners-v2` anywhere else, another org and a base other than `staging` (or `main` for the named PR) are outside it;
 - the check is an authenticated Actions job of this PR (the provenance proof above) with conclusion
   `FAILURE`, zero steps in the jobs API, and at least one annotation, every one the exact GitHub billing-refusal
   message. Cancelled, timed-out, started or differently-failed checks are never waived, and neither is

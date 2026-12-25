@@ -1119,7 +1119,7 @@ def waiver_applies(view, sha):
     base = view.get("baseRefName")
     return bool(m and m.group(1) == "github.com" and sha and view.get("headRefOid") == sha
                 and ubicloud_pr(m.group(2), view.get("number"), view.get("headRefName"))
-                and (base == NOT_GREEN_BASE
+                and ((base == NOT_GREEN_BASE and (m.group(2), view.get("number")) not in NOT_GREEN_MAIN_PRS)
                      or (base == "main" and NOT_GREEN_MAIN_PRS.get((m.group(2), view.get("number"))) == sha))
                 and (view.get("headRepository") or {}).get("nameWithOwner") == m.group(2))
 

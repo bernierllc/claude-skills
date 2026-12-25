@@ -1864,7 +1864,10 @@ assert g.NOT_GREEN_MAIN_PRS == {("bernierllc/nevar-platform-ops", 478): "583ee03
 _real_main = g.NOT_GREEN_MAIN_PRS
 g.NOT_GREEN_MAIN_PRS = {("o/r", 5): HEAD_SHA}
 assert waive([good, bill_gate], base="main") is None
-assert waive([good, bill_gate]) is None  # staging is unchanged
+blocked(waive([good, bill_gate]), "Review Gate: FAILURE")  # a PR named for main is waived on main only, never retargeted to staging
+g.NOT_GREEN_MAIN_PRS = {("o/r", 6): HEAD_SHA}
+assert waive([good, bill_gate]) is None  # staging is unchanged for every PR the table does not name
+g.NOT_GREEN_MAIN_PRS = {("o/r", 5): HEAD_SHA}
 blocked(waive([good, bill_gate], base="main", head_ref="ci/ubicloud-runners-v2"), "Review Gate: FAILURE")  # branch must match
 blocked(waive([good, bill_gate], base="main", head_ref="feat"), "Review Gate: FAILURE")
 blocked(waive([good, bill_gate], base="main", head_repo="u/r"), "Review Gate: FAILURE")
@@ -1879,6 +1882,17 @@ blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")
 g.NOT_GREEN_MAIN_PRS = {}
 blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")
 g.NOT_GREEN_MAIN_PRS = _real_main
+# the shipped entry end to end through waiver_applies: org and tables real, head branch not ci/ubicloud-runners
+g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = _real_org, _real_extra
+_p478 = {"url": "https://github.com/bernierllc/nevar-platform-ops/pull/478", "number": 478, "baseRefName": "main",
+         "headRefName": "feat/service-template-render", "headRefOid": "583ee0304cf32863605dbf5404644f37b12a4d8c",
+         "headRepository": {"nameWithOwner": "bernierllc/nevar-platform-ops"}}
+assert g.waiver_applies(_p478, _p478["headRefOid"])
+_other = "5" * 40
+assert not g.waiver_applies({**_p478, "headRefOid": _other}, _other)  # a push after the ask
+assert not g.waiver_applies({**_p478, "baseRefName": "staging"}, _p478["headRefOid"])  # retargeted
+assert not g.waiver_applies({**_p478, "number": 466}, _p478["headRefOid"])
+g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = "o", frozenset()
 blocked(waive([good, bill_gate], head_repo="u/r"), "Review Gate: FAILURE")  # a fork's branch of the same name
 g.NOT_GREEN_ORG = "other"
 blocked(waive([good, bill_gate]), "Review Gate: FAILURE")
