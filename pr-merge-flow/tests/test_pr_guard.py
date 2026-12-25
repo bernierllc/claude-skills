@@ -1899,6 +1899,23 @@ _t459 = {**_p466, "url": "https://github.com/bernierllc/tools/pull/459", "number
          "headRefOid": "8bb246f6907a8b297e06888941a86ea0c1c45083", "headRepository": {"nameWithOwner": "bernierllc/tools"}}
 assert g.waiver_applies(_t459, _t459["headRefOid"])  # 1.11.4
 assert not g.waiver_applies({**_t459, "headRefOid": _other}, _other)  # a push after the ruling
+# 1.11.5: ci/hub-runner-revendor is covered on a staging base only, by exact branch name, in the org
+assert g.NOT_GREEN_STAGING_BRANCHES == {"ci/hub-runner-revendor"}
+_hub = {**_p466, "url": "https://github.com/bernierllc/nevar-dns/pull/15", "number": 15, "baseRefName": "staging",
+        "headRefName": "ci/hub-runner-revendor", "headRefOid": "9" * 40, "headRepository": {"nameWithOwner": "bernierllc/nevar-dns"}}
+assert g.waiver_applies(_hub, _hub["headRefOid"])
+assert not g.waiver_applies({**_hub, "baseRefName": "main"}, _hub["headRefOid"])  # never main
+_main_named = dict(g.NOT_GREEN_MAIN_PRS)
+g.NOT_GREEN_MAIN_PRS[("bernierllc/nevar-dns", 15)] = _hub["headRefOid"]
+assert not g.waiver_applies({**_hub, "baseRefName": "main"}, _hub["headRefOid"])  # not even if the main table named it
+g.NOT_GREEN_MAIN_PRS.clear(); g.NOT_GREEN_MAIN_PRS.update(_main_named)
+for _br in ["ci/hub-runner-revendor-v2", "ci/hub-runner-revendor ", "CI/hub-runner-revendor", "ci/hub-runner-revendo",
+            "feat/ci/hub-runner-revendor", "refs/heads/ci/hub-runner-revendor", "x-ci/hub-runner-revendor"]:
+    assert not g.waiver_applies({**_hub, "headRefName": _br}, _hub["headRefOid"]), _br
+assert not g.waiver_applies({**_hub, "url": "https://github.com/other/nevar-dns/pull/15",
+                             "headRepository": {"nameWithOwner": "other/nevar-dns"}}, _hub["headRefOid"])  # another org
+assert not g.waiver_applies({**_hub, "headRepository": {"nameWithOwner": "u/nevar-dns"}}, _hub["headRefOid"])  # a fork
+assert not g.waiver_applies(_hub, "8" * 40)  # marker sha is not the live head
 # 1.11.3: #478 is no longer named anywhere, on main or retargeted to staging
 _p478 = {**_p466, "url": "https://github.com/bernierllc/nevar-platform-ops/pull/478", "number": 478,
          "headRefName": "feat/service-template-render", "headRefOid": "583ee0304cf32863605dbf5404644f37b12a4d8c"}
