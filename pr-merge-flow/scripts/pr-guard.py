@@ -1068,7 +1068,8 @@ def advisory_path(h, e, required_names):
 # "A is my decision."; widened by comment 8019777559, "You have my approval to do the needful to get this working, then
 # to get it secure. Do what you need to do.", read by Platform Ops and the Program Cop as the same scoped procedure for
 # the remaining repos' ci/ubicloud-runners PRs into staging). 1.11.0 replaces the per-PR table with a pattern: a PR
-# qualifies when its head is NOT_GREEN_BRANCH in a repo of NOT_GREEN_ORG, or is one of NOT_GREEN_EXTRA_PRS (nevar-plan
+# qualifies when its head is NOT_GREEN_BRANCH (or, on a staging base only, one of NOT_GREEN_STAGING_BRANCHES) in a repo of
+# NOT_GREEN_ORG, or is one of NOT_GREEN_EXTRA_PRS (nevar-plan
 # #178 uses -v2). Retire it: delete this block, waiver_sha, waiver_applies, billing_failure and the `waive` argument of
 # not_green once those PRs have merged.
 NOT_GREEN_REASON = "ask#463 8013193245 8016600761"  # unchanged in 1.11.0, so a cop's existing marker still works

@@ -239,7 +239,8 @@ a lookup that failed, an earlier attempt that ran steps, no billing annotation):
   and the PR's live head;
 - host `github.com`, base `staging` (or `main` for the one PR `NOT_GREEN_MAIN_PRS` names, at its pinned head only; that PR is never
   waived on `staging`), and the PR is a `ubicloud_pr` (1.11.0; 1.9.0 and 1.10.0 pinned six PR numbers): its
-  head branch is exactly `ci/ubicloud-runners` in a repo under `bernierllc/`, or it is the one named exception,
+  head branch is exactly `ci/ubicloud-runners` in a repo under `bernierllc/` (1.11.5: or exactly `ci/hub-runner-revendor`
+  on a `staging` base only), or it is the one named exception,
   `bernierllc/nevar-plan` #178 on `ci/ubicloud-runners-v2` (1.11.3 removed the 1.11.2 exception for
   `bernierllc/nevar-platform-ops` #478); the head is in that same repo (no fork). Any other head branch
   name, a `ci/ubicloud-runners-v2` anywhere else, another org and a base other than `staging` (or `main` for the named PR) are outside it;
@@ -265,7 +266,7 @@ two scope questions to him: "You have my approval to do the needful to get this 
 you need to do." (https://github.com/bernierllc/nevar-platform-ops/issues/463#issuecomment-8019777559, comment id
 8019777559). That comment names neither question and picks no option. 1.11.0 follows the narrow reading Platform Ops and
 the Program Cop recorded, which is theirs and not Matt's words: the same scoped procedure for the remaining repos'
-`ci/ubicloud-runners` PRs into `staging` (and `nevar-plan` #178), one per window. Not main promotions, and not a
+`ci/ubicloud-runners` PRs into `staging` (and `nevar-plan` #178; 1.11.5 adds the `ci/hub-runner-revendor` PRs into `staging`), one per window. Not main promotions, and not a
 widened waiver for a real non-billing failure (`mbernier.com` #348's Dependency Vulnerability Scan stays a block).
 Platform Ops opens each
 window (one bypass actor, at most 15 minutes) and the repo's traffic cop merges inside it. The merge is one
@@ -309,7 +310,7 @@ cop, tracked on ask#463); drop the marker and merge the plain way, or ask the AE
 
 Main-based PRs (1.11.2): the ask#463 marker also covers a PR whose base is `main`, but only when `NOT_GREEN_MAIN_PRS`
 names that (repo, PR number) at its full head sha, the PR is a `ubicloud_pr` (so it also needs its `NOT_GREEN_EXTRA_PRS`
-entry when its head is not `ci/ubicloud-runners`), and the marker sha, the `--match-head-commit` sha and the live head all
+entry when its head is not `ci/ubicloud-runners`; a `ci/hub-runner-revendor` head is never waived on `main`), and the marker sha, the `--match-head-commit` sha and the live head all
 equal it. Every other rule above is unchanged: the same-repo head, the billing-failure proof, the live ruleset and classic
 protection reads under `--admin`, no `--auto`, one stand-alone merge call, and the 2026-12-31 expiry. A push to the PR
 moves its head, so the entry stops matching until a new release names the new sha. The table holds 15 PRs. 1.11.4 added the 14 held `ci/ubicloud-runners` PRs into main (tools #459, claude-skills #235,
