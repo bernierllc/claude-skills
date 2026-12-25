@@ -1084,10 +1084,26 @@ NOT_GREEN_UNTIL = datetime.date(2026, 12, 31)  # last UTC day the waiver and the
 # Cop's ruling at nevar-platform-ops issue 384 comment 8050713584, quoting Matt on #478: "For #478, the nevar service
 # template - we are a go on moving that forward. Do the needful to keep that moving forward." (her reading: the prerequisite
 # is the needful). #478 itself is no longer named: after #466 lands it syncs main and merges on green checks, no marker.
-# Every other main-based PR stays out until her next post names it with his words. A head that moves needs a new entry,
-# so a push can never ride an old one.
+# 1.11.4: the 14 held main-based ci/ubicloud-runners PRs, each at its head as of 2026-12-25 03:48Z. Basis: the Program Cop's
+# ruling work:ubicloud-rollout-finish at nevar-platform-ops issue 479 comment 8055038977, quoting Matt: "Let's get the
+# rest of the runners wrapped up, moved over to ubicloud please." Every other main-based PR stays out until a ruling names
+# it. A head that moves needs a new entry, so a push can never ride an old one.
 NOT_GREEN_MAIN_PRS = {  # (repo, PR number) -> full 40-hex head sha
     ("bernierllc/nevar-platform-ops", 466): "96f76f49e34a4fcc893654ce198a7b08344842f0",
+    ("bernierllc/tools", 459): "8bb246f6907a8b297e06888941a86ea0c1c45083",
+    ("bernierllc/claude-skills", 235): "01889dc9e38fd5dea2751191bbf5628747d4330c",
+    ("bernierllc/agency-agents", 22): "eb758bc4e1f25b3e939a45e6abdd080b8046fd28",
+    ("bernierllc/nevar-aec-catalog", 36): "e6e55d73ad10f062351a670629e42123e079d02c",
+    ("bernierllc/neverhub", 1): "949dab94718ed84c353004b8ddd24d4853a9f627",
+    ("bernierllc/brain-trust-mcp", 22): "530591fb0e0e7ebe66a2a0151e776fe83bb5cefc",
+    ("bernierllc/communitycenter", 2): "e86dbcd9a45c429f2c8e73f6292cc4991570f26d",
+    ("bernierllc/retrograde", 3): "2e0fe3001aa94f7308b5dbb3a939da086d1e46f1",
+    ("bernierllc/aihelp", 5): "35ef200ff1834d2b2757f1d38a0e1465cda0a3d4",
+    ("bernierllc/rondemo", 6): "b7544101ed01822eca5a8a8e9a953d38131f3f81",
+    ("bernierllc/spammer_evidence", 18): "75186602f3c6cadd1006f127f47bf07fbb2c3803",
+    ("bernierllc/review-gate-repro14", 7): "8aae382ca1e6e64a1fe091651c581aa5e0626a4e",
+    ("bernierllc/symmetrical-octo-couscous-demo-repository", 1): "97ddc198d9e62678b845c02b736ab1f27556435c",
+    ("bernierllc/demo-repository", 1): "df5589e169d89c595ad57b24a4490497e352eb6c",
 }
 
 
