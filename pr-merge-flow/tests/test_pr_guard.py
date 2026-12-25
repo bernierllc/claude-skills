@@ -1858,7 +1858,12 @@ blocked(waive([good, bill_gate], host="ghe.example.com"), "Review Gate: FAILURE"
 blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")  # a main-based PR needs its own table entry
 # 1.11.2: a main-based PR is waived only when NOT_GREEN_MAIN_PRS names (repo, number) at exactly the marked live head.
 # 1.11.3: the one entry is nevar-platform-ops #466 at its re-vendor head.
-assert g.NOT_GREEN_MAIN_PRS == {("bernierllc/nevar-platform-ops", 466): "96f76f49e34a4fcc893654ce198a7b08344842f0"}
+# 1.11.4: plus the 14 held main-based ci/ubicloud-runners PRs of ruling work:ubicloud-rollout-finish, each at one head.
+assert g.NOT_GREEN_MAIN_PRS[("bernierllc/nevar-platform-ops", 466)] == "96f76f49e34a4fcc893654ce198a7b08344842f0"
+assert len(g.NOT_GREEN_MAIN_PRS) == 15 and all(re.fullmatch(r"[0-9a-f]{40}", v) for v in g.NOT_GREEN_MAIN_PRS.values())
+assert sorted(k for k in g.NOT_GREEN_MAIN_PRS if k[1] != 466) == [('bernierllc/agency-agents', 22), ('bernierllc/aihelp', 5), ('bernierllc/brain-trust-mcp', 22), ('bernierllc/claude-skills', 235), ('bernierllc/communitycenter', 2), ('bernierllc/demo-repository', 1), ('bernierllc/nevar-aec-catalog', 36), ('bernierllc/neverhub', 1), ('bernierllc/retrograde', 3), ('bernierllc/review-gate-repro14', 7), ('bernierllc/rondemo', 6), ('bernierllc/spammer_evidence', 18), ('bernierllc/symmetrical-octo-couscous-demo-repository', 1), ('bernierllc/tools', 459)]  # the ruling's 14, nothing else
+assert ("bernierllc/nevar-aec-catalog", 37) not in g.NOT_GREEN_MAIN_PRS  # excluded: not in the ruling
+assert not any(k[0] == "bernierllc/shopify-shadow-cart" for k in g.NOT_GREEN_MAIN_PRS)
 _real_main = g.NOT_GREEN_MAIN_PRS
 g.NOT_GREEN_MAIN_PRS = {("o/r", 5): HEAD_SHA}
 assert waive([good, bill_gate], base="main") is None
@@ -1890,6 +1895,10 @@ _other = "5" * 40
 assert not g.waiver_applies({**_p466, "headRefOid": _other}, _other)  # a push after the ask
 assert not g.waiver_applies({**_p466, "baseRefName": "staging"}, _p466["headRefOid"])  # retargeted
 assert not g.waiver_applies({**_p466, "number": 478}, _p466["headRefOid"])
+_t459 = {**_p466, "url": "https://github.com/bernierllc/tools/pull/459", "number": 459,
+         "headRefOid": "8bb246f6907a8b297e06888941a86ea0c1c45083", "headRepository": {"nameWithOwner": "bernierllc/tools"}}
+assert g.waiver_applies(_t459, _t459["headRefOid"])  # 1.11.4
+assert not g.waiver_applies({**_t459, "headRefOid": _other}, _other)  # a push after the ruling
 # 1.11.3: #478 is no longer named anywhere, on main or retargeted to staging
 _p478 = {**_p466, "url": "https://github.com/bernierllc/nevar-platform-ops/pull/478", "number": 478,
          "headRefName": "feat/service-template-render", "headRefOid": "583ee0304cf32863605dbf5404644f37b12a4d8c"}
