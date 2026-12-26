@@ -1,6 +1,6 @@
 # destructive-guard: know which packages run their arguments
 
-Status: planned, priority P3. Owner: the claude-skills cop. Origin: the last Codex review of https://github.com/bernierllc/claude-skills/pull/247 (destructive-guard 0.5.0), accepted there as a known limit. Tracker: see the ROADMAP entry.
+Status: planned, priority P3. Owner: the claude-skills cop. Origin: the last Codex review of https://github.com/bernierllc/claude-skills/pull/247 (destructive-guard 0.5.0), accepted there as a known limit. Tracker: https://app.notion.com/p/Follow-up-destructive-guard-package-command-exemption-npx-cowsay-doppler-run-over-block-P3-4424efecc95a811c8252fd0fcf23cb63
 
 ## What happens
 
