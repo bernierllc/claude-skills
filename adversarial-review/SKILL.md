@@ -1,7 +1,7 @@
 ---
 name: adversarial-review
 description: Run the adversarial PR review loop with Codex-first spend and inline line-item PR comments. Use whenever you open or push a PR, say a PR is ready, hand work to a traffic cop, need a code review, or fall through reviewers after Codex/Cursor quota failures. Prefer this skill over remembering review order from AGENTS.md prose.
-version: 3.1.1
+version: 3.1.0
 author: Bernier LLC
 ---
 
@@ -77,7 +77,7 @@ The exact format is `Fallback review: <reviewer> on <sha> — verdict: <verdict>
 
 ## After the loop
 
-In T3: hand the PR to `Project Manager · <repo>` (an older thread may still be titled `Traffic Cop · <repo>`; search both, per `project-manager.md`). Do not self-merge around a missing cop.
+In T3: hand the PR to `Traffic Cop · <repo>` (`traffic-cop.md`). Do not self-merge around a missing cop.
 
 Install **`review-gate`** in the same repos so merge/CI enforcement matches this loop (conversation resolution + trusted `Review Gate` check).
 
