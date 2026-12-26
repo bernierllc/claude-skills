@@ -275,8 +275,23 @@ def may_be_run(w):
         "run", re.sub(r"\{.*\}|\[.*\]", "*", lit))
 
 
+SEQUENCE = re.compile(r"\{(?:([-+]?[0-9]+)\.\.([-+]?[0-9]+)|(.)\.\.(.))(?:\.\.[-+]?[0-9]+)?\}")
+
+
+def sequence_words(brace):
+    """The words of a brace without a comma: `{1..9}` as its two ends (no guarded name holds a digit), `{a..e}` as each
+    character, any other (`{x..yz}`) as the one word the shell leaves it, its braces hidden."""
+    m = SEQUENCE.fullmatch(brace)
+    if not m:
+        return [f"_{brace[1:-1]}_"]
+    if m[1]:
+        return [m[1], m[2]]
+    first, last = ord(m[3]), ord(m[4])
+    return [chr(c) for c in (range(first, last + 1) if first <= last else range(first, last - 1, -1))]
+
+
 def brace_words(w):
-    """The words bash makes of w's braces, in order, a sequence (`{1..3}`) as `*`. Too many are one `*`: any word."""
+    """The words the shell makes of w's braces, in order. Too many are one `*`: any word."""
     todo, done = [w], []
     while todo:
         if len(todo) + len(done) > 64:
@@ -284,7 +299,7 @@ def brace_words(w):
         w = todo.pop()
         m = BRACE.search(w)
         if m:
-            todo += [w[:m.start()] + a + w[m.end():] for a in (m[0][1:-1].split(",") if "," in m[0] else "*")]
+            todo += [w[:m.start()] + a + w[m.end():] for a in (m[0][1:-1].split(",") if "," in m[0] else sequence_words(m[0]))]
         else:
             done.append(w)
     return done[::-1]
@@ -1753,7 +1768,7 @@ def allowed_forms():
     owner could write allows nothing, and says so."""
     try:
         # one descriptor, so the file checked is the file read; O_NONBLOCK: opening a FIFO must not hang the hook
-        with open(os.open(ALLOWED_FORMS, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+        with open(os.open(ALLOWED_FORMS, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), encoding="utf-8") as f:
             st = os.fstat(f.fileno())
             if not stat.S_ISREG(st.st_mode) or st.st_uid != os.stat(__file__).st_uid or st.st_mode & 0o022:
                 raise ValueError("it must be a regular file with the guard's owner and no group or world write")
@@ -1800,7 +1815,7 @@ def decide(cmd, cwd):
 
 def main():
     try:
-        data = json.load(sys.stdin)
+        data = json.load(sys.stdin.buffer)  # bytes: JSON is UTF-8 whatever the locale
     except ValueError as e:
         print(f"Blocked by destructive-guard (release {RELEASE}): the hook input is not JSON ({e}), "
               "so the command cannot be checked.", file=sys.stderr)

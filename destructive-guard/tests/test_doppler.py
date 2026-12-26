@@ -182,6 +182,9 @@ ALLOWED = [
     "doppler run --fallback 'cache{old/a,new/b}.json' -- echo '$NAME'", "doppler run --fallback '{old,new}/c.json' -- echo '$NAME'",
     "doppler run --fallback '{old.json,new/old.json}' -- echo '$NAME'", "doppler run --fallback '{a,b/{c,d}}.json' -- echo '$NAME'",
     "doppler run --unknown -- echo '{old.json,new/old.json}'",
+    "doppler run --fallback '{1..3}' -- echo hello", "doppler run --fallback 'cache{1..100}.json' -- echo '$NAME'",
+    "doppler run --fallback '{a..c}' -- echo '$NAME'", "doppler run --fallback '{old..new}.json' -- echo '$NAME'",
+    "doppler run --fallback '{01..10..3}/{a..c}' -- echo '$NAME'", "doppler run --fallback cache{1..3} -- echo '*'",
     # SHELL set inside the command to an sh-like shell, to itself, for another variable, or where doppler runs no text
     "SHELL=/bin/bash doppler run --command 'npm test'", "env SHELL=/bin/zsh doppler run --command 'npm test'",
     "SHELL=$SHELL doppler run --command 'npm test'", "export SHELL=\"${SHELL}\"; doppler run --command 'npm test'",
@@ -414,6 +417,18 @@ def test_word_outside_ascii_matches_quoted_or_not(tmp_path):
     assert codes == [0, 0, 2, 2]
 
 
+@pytest.mark.parametrize("locale", ["C", "en_US.US-ASCII", "en_US.ISO8859-1", "en_US.UTF-8"])
+def test_raw_utf8_setting_and_input_match_in_any_locale(tmp_path, locale):
+    entry = ["doppler", "run", "--", "railway", "up", "caf\u00e9"]
+    (install(tmp_path)[1]).write_text(json.dumps([entry], ensure_ascii=False), encoding="utf-8")
+    codes = [subprocess.run([sys.executable, "-I", "-S", str(tmp_path / "releases/x/destructive-guard.py")],
+                            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": WT},
+                                             ensure_ascii=False).encode(),
+                            env={"PATH": os.environ["PATH"], "LC_ALL": locale}, capture_output=True).returncode
+             for cmd in (" ".join(entry), " ".join(entry) + "e")]
+    assert codes == [0, 2]
+
+
 def test_unquoted_word_zsh_would_expand_does_not_match(tmp_path):
     guard, _ = install(tmp_path, json.dumps([["doppler", "run", "--", "railway", "up", "=sh"], ["doppler", "run", "--", "railway", "up", "a=sh"]]))
     codes = [guard.decide("doppler run -- railway up " + word, WT)[0] for word in ("'=sh'", '"="sh', "a=sh", "=sh")]
@@ -570,6 +585,10 @@ def test_hook_reads_the_setting(tmp_path):
     ("doppler run --fallback y{a,/git} -p a -- reset --hard", 2), ("doppler run --fallback y{a,/git} -p a -- status", 0),
     # an option, `run` or nothing among the words moves the command further: every word may be it
     ("doppler run --fallback y{a,/git}{,x} -- npm test", 0), ("doppler --fallback {x,run} git reset --hard", 2),
+    # a sequence makes words too
+    ("doppler run --fallback g{h..i}t reset --hard", 2), ("doppler run --fallback g{k..i}t reset --hard", 2),
+    ("doppler run --fallback {1..2}{,/../git} reset --hard", 2), ("doppler run --fallback '{1..3}' git reset --hard", 2),
+    ("doppler run --fallback g{1..2}t reset --hard", 0), ("doppler run --fallback {a..z}{a..z}{a..z} reset --hard", 2),
     ("doppler run --fallback {x,--fallback} -- y git reset --hard", 2), ("doppler run --fallback {,git} -- reset --hard", 2),
 ])
 def test_brace_value_of_plain_words(tmp_path, cmd, code):
