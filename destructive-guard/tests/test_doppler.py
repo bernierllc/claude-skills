@@ -75,7 +75,7 @@ BLOCKED = [
     "echo a | xargs doppler run --", "echo a | xargs doppler run -p x", "echo a | xargs doppler",
     "echo run | xargs doppler -c my-config", "echo a | xargs doppler r?n", "echo a | xargs doppler $SUB",
     "echo a | xargs env doppler run", "echo a | xargs -I{} doppler run -- {}", "echo a | xargs -I{} doppler {} -- id",
-    "echo a | xargs -I{} doppler r{} -- id", "echo a | xargs -I{} doppler 'r{}' -- id", "echo a | xargs -I'*' doppler '--conf*' secrets run -- id",
+    "echo a | xargs -I{} doppler r{} -- id", "echo a | xargs -I{} doppler 'r{}' -- id", "echo un | xargs -I'|' doppler 'r|' -- id",
 "echo a | xargs -I{} doppler --conf{} secrets run -- id",
     "echo a | xargs -I{} doppler -p{} secrets run -- id", "echo a | xargs -I{} doppler run --help {} -- git reset --hard",
     "echo run | xargs doppler --unknown secrets", "echo a | xargs -I{} doppler --unknown secrets {} -- id",
