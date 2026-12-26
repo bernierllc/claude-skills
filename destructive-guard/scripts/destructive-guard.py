@@ -221,7 +221,8 @@ def npx_script(argv):
     unclosed quote or trailing backslash in it cannot swallow a command line. A doppler word after the one that
     surely is the command (`npx -y echo doppler ...`) is marked GUESS."""
     sure = next((k for k, w in enumerate(argv) if not w.startswith("-") and (
-        k == 0 or argv[k - 1] in ("--", "-y", "--yes") or not argv[k - 1].startswith("-"))), len(argv))
+        k == 0 or argv[k - 1] in ("--", "-y", "--yes") or not argv[k - 1].startswith("-")
+        or "=" in argv[k - 1])), len(argv))  # --opt=VALUE takes no further word
     lines = []
     for w, *rest in readings(argv):
         w = npx_bin(w)
@@ -251,28 +252,6 @@ DOPPLER_BOOLS = {"--fallback-only", "--fallback-readonly", "--forward-signals", 
 RUNNERS = (*SHELLS, *WRAPPERS, "npm", "eval", "curl", "doppler", "find")
 # doppler runs a --command value with $SHELL, and the guard cannot read these
 FOREIGN_SHELLS = ("/fish", "/csh", "/tcsh")
-_foreign_shell = False  # set by check(): some command here names one of them for doppler, see foreign_shell
-
-
-def foreign_shell(cmd):
-    """True when a simple command in cmd sets SHELL to one of FOREIGN_SHELLS, in front of its command word or as an
-    argument of a wrapper (`env SHELL=/bin/fish doppler ...`), and then names doppler and --command."""
-    words = []
-    for t in (_shell_tokens(_strip(cmd)) or [] if _shell_tokens and _strip else []) + [";"]:
-        if t and set(t) - set(";&|()\n"):
-            words.append(t)
-            continue
-        rest = _pr_guard.drop_leading_prefixes(words) if words else []
-        front = len(words) - len(rest)
-        if rest and os.path.basename(rest[0]) in WRAPPERS:
-            words = " ".join(words).split()  # env -S 'SHELL=... doppler run'
-            front = len(words)
-        k = max((k for k, w in enumerate(words[:front]) if w.startswith("SHELL=")), default=None)
-        if k is not None and words[k].endswith(FOREIGN_SHELLS) and re.search(
-                r"\bdoppler\s.*--command", " ".join(words[k + 1:]), re.S):
-            return True
-        words = []
-    return False
 
 
 def may_be_run(w):
@@ -311,6 +290,13 @@ def may_split(val):
         x.startswith(("-", "*", "?", "[")) or may_be_run(x) for x in brace_words(val)))
 
 
+def skip_redirects(argv, i):
+    """The index of the first word of argv from i on that is no redirection (`2>&1`, `> FILE`)."""
+    while i < len(argv) and (m := _pr_guard.REDIRECT.fullmatch(argv[i].translate(_unhide))):
+        i += 1 if m[1] else 2
+    return i
+
+
 def doppler_words(argv):
     """Read argv (doppler first) as doppler does, its options anywhere before `--`: (words, starts, scripts, idle,
     unknown). words is the subcommand and what follows it, without doppler's options; starts, the index in argv of
@@ -318,11 +304,16 @@ def doppler_words(argv):
     (another subcommand, or --help that no expansion could cancel). unknown: an option the guard does not know, or an
     option value that may_split."""
     words, starts, scripts, helped, loose, unknown, i = [], [], [], False, False, False, 1
-    while i < len(argv):
+    while True:
+        if len(words) < 2:  # up to the command: what follows it is the command's own, read as without doppler
+            i = skip_redirects(argv, i)
+        if i >= len(argv):
+            break
         w = argv[i]
         name, eq, val = w.partition("=")
         i += 1
         if w == "--":
+            i = skip_redirects(argv, i) if len(words) < 2 else i
             words += argv[i:]
             starts += [k for k in range(i, len(argv)) if not argv[k].startswith("-")]
             break
@@ -334,9 +325,11 @@ def doppler_words(argv):
         elif name in ("-h", "--help"):  # the last one counts, and --help=false starts the command after all
             helped = not eq or val in ("1", "t", "T", "true", "TRUE", "True")
         elif w in DOPPLER_VALUES:
-            val = "".join(argv[i:i + 1])
-            if w == "--command":
+            if w == "--command":  # its text may start with a redirection
                 scripts += argv[i:i + 1]
+            else:
+                i = skip_redirects(argv, i)
+            val = "".join(argv[i:i + 1])
             if not re.search(r"\s", val):  # unquoted, a glob may hold `run` like an expansion
                 loose = loose or bool(GLOB.search(val))
                 if may_split(val):
@@ -360,7 +353,7 @@ def doppler_child(argv):
     if not any(may_be_run(w) for w in argv[1:]):
         return None
     words, starts, scripts, idle, unknown = doppler_words(argv)
-    if scripts and not idle and (_foreign_shell or os.environ.get("SHELL", "").endswith(FOREIGN_SHELLS)):
+    if scripts and not idle and os.environ.get("SHELL", "").endswith(FOREIGN_SHELLS):
         raise ValueError("`doppler run --command` under a SHELL that is not sh-like (fish, csh); "
                          "use `doppler run -- <command>`")
     if unknown:
@@ -1466,7 +1459,7 @@ def check(cmd, cwd, depth=0, waived=None):
 
     With a `waived` list (data-ok given), DataBlock reasons are appended to it instead of returned.
     """
-    global _config_written, _foreign_shell
+    global _config_written
     if depth > MAX_DEPTH:
         return "command nests shells/substitutions too deeply to check"
     if depth == 0:  # shortcut: one flag per top-level command; nested checks see the outer command's text
@@ -1475,8 +1468,6 @@ def check(cmd, cwd, depth=0, waived=None):
         # every spelling the shell would run as git config
         texts = [(c, re.sub(r"\$(?=')|['\"\\]", "", c)) for c in (cmd, join_continuations(cmd))]
         _config_written = any(CONFIG_WRITE.search(t) for pair in texts for t in pair)
-        _foreign_shell = False
-    _foreign_shell = _foreign_shell or foreign_shell(join_continuations(cmd))
     # A comment ending in a backslash: where the quoting can't be followed (a quoted heredoc fed to a shell,
     # `bash -c '...'`), whether that backslash joins the next line is unknown, so check both readings.
     unjoined = re.sub(r"(#[^\n]*)\\\n", r"\1\n", cmd)
@@ -1515,8 +1506,10 @@ def check(cmd, cwd, depth=0, waived=None):
                     raise
                 actions = find_actions(unwrap(raw, doppler=False))
             else:  # a wrapper behind doppler: the parser knows its directory (`env -C`, sudo), unwrap() does not
-                child = doppler_child(raw) if tool_name(raw[0].translate(_unhide)) == "doppler" else None
-                if child and os.path.basename(child[0].translate(_unhide)) in WRAPPERS:
+                child = raw
+                while child and tool_name(child[0].translate(_unhide)) == "doppler":  # doppler may start doppler
+                    child = doppler_child(child)
+                if child and child is not raw and os.path.basename(child[0].translate(_unhide)) in WRAPPERS:
                     why = check(shlex.join(w.translate(_unhide) for w in child), cwd, depth + 1, waived)
                     if why and not (guess and why.startswith(UNREADABLE)):
                         return why

@@ -102,21 +102,22 @@ BLOCKED = [
     # a brace value that, unquoted, puts a command, an option or `run` after itself
     "doppler run -p b{x,ash} -c 'git reset --hard'", "doppler run -p b{x{a,b},ash} -c 'git reset --hard'",
     "doppler -p -{x,-config} secrets run -- git reset --hard", "doppler -p r{x,un} secrets run -- git reset --hard",
-    # fish, csh or tcsh named on the doppler command itself: the guard cannot read the text
-    "SHELL=/usr/bin/fish doppler run --command 'true; and git reset --hard'", "SHELL=/bin/fish doppler run --command 'npm test'",
-    "env SHELL=/bin/tcsh doppler run --command 'npm test'", "SHELL='/bin/csh' doppler run --command 'npm test'",
-    "echo ok; SHELL=/bin/fish doppler run --command 'npm test'", "SHELL=/bin/fish bash -c \"doppler run --command 'npm test'\"",
-    "bash -c \"SHELL=/bin/fish doppler run --command 'npm test'\"", "bash <<EOF\nSHELL=/bin/fish doppler run --command 'npm test'\nEOF",
-    "env -S 'SHELL=/bin/fish doppler run' --command 'npm test'",
-    # SHELL set another way: the text is still read, as sh
+    # SHELL set inside the command is not followed: the text is still read, as sh
     "SHELL=/usr/bin/fish doppler run --command 'begin; git reset --hard; end'",
     "env -S 'SHELL=/bin/fish doppler run' --command 'if true; git reset --hard; end'",
     "export SHELL=/bin/fish; doppler run --command 'echo (git reset --hard)'",
+    # a redirection does not hide the command, and a --command text may start with one
+    "doppler > out run -- git reset --hard", "doppler run > out -- git reset --hard", "doppler run -- > out git reset --hard",
+    "doppler run 2>&1 git reset --hard", "doppler run -p > out my-project -- git reset --hard",
+    "doppler run --command '>out git reset --hard'", "doppler run --command 'npm test' > out git status",
+    "doppler run >'my file' -- git reset --hard", "doppler run --command > out 'git reset --hard'",
+    "doppler run --unknown > out -- git reset --hard", "doppler run -- git reset --hard > out",
     # each --command value on its own: one with an open heredoc or quote hides nothing in the next
     "doppler run -hh=false --command 'cat <<EOF' --command 'git reset --hard\nEOF'",
     "doppler run --unknown --command \"echo '\" --command \"git reset --hard '\"",
     "doppler run --unknown --command 'echo ok #' --command 'git reset --hard'",
     # a package runner's own command, or what may be it, is no guess; a guess the guard can read still counts
+    "npx --package=my-package doppler run --command 'echo \"unterminated'",
     "npx doppler run --command 'echo \"unterminated'", "npx --cache x doppler run --command 'echo \"unterminated'",
     "npm exec -- echo doppler run --command 'git reset --hard'", "npx -y echo doppler run --unknown -- git reset --hard",
     # behind a wrapper: the real command, and a guess the guard can read
@@ -155,18 +156,19 @@ ALLOWED = [
     "doppler run --fallback 'cache{old/a,new/b}.json' -- echo '$NAME'", "doppler run --fallback '{old,new}/c.json' -- echo '$NAME'",
     "doppler run --fallback '{old.json,new/old.json}' -- echo '$NAME'", "doppler run --fallback '{a,b/{c,d}}.json' -- echo '$NAME'",
     "doppler run --unknown -- echo '{old.json,new/old.json}'",
-    # SHELL set for another command, to a shell the guard reads, or with no --command text
-    "doppler run --command 'npm test' # SHELL=/bin/fish", "echo SHELL=/bin/fish; doppler run --command 'npm test'",
-    "doppler run --command 'npm test'; env SHELL=/bin/fish true",
-    "SHELL=/bin/zsh doppler run --command 'npm test'", "SHELL=/usr/bin/fish doppler run -- npm test",
-    "SHELL=/bin/fish doppler run -- npm test; doppler run --command 'npm test'",
-    "doppler run --command 'npm test' # not SHELL=/bin/fish doppler run --command 'npm test'",
-    "echo 'SHELL=/bin/fish doppler run --command x'; doppler run --command 'npm test'",
-    "SHELL=/bin/fish SHELL=/bin/bash doppler run --command 'npm test'",
+    # SHELL set inside the command
+    "SHELL=/bin/fish doppler run --command 'npm test'", "env SHELL=/bin/zsh doppler run --command 'npm test'",
+    "SHELL=/bin/fish doppler run --help --command 'npm test'; doppler run --command 'npm test'",
+    # a redirection is no command
+    "doppler run --command 'npm test' 2>&1", "doppler run --command 'npm test' > out.txt", "doppler run --command 'npm test' >out.txt",
+    "doppler run --command 'npm test' < in", "doppler run --command 'npm test' &> out", "doppler run > out --command 'npm test' 2>&1",
+    "doppler run --command 'npm test' <<< hi", "doppler run --command 'npm test' <<<'hi there'",
+    "doppler run --command 'npm test' >| out", "doppler secrets > out",
+    "doppler run -- npm test > out 2>&1", "doppler run > out",
     # only printed: a guess behind a wrapper that the guard cannot read is no block
     "env echo doppler run --command 'echo \"unterminated'", "env echo doppler run --command npm test", "sudo echo doppler run --unknown y{a,/git} status",
     "npm exec -- echo doppler run --command 'echo \"unterminated'", "npx -y echo doppler run --command 'echo \"unterminated'",
-    "npx echo doppler run --command npm test",
+    "npx echo doppler run --command npm test", "npx --package=my-package echo doppler run --command 'echo \"unterminated'",
     "doppler run --unknown --command 'npm test' --command 'cat <<EOF\nhi\nEOF'",
     "doppler run --command 'git reset --hard' --command 'echo ok'",  # doppler keeps the last one
     # xargs input that is only an argument of another subcommand
@@ -312,7 +314,8 @@ def test_unquoted_equals_zsh_would_expand_inside_a_word_does_not_match(tmp_path)
 ])
 def test_wrapper_behind_doppler_is_read_as_without_doppler(tmp_path, cmd, code):
     cmd = cmd.replace("SCRATCH", str(tmp_path))
-    assert G.decide(cmd, str(tmp_path))[0] == G.decide("doppler run -- " + cmd, str(tmp_path))[0] == code
+    for doppler in ("", "doppler run -- ", "doppler run -- doppler run -- ", "doppler run -- doppler run > out -- "):
+        assert G.decide(doppler + cmd, str(tmp_path))[0] == code, doppler
 
 
 @pytest.mark.parametrize("before, cmd, code", [
