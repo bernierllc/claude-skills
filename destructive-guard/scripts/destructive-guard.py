@@ -241,6 +241,9 @@ DOPPLER_BOOLS = {"--fallback-only", "--fallback-readonly", "--forward-signals", 
 RUNNERS = (*SHELLS, *WRAPPERS, "npm", "eval", "curl", "doppler", "find")
 # doppler runs a --command value with $SHELL, and the guard cannot read these
 FOREIGN_SHELLS = ("/fish", "/csh", "/tcsh")
+# one of them set by name on the doppler command itself: `SHELL=/usr/bin/fish doppler run ...`, `env SHELL=... doppler`
+FOREIGN_SET = re.compile(r"\bSHELL=[^\s;&|()]*/(?:fish|t?csh)[ \t][^;&|()\n]*\bdoppler\s")
+_foreign_shell = False  # set by check() at depth 0 for the whole command, like _config_written
 
 
 def may_be_run(w):
@@ -328,7 +331,7 @@ def doppler_child(argv):
     if not any(may_be_run(w) for w in argv[1:]):
         return None
     words, starts, scripts, idle, unknown = doppler_words(argv)
-    if scripts and not idle and os.environ.get("SHELL", "").endswith(FOREIGN_SHELLS):
+    if scripts and not idle and (_foreign_shell or os.environ.get("SHELL", "").endswith(FOREIGN_SHELLS)):
         raise ValueError("`doppler run --command` under a SHELL that is not sh-like (fish, csh); "
                          "use `doppler run -- <command>`")
     if unknown:
@@ -1315,6 +1318,9 @@ def glob_blocks(argv, cwd):
     return None
 
 
+UNREADABLE = ("cannot ", "the command has unbalanced quotes")  # how a reason starts when no rule found anything
+
+
 def parse_failure(cmd):
     """A block reason when the shell parser cannot tokenize cmd (unbalanced quotes)."""
     if _shell_tokens and _strip and _shell_tokens(_strip(cmd)) is None:
@@ -1428,7 +1434,7 @@ def check(cmd, cwd, depth=0, waived=None):
 
     With a `waived` list (data-ok given), DataBlock reasons are appended to it instead of returned.
     """
-    global _config_written
+    global _config_written, _foreign_shell
     if depth > MAX_DEPTH:
         return "command nests shells/substitutions too deeply to check"
     if depth == 0:  # shortcut: one flag per top-level command; nested checks see the outer command's text
@@ -1437,6 +1443,7 @@ def check(cmd, cwd, depth=0, waived=None):
         # every spelling the shell would run as git config
         texts = [(c, re.sub(r"\$(?=')|['\"\\]", "", c)) for c in (cmd, join_continuations(cmd))]
         _config_written = any(CONFIG_WRITE.search(t) for pair in texts for t in pair)
+        _foreign_shell = any(FOREIGN_SET.search(t) for pair in texts for t in pair)
     # A comment ending in a backslash: where the quoting can't be followed (a quoted heredoc fed to a shell,
     # `bash -c '...'`), whether that backslash joins the next line is unknown, so check both readings.
     unjoined = re.sub(r"(#[^\n]*)\\\n", r"\1\n", cmd)
@@ -1472,6 +1479,12 @@ def check(cmd, cwd, depth=0, waived=None):
                 if not guess:
                     raise
                 actions = find_actions(unwrap(raw, doppler=False))
+            else:  # a wrapper behind doppler: the parser knows its directory (`env -C`, sudo), unwrap() does not
+                child = doppler_child(raw) if tool_name(raw[0].translate(_unhide)) == "doppler" else None
+                if child and os.path.basename(child[0].translate(_unhide)) in WRAPPERS:
+                    why = check(shlex.join(w.translate(_unhide) for w in child), cwd, depth + 1, waived)
+                    if why and not (guess and why.startswith(UNREADABLE)):
+                        return why
         except ValueError as e:
             return f"cannot read the wrapper options ({e}); spell each option as its own word"
         for rargv, here in actions:
@@ -1498,6 +1511,8 @@ def check(cmd, cwd, depth=0, waived=None):
                 why = curl_blocks(argv[1:])
             elif name in SHELLS or name == "eval":
                 why = shell_string_blocks(name, argv, wd, depth, waived)
+                if guess and why and why.startswith(UNREADABLE) and tool_name(raw[0].translate(_unhide)) == "doppler":
+                    why = None  # as above: a guess, and a script the guard cannot read
             elif name == "rm":
                 why = rm_blocks(argv[1:], wd) or rm_worktree_data(argv[1:], wd)
             elif name == "git":
@@ -1531,9 +1546,9 @@ def log_event(entry, cmd, cwd):
 
 
 # one word of a command, quoted or not, with nothing for the shell to expand, chain, redirect or comment out
-# (a # inside a word is plain text; zsh makes a path of an unquoted =word); a backslash outside single quotes is
-# not read, so the normal rules decide
-PLAIN_WORD = r"""(?![#=])(?:[A-Za-z0-9_./:@%+,=#-]|[^\x00-\x7f]|'[^']*'|"[^"$`\\]*")+"""
+# (a # inside a word is plain text; zsh makes a path of an unquoted =word, also after = or :); a backslash outside
+# single quotes is not read, so the normal rules decide
+PLAIN_WORD = r"""(?![#=])(?:[A-Za-z0-9_./:@%+,#-]|(?<![=:])=|[^\x00-\x7f]|'[^']*'|"[^"$`\\]*")+"""
 
 
 def allowed_forms():

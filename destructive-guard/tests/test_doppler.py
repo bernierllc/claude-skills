@@ -102,7 +102,10 @@ BLOCKED = [
     # a brace value that, unquoted, puts a command, an option or `run` after itself
     "doppler run -p b{x,ash} -c 'git reset --hard'", "doppler run -p b{x{a,b},ash} -c 'git reset --hard'",
     "doppler -p -{x,-config} secrets run -- git reset --hard", "doppler -p r{x,un} secrets run -- git reset --hard",
-    # a command that sets SHELL: the text is still read, as sh
+    # fish, csh or tcsh named on the doppler command itself: the guard cannot read the text
+    "SHELL=/usr/bin/fish doppler run --command 'true; and git reset --hard'", "SHELL=/bin/fish doppler run --command 'npm test'",
+    "env SHELL=/bin/tcsh doppler run --command 'npm test'", "SHELL='/bin/csh' doppler run --command 'npm test'",
+    # SHELL set another way: the text is still read, as sh
     "SHELL=/usr/bin/fish doppler run --command 'begin; git reset --hard; end'",
     "env -S 'SHELL=/bin/fish doppler run' --command 'if true; git reset --hard; end'",
     "export SHELL=/bin/fish; doppler run --command 'echo (git reset --hard)'",
@@ -145,12 +148,12 @@ ALLOWED = [
     "doppler run --fallback 'cache{old/a,new/b}.json' -- echo '$NAME'", "doppler run --fallback '{old,new}/c.json' -- echo '$NAME'",
     "doppler run --fallback '{old.json,new/old.json}' -- echo '$NAME'", "doppler run --fallback '{a,b/{c,d}}.json' -- echo '$NAME'",
     "doppler run --unknown -- echo '{old.json,new/old.json}'",
-    # SHELL in the command changes nothing, set or only named
+    # SHELL set for another command, to a shell the guard reads, or with no --command text
     "doppler run --command 'npm test' # SHELL=/bin/fish", "echo SHELL=/bin/fish; doppler run --command 'npm test'",
-    "doppler run --command 'npm test'; env SHELL=/bin/fish true", "SHELL=/bin/fish doppler run --command 'npm test'",
+    "doppler run --command 'npm test'; env SHELL=/bin/fish true",
     "SHELL=/bin/zsh doppler run --command 'npm test'", "SHELL=/usr/bin/fish doppler run -- npm test",
     # only printed: a guess behind a wrapper that the guard cannot read is no block
-    "env echo doppler run --command npm test", "sudo echo doppler run --unknown y{a,/git} status",
+    "env echo doppler run --command 'echo \"unterminated'", "env echo doppler run --command npm test", "sudo echo doppler run --unknown y{a,/git} status",
     "doppler run --unknown --command 'npm test' --command 'cat <<EOF\nhi\nEOF'",
     "doppler run --command 'git reset --hard' --command 'echo ok'",  # doppler keeps the last one
     # xargs input that is only an argument of another subcommand
@@ -271,6 +274,33 @@ def test_unquoted_word_zsh_would_expand_does_not_match(tmp_path):
     guard, _ = install(tmp_path, json.dumps([["doppler", "run", "--", "railway", "up", "=sh"], ["doppler", "run", "--", "railway", "up", "a=sh"]]))
     codes = [guard.decide("doppler run -- railway up " + word, WT)[0] for word in ("'=sh'", '"="sh', "a=sh", "=sh")]
     assert codes == [0, 0, 0, 2]
+
+
+def test_unquoted_equals_zsh_would_expand_inside_a_word_does_not_match(tmp_path):
+    guard, _ = install(tmp_path, json.dumps([["doppler", "run", "--", "railway", "up", word] for word in ("tag==sh", "a=b:=sh", "a=b=c")]))
+    codes = [guard.decide("doppler run -- railway up " + word, WT)[0]
+             for word in ("'tag==sh'", "tag'=='sh", "'a=b:=sh'", "a=b=c", "tag==sh", '"tag"==sh', "a=b:=sh")]
+    assert codes == [0, 0, 0, 0, 2, 2, 2]
+
+
+@pytest.mark.parametrize("cmd, code", [
+    # the wrapper's directory counts, also for a relative path
+    ("env -C /Users rm -rf src", 2), ("env --chdir=/Users rm -rf src", 2), ("sudo env -C /Users rm -rf src", 2),
+    ("env -C SCRATCH rm -rf src", 0), ("env -C /Users npm test", 0),
+    # and what stands before doppler still does
+    ("env git push", 0), ("env git status", 0),
+])
+def test_wrapper_behind_doppler_is_read_as_without_doppler(tmp_path, cmd, code):
+    cmd = cmd.replace("SCRATCH", str(tmp_path))
+    assert G.decide(cmd, str(tmp_path))[0] == G.decide("doppler run -- " + cmd, str(tmp_path))[0] == code
+
+
+@pytest.mark.parametrize("before, cmd, code", [
+    ("GIT_DIR=/x ", "env git push", 2), ("GIT_CONFIG_COUNT=1 ", "env git push", 2),
+    ("env GIT_CONFIG_COUNT=1 ", "env git status", 2), ("xargs ", "env echo", 0), ("xargs -I{} ", "env echo {}", 0),
+])
+def test_text_before_doppler_counts_for_a_wrapper_behind_it(tmp_path, before, cmd, code):
+    assert G.decide(before + cmd, str(tmp_path))[0] == G.decide(before + "doppler run -- " + cmd, str(tmp_path))[0] == code
 
 
 def test_setting_never_allows_a_bare_command(configured):
