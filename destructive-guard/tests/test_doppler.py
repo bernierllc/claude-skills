@@ -12,18 +12,18 @@ RUN = "doppler run -p my-project -c my-config -- "
 BASH = RUN + "bash -c "
 FORMS = [
     ["doppler", "run", "-p", "my-project", "-c", "my-config", "--", "railway", "config", "plan"],
-    ["doppler", "run", "-p", "my-project", "-c", "my-config", "--", "railway", "config", "apply"],
+    ["doppler", "run", "-p", "my-project", "-c", "my-config", "--", "railway", "config", "apply", "--yes"],
     ["doppler", "run", "-p", "my-project", "-c", "my-config", "--", "bash", "-c", "railway config plan"],
 ]
 CONFIGURED = [
-    RUN + "railway config plan", RUN + "railway config apply", RUN + " railway\tconfig  plan",
+    RUN + "railway config plan", RUN + "railway config apply --yes", RUN + " railway\tconfig  plan",
     BASH + "'railway config plan'", BASH + '"railway config plan"',
     " " + RUN + "railway config plan \t", RUN + "railway config pl\"an\"",  # the same argv, spelled another way
 ]
 
 # blocked with or without the setting: neighbours of the configured forms, and any destructive command behind doppler
 BLOCKED = [
-    "doppler run -p my-project -c prd -- railway config plan", "doppler run -p other -c my-config -- railway config apply",
+    "doppler run -p my-project -c prd -- railway config plan", "doppler run -p other -c my-config -- railway config apply --yes",
     "doppler run -c my-config -p my-project -- railway config plan",  # the same meaning, but not the exact words
     "doppler run --project my-project -c my-config -- railway config plan",
     "doppler run -p my-project -c my-config --silent -- railway config plan",
@@ -33,7 +33,8 @@ BLOCKED = [
     RUN + "railway variable set A=b", RUN + "railway variables --set A=b", RUN + "railway variable edit",
     RUN + "railway domain list", RUN + "railway deployment list",
     RUN + "railway config plan --environment production", RUN + "railway config plan --token x",
-    RUN + "railway config apply -e production", RUN + "railway config apply --yes",
+    RUN + "railway config apply -e production", RUN + "railway config apply",
+    RUN + "railway config apply --yes --confirm-destructive", RUN + "railway config apply --yes -e production",
     # one whole command, nothing around it
     RUN + "railway config plan; railway up -e production", RUN + "railway config plan && rm -rf src",
     RUN + "railway config plan | tee out", "echo hi; " + RUN + "railway config plan", RUN + "railway config plan > out.txt",
@@ -110,6 +111,8 @@ BLOCKED = [
     "env SHELL=/bin/csh doppler run --command 'npm test'", "SHELL=/bin/fish bash -c \"doppler run --command 'npm test'\"",
     "bash -c \"SHELL=/bin/fish doppler run --command 'npm test'\"", "SHELL=/bin/fish npx doppler run --command 'npm test'",
     "SHELL=/bin/fish doppler run --help --command 'npm test'; doppler run --command 'npm test'",
+    "a=SHELL=/bin/fish; env $a doppler run --command 'npm test'", "SHELL=SHELL=/bin/fish doppler run --command 'npm test'",
+    "A=SHELL=/bin/bash SHELL=/bin/fish doppler run --command 'npm test'", "x --env=SHELL=/bin/fish; doppler run --command 'npm test'",
     "SHELL=/usr/bin/fish doppler run --command 'begin; git reset --hard; end'",
     "env -S 'SHELL=/bin/fish doppler run' --command 'if true; git reset --hard; end'",
     "export SHELL=/bin/fish; doppler run --command 'echo (git reset --hard)'",
@@ -184,6 +187,8 @@ ALLOWED = [
     "doppler run --unknown -- echo '{old.json,new/old.json}'",
     "doppler run --fallback '{1..3}' -- echo hello", "doppler run --fallback 'cache{1..100}.json' -- echo '$NAME'",
     "doppler run --fallback '{a..c}' -- echo '$NAME'", "doppler run --fallback '{old..new}.json' -- echo '$NAME'",
+    "doppler run --fallback 'app{a..z..%s1}.json' -- echo hello" % ("0" * 4300),  # over Python's limit for int()
+    "doppler run --fallback 'app{a..z..%s}.json' -- echo hello" % ("9" * 4301),
     "doppler run --fallback 'app{a..z..26}{a..z..26}.json' -- echo hello", "doppler run --fallback 'app{a..z}{a..z}.json' -- echo hello",
     "doppler run --fallback '{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}.json' -- echo hello",
     "doppler run --fallback 'x{a..z}{a..z}/{0..9}.json' -- git status",
@@ -192,6 +197,8 @@ ALLOWED = [
     "SHELL=/bin/bash doppler run --command 'npm test'", "env SHELL=/bin/zsh doppler run --command 'npm test'",
     "SHELL=$SHELL doppler run --command 'npm test'", "export SHELL=\"${SHELL}\"; doppler run --command 'npm test'",
     "SHELL= doppler run --command 'npm test'", "MY_SHELL=/bin/fish doppler run --command 'npm test'",
+    "doppler run --command 'echo OTHER=SHELL=/bin/fish'", "OTHER=SHELL=/bin/fish doppler run --command 'npm test'",
+    "env 'A=B=SHELL=/bin/fish' doppler run --command 'npm test'",
     "SHELL=/bin/fish doppler run -- npm test", "SHELL=/bin/fish doppler run --help --command 'npm test'",
     "SHELL=/bin/fish npm test", "SHELL=/bin/fish npx cowsay doppler run --command 'npm test'",
     # a comment or the text of a heredoc sets nothing
