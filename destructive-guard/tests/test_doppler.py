@@ -330,17 +330,51 @@ def test_wrapper_behind_doppler_is_read_as_without_doppler(tmp_path, cmd, code):
     # also when the guard reads the command a second time
     "doppler run -- env doppler run --command > out '%s'", "npx doppler run --command > out '%s'",
     "sudo doppler run --command > out '%s'", "doppler run --unknown -- doppler run --command > out '%s'",
+    # one that touches the word beside it
+    "doppler run --command>out '%s'", "doppler run --command '%s'> out", "doppler run>out --command '%s'",
+    # after a heredoc, whose body is gone when the command is read again
+    "cat <<EOF > x\nit's\nEOF\ndoppler run --command &> out '%s'",
+    "cat <<-'E F' > x\nhi\nE F\ndoppler run --command &> out '%s'",
+    "cat <<E > x; doppler run --command &> out '%s'\nhi\nE",
 ])
 def test_redirection_is_told_from_a_quoted_argument(cmd, script, code):
     assert G.decide(cmd % script, WT)[0] == code
 
 
+@pytest.mark.parametrize("script, code", [("npm test", 0), ("git reset --hard", 2)])
+@pytest.mark.parametrize("op", [">", ">>", "2>", "&>", "&>>", ">|", "2>|", ">&", "<", "<>", "<<<", "{fd}>"])
+@pytest.mark.parametrize("cmd", [
+    "OP doppler run --command '%s'", "doppler OP run --command '%s'", "doppler run --command OP '%s'",
+    "doppler run --command '%s' OP", "doppler run OP -- %s", "doppler run -- %s OP", "doppler run -p OP a -- %s",
+    "(doppler run --command OP '%s') | cat", "npx doppler run --command OP '%s'",
+])
+def test_every_redirection_operator_in_every_place(cmd, op, script, code):
+    for target in ("out", " 'a > b'", " doppler", " run"):
+        assert G.decide(cmd.replace("OP", op + target) % script, WT)[0] == code, target
+
+
 @pytest.mark.parametrize("cmd, code", [
+    # sh ends the command at `&>`: the words after the target are a command of their own there
+    ("doppler run -- echo &> out git status", 0), ("doppler run -- echo &> out; git reset --hard", 2),
+    # an output file is not the command, whatever its name
+    ("git >doppler reset --hard", 0), ("git > doppler status", 0), ("echo > doppler run", 0),
+    # a target may hold a command, and an expansion there is refused only where main refuses it
+    ("doppler run -- npm test > >(git reset --hard)", 2), ("doppler run -- npm test > $(git reset --hard)", 2),
+    ("doppler run -- npm test > $OUT", 0), ("doppler run --command 'npm test' &> $OUT", 0),
+    ("npx doppler run -- npm test > $OUT", 2), ("doppler --hard < $OUT", 0),
+    ("env A=1 doppler run -- git 2>&1 status", 2), ("env A=1 git 2>&1 status", 0),
+    # a heredoc is input for the command behind doppler
+    ("doppler run -- sh > out <<EOF\ngit reset --hard\nEOF", 2), ("doppler run -- sh > out <<EOF\nnpm test\nEOF", 0),
+    ("doppler run -- cat > out <<EOF\ngit reset --hard\nEOF", 0), ("doppler run -- sh > out <<< 'git reset --hard'", 2),
+    # a --command script's words are not the words in front of the command
+    ("doppler run --command 'echo xargs'", 0), ("doppler run --command 'xargs git reset --hard'", 2),
+    ("xargs sh -c 'echo {}'", 2), ("xargs doppler run --command 'echo {}'", 2),
+    ("doppler run -- xargs sh", 2),
     ("'>x' git reset --hard", 2), ("doppler run -- git > out reset --hard", 2),
     ("> doppler", 0), ("env > doppler", 0), ("doppler run -- echo '>' out", 0),
 ])
-def test_redirection_around_a_command(cmd, code):
-    assert G.decide(cmd, WT)[0] == code
+def test_redirection_around_a_command(tmp_path, cmd, code):
+    assert G.decide(cmd, str(tmp_path))[0] == code  # a real directory: git looks up aliases there
 
 
 @pytest.mark.parametrize("before, cmd, code", [
