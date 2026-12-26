@@ -18,6 +18,7 @@ FORMS = [
 CONFIGURED = [
     RUN + "railway config plan", RUN + "railway config apply", RUN + " railway\tconfig  plan",
     BASH + "'railway config plan'", BASH + '"railway config plan"',
+    " " + RUN + "railway config plan \t", RUN + "railway config pl\"an\"",  # the same argv, spelled another way
 ]
 
 # blocked with or without the setting: neighbours of the configured forms, and any destructive command behind doppler
@@ -59,15 +60,20 @@ BLOCKED = [
     "doppler --silent run -pmy-project --config=my-config -- git reset --hard", "doppler -- run git reset --hard",
     "doppler run --command 'git reset --hard'", "doppler run --command='rm -rf src'",
     "doppler run -- doppler run -- git reset --hard", "echo a | xargs doppler run -- rm -rf",
-    "doppler run --unknown -- git status", "doppler run --help=false -- git reset --hard",
+    "doppler run --unknown -- git reset --hard", "doppler run --unknown git reset --hard",
+    "doppler run --mount-format json -- git reset --hard", "env doppler run --write -- git reset --hard",
+    "doppler run --unknown --command 'git reset --hard'", "doppler run --help=false -- git reset --hard",
     "doppler run --help --help=false -- git reset --hard", "doppler run -v -- git reset --hard",
     "doppler run --command 'git status' git status", 'doppler "$sub" -- git status', 'doppler run "$x" git status',
     # the shell may make `run`, or doppler's next words, out of these
     "doppler r?n -- git reset --hard", "doppler [r]un -- git reset --hard", "doppler {run,x} -- git reset --hard",
     "doppler {r{u,x}n,y} -- git reset --hard", "doppler -p {a,run} -- git reset --hard",
-    "doppler --unknown x run -- git reset --hard",
+    "doppler --unknown x run -- git reset --hard", "doppler [[:alpha:]]un -- git reset --hard",
+    "FLAGS='my-project run'; doppler -p $FLAGS -- git reset --hard", "doppler --project=$P -- git reset --hard",
+    "EXTRA=$(printf '%s' --help=false); doppler run --help $EXTRA -- git reset --hard",
     # xargs appends the command
     "echo a | xargs doppler run --", "echo a | xargs doppler run -p x", "echo a | xargs doppler",
+    "echo run | xargs doppler -c my-config", "echo a | xargs doppler r?n", "echo a | xargs doppler $SUB",
     "echo a | xargs env doppler run", "echo a | xargs -I{} doppler run -- {}", "echo a | xargs -I{} doppler {} -- id",
     # nothing doppler wraps earns the read-only `railway run` exemption, nor moves this shell's directory
     "railway run -e production -- doppler run -- curl -s https://api.example.com/x",
@@ -90,6 +96,11 @@ ALLOWED = [
     "npx cowsay doppler run", "npx -y cowsay doppler run", "bunx cowsay doppler run", "npm exec -- echo doppler run",
     "npm x cowsay -- doppler run", "npm run x -- doppler run", "npx prettier doppler run --write",
     "npx prettier doppler --write src", "npx prettier doppler {src,lib}/**/*.ts", "doppler run -- npx cowsay doppler run",
+    "npx prettier doppler run --write src", "env echo doppler run --write src", "echo name | xargs doppler secrets get run",
+    # an option the guard does not know, or one with an expansion, does not block a safe command
+    "doppler run --unknown -- git status", "doppler run --mount-format json -- git status",
+    "doppler run --mount-format=json -- git status", 'doppler run -p "$P" -c "$C" -- git status',
+    "doppler run -p $P -c $C -- npm test", "doppler -c $ENV secrets get $NAME",
 ]
 
 
@@ -135,12 +146,14 @@ def test_allowed(cmd):
 
 @pytest.mark.parametrize("text", [
     "", "{}", '"doppler run"', '["doppler", "run"]', '[["doppler", "run", 1]]',
+    "[" * 100_000 + "]" * 100_000,  # too deep for the JSON parser
     json.dumps(FORMS + [["railway", "up"]]),  # one entry that is not `doppler run` voids the file
 ])
 def test_malformed_setting_allows_nothing(tmp_path, capsys, text):
     guard, setting = install(tmp_path, text)
     assert guard.decide(CONFIGURED[0], WT)[0] == 2
     assert f"ignoring {setting}" in capsys.readouterr().err
+    assert guard.decide("doppler run -- git status", WT)[0] == 0
 
 
 @pytest.mark.parametrize("mode", [0o664, 0o646])

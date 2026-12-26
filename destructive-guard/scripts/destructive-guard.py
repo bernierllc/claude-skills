@@ -219,72 +219,83 @@ def npm_exec_at(argv):
     return next((i for i, w in enumerate(words[1:], 1) if w in ("exec", "x")), None)
 
 
-# doppler's options (v3.77): those that take a value, and those that do not
+# doppler's options (v3.77, deprecated ones included): those that take a value, and those that do not
 DOPPLER_VALUES = {"-p", "--project", "-c", "--config", "-t", "--token", "--command", "--dynamic-ttl", "--fallback",
                   "--format", "--mount", "--mount-max-reads", "--mount-template", "--name-transformer",
-                  "--only-secrets", "--passphrase", "--api-host", "--attempts", "--config-dir", "--dashboard-host",
+                  "--only-secrets", "--passphrase", "--api-host", "--attempts", "--config-dir", "--configuration",
+                  "--dashboard-host", "--mount-format",
                   "--dns-resolver-address", "--dns-resolver-proto", "--dns-resolver-timeout", "--scope", "--timeout"}
-DOPPLER_BOOLS = {"--fallback-only", "--fallback-readonly", "--forward-signals", "--no-cache",
+DOPPLER_BOOLS = {"--fallback-only", "--fallback-readonly", "--forward-signals", "--no-cache", "--no-dns-resolver",
                  "--no-exit-on-missing-only-secrets", "--no-exit-on-write-failure", "--no-fallback",
                  "--no-liveness-ping", "--offline", "--preserve-env", "--watch", "--debug", "--enable-dns-resolver",
                  "--json", "--no-check-version", "--no-read-env", "--no-timeout", "--no-verify-tls",
-                 "--print-config", "--silent"}
+                 "--print-config", "--silent", "--silent-exit"}
 
 
 def may_be_run(w):
-    """True for `run`, and for a word the shell could turn into it (`$sub`, `r?n`, `{run,x}`)."""
+    """True for `run`, and for a word the shell could turn into it (`$sub`, `r?n`, `{run,x}`, `[[:alpha:]]un`)."""
     lit = w.translate(_unhide)
     return lit == "run" or expands(w) or bool(GLOB.search(lit) or BRACE.search(lit)) and fnmatch.fnmatchcase(
-        "run", re.sub(r"\{.*\}", "*", lit))
+        "run", re.sub(r"\{.*\}|\[.*\]", "*", lit))
 
 
-def doppler_child(argv):
-    """The command `doppler [opts] run [opts] [--] <command>` starts (`--command <text>` as `sh -c <text>`), or
-    None when doppler starts none (another subcommand, no command, --help). Doppler reads its options anywhere before
-    `--`, the command's words included. When a command may follow, a word the guard cannot read raises ValueError so
-    check() blocks; when none does, nothing is raised: npx_script also reads plain arguments as commands."""
-    if not any(may_be_run(w) for w in argv[1:]):
-        return None
-    pos, scripts, helped, unread, i = [], [], False, None, 1
+def doppler_words(argv):
+    """Read argv (doppler first) as doppler does, its options anywhere before `--`: (words, starts, scripts, idle,
+    unknown). words is the subcommand and what follows it, without doppler's options; starts, the index in argv of
+    each word that may begin a command; scripts, the --command values. idle: doppler surely starts no command
+    (another subcommand, or --help that no expansion could cancel). unknown: an option the guard does not know, or a
+    glob or brace as an option's value (unquoted, it may become several words)."""
+    words, starts, scripts, helped, loose, unknown, i = [], [], [], False, False, False, 1
     while i < len(argv):
         w = argv[i]
         name, eq, val = w.partition("=")
         i += 1
         if w == "--":
-            pos += argv[i:]
+            words += argv[i:]
+            starts += [k for k in range(i, len(argv)) if not argv[k].startswith("-")]
             break
         if w == "-" or not w.startswith("-"):
-            pos.append(w)
-            if pos[0] != "run":
-                break
+            words.append(w)
+            starts.append(i - 1)
+            if len(words) == 1 and not (loose or unknown or may_be_run(w)):
+                return words, starts, scripts, True, False
         elif w in ("-h", "--help"):
             helped = True
         elif w in DOPPLER_VALUES:
-            value = "".join(argv[i:i + 1])
+            val = "".join(argv[i:i + 1])
             if w == "--command":
                 scripts += argv[i:i + 1]
-            if (GLOB.search(value) or BRACE.search(value)) and not re.search(r"\s", value):
-                unread = unread or f"{w} {value}"  # unquoted, it may become several words, `run` included
+            if (GLOB.search(val) or BRACE.search(val)) and not re.search(r"\s", val):
+                unknown = True
+                starts.append(i)
             i += 1
         elif eq and name in DOPPLER_VALUES:
             if name == "--command":
                 scripts.append(val)
         elif name not in DOPPLER_BOOLS and not re.match(r"-[pct].", w):  # -pNAME: the value attached
-            unread = unread or w  # --help=false too: it turns an earlier --help off
-    if not pos or pos == ["run"] and not scripts:
+            unknown = True  # --help=false too: it turns an earlier --help off
+        loose = loose or expands(w) or expands(val)  # unquoted, it may hold `run` or an option
+    return words, starts, scripts, helped and not loose, unknown
+
+
+def doppler_child(argv):
+    """The command `doppler [opts] run [opts] [--] <command>` starts (`--command <text>` as `sh -c <text>`), or
+    None when doppler starts none. When an unknown option hides where the command begins, it is a script of every
+    reading, as for npx: each word as the command, with the words after it."""
+    if not any(may_be_run(w) for w in argv[1:]):
         return None
-    if unread:
-        raise ValueError(f"`doppler {unread.translate(_unhide)}`: an option the guard cannot read; "
-                         "put `--` before the command")
-    if pos[0] != "run":
-        if may_be_run(pos[0]):
-            raise ValueError(f"`doppler {pos[0].translate(_unhide)}`: a subcommand the guard cannot read")
+    words, starts, scripts, idle, unknown = doppler_words(argv)
+    if scripts[1:]:
+        raise ValueError("`doppler run`: more than one --command; run one at a time")
+    if unknown:
+        lines = [argv[k:] for k in starts] + [words[k:] for k, w in enumerate(words) if not w.startswith("-")]
+        return ["sh", "-c", "\n".join([shlex.join(x) for x in lines] + scripts)]
+    if idle:
         return None
-    if helped:
-        return None
-    if scripts and (pos[1:] or scripts[1:]):
-        raise ValueError("`doppler run`: more than one command; run one at a time")
-    return ["sh", "-c", scripts[0]] if scripts else pos[1:]
+    command = words[1:] if words[:1] == ["run"] else words  # not run: an expansion in front may hold it
+    if scripts and command:
+        raise ValueError("`doppler run`: a --command and a command; run one at a time")
+    return ["sh", "-c", scripts[0]] if scripts else command
 
 
 def unwrap(argv, doppler=True):
@@ -1089,7 +1100,7 @@ def xargs_unsafe(name, rargv, replace=False):
             i += 2 if rargv[i] in ("-C", "-c", "--git-dir", "--work-tree") else 1
         return i >= len(rargv) or rargv[i].translate(_unhide) in GIT_DECIDING
     if name == "doppler":  # `doppler run` with no command yet, or no subcommand: the appended words are the command
-        return "run" in rargv or all(w.startswith("-") for w in rargv[1:])
+        return all(may_be_run(w) for w in doppler_words(rargv)[0][:1])
     return name in ("curl", "eval", "railway", "supabase") or name in SHELLS
 
 
@@ -1456,8 +1467,8 @@ def log_event(entry, cmd, cwd):
         print(f"destructive-guard: could not log the {entry.get('event')} event: {e}", file=sys.stderr)
 
 
-# one word of a command with nothing for the shell to expand, chain, redirect or comment out
-PLAIN_WORD = r"""(?:[A-Za-z0-9_./:@%+,=-]+|'[^'\n]*'|"[^"$`\\\n]*")"""
+# one word of a command, quoted or not, with nothing for the shell to expand, chain, redirect or comment out
+PLAIN_WORD = r"""(?:[A-Za-z0-9_./:@%+,=-]|'[^'\n]*'|"[^"$`\\\n]*")+"""
 
 
 def allowed_forms():
@@ -1476,14 +1487,14 @@ def allowed_forms():
         return forms
     except FileNotFoundError:  # the default: nothing is allowed
         return []
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         print(f"destructive-guard: ignoring {ALLOWED_FORMS}: {e}", file=sys.stderr)
         return []
 
 
 def is_allowed_form(cmd):
     """True when cmd as a whole is one configured command, word for word: no other text, not even a comment."""
-    if not re.fullmatch(rf"{PLAIN_WORD}(?:[ \t]+{PLAIN_WORD})*", cmd):
+    if not re.fullmatch(rf"[ \t]*{PLAIN_WORD}(?:[ \t]+{PLAIN_WORD})*[ \t]*", cmd):
         return False
     argv = shlex.split(cmd)
     return argv[:2] == ["doppler", "run"] and argv in allowed_forms()
