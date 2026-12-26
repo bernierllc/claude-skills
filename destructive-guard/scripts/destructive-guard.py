@@ -1608,9 +1608,9 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None, anew=False):
     """The shared dispatcher: return a block reason, or None to allow.
 
     With a `waived` list (data-ok given), DataBlock reasons are appended to it instead of returned.
-    doppler: None for every caller but check() itself, which passes True to read the command once more without the
-    redirections of its doppler commands: only what doppler starts is checked then. The command as written is checked
-    after that, and there doppler is a command like any other.
+    doppler: None for every caller but check() itself, which first passes True to read the command without its
+    redirections: only what doppler starts is checked then. The command as written is checked after that, and there
+    doppler is a command like any other, so whatever was refused before doppler was read still is.
     anew: cmd is a wrapper that doppler starts; an absolute directory in it (`env -C /tmp`) is followed although cwd
     is unknown. Elsewhere join_dir() fails on one and the command is blocked, as before doppler was read.
     """
@@ -1643,11 +1643,12 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None, anew=False):
     if doppler is None:
         text = _strip(cmd) if _strip else cmd
         readings = {drop_redirects(text, shell) for shell in range(len(REDIRECTIONS))} - {text}
-        for t in readings:  # stripped text has no heredoc bodies left, so their `<<EOF` goes too
-            why = check(re.sub(rf"(?<!<)<<-?(?!<){_TARGET}", " ", t).translate(_unhide), cwd, depth, waived, True, anew)
+        shown = {k: v for k, v in _unhide.items() if v}  # all but the mark on a $'...' word, which is decoded only once
+        for t in readings or {text}:  # stripped text has no heredoc bodies left, so their `<<EOF` goes too
+            why = check(re.sub(rf"(?<!<)<<-?(?!<){_TARGET}", " ", t).translate(shown), cwd, depth, waived, True, anew)
             if why:
                 return why
-        doppler = not readings
+        doppler = False
     stack, oldcwd, spec, chain, at = [], None, False, [], 0
     resolved = resolve(cmd)
     plain = cds_plain(resolved)
@@ -1689,19 +1690,14 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None, anew=False):
                 continue
             return Unreadable(f"cannot read the wrapper options ({e}); spell each option as its own word")
         # what the command starts when doppler is read as any other command
-        others = find_actions(unwrap(raw, False), False) if behind or doppler and may_start_doppler(" ".join(raw)) else actions
-        if not behind and others is not actions:  # that reading first: `npx foo doppler run --command xargs` hands xargs to foo
-            for rargv, _ in others:
-                why = unresolved_blocks(raw, rargv, spec, False)
-                if why:
-                    return Unreadable(why)
+        others = find_actions(unwrap(raw, False), False) if behind else actions
         for rargv, here in actions:
             if not rargv:
                 continue
             wd = cwd if here else None
             argv = [w.translate(_unhide) for w in rargv]
             name = tool_name(argv[0])
-            printed = argument and (name == "doppler" or (rargv, here) not in others)  # what doppler would start, too
+            printed = behind and argument and (name == "doppler" or (rargv, here) not in others)  # what doppler would start, too
             if behind and (rargv, here) in others and name not in ("doppler", "cd", "pushd", "popd"):
                 continue
             if CONFIG_WRITE.search(" ".join(argv)):  # the parsed words, for spellings the text check above misses
@@ -1779,9 +1775,9 @@ def log_event(entry, cmd, cwd):
 
 
 # one word of a command, quoted or not, with nothing for the shell to expand, chain, redirect or comment out
-# (a # inside a word is plain text; zsh makes a path of an unquoted =word, also after = or :); a backslash outside
-# single quotes is not read, so the normal rules decide
-PLAIN_WORD = r"""(?![#=])(?:[A-Za-z0-9_./:@%+,#-]|(?<![=:])=|[^\x00-\x7f]|'[^']*'|"[^"$`\\]*")+"""
+# (zsh makes a path of an unquoted =word, also after = or :, and with EXTENDED_GLOB an unquoted # is a pattern); a
+# backslash outside single quotes is not read, so the normal rules decide
+PLAIN_WORD = r"""(?!=)(?:[A-Za-z0-9_./:@%+,-]|(?<![=:])=|[^\x00-\x7f]|'[^']*'|"[^"$`\\]*")+"""
 
 
 def has_acl(fd):

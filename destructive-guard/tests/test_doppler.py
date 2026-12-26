@@ -78,6 +78,11 @@ BLOCKED = [
     # refused without following doppler, also behind a command that only prints its arguments
     "env -S 'echo xargs' npx example >out", "env echo sh -c", "env echo env $X", "env cat xargs sh",
     "env echo xargs sh doppler >out", "env cat doppler run -- xargs sh",
+    # the same, with a redirection
+    "env echo xargs -I% env NAME=% doppler secrets get >out", "env cat xargs -I% sudo -u % doppler me 2>&1",
+    # a $'...' word, whose escapes the guard does not decode
+    "doppler run -- bash -c $'git reset --h\\x61rd'", "doppler run -- git reset $'--h\\x61rd'",
+    "doppler run --command $'git reset --h\\x61rd'", "doppler run -- bash -c $'git reset --h\\x61rd' >out",
     # xargs appends the command
     "echo a | env xargs doppler", "echo a | sudo env xargs doppler run", "env echo xargs doppler run -- git reset --hard",
     "npx /tmp/doppler run --command 'git reset --hard'", "npx ./doppler run --command \"echo 'x\"",
@@ -435,10 +440,10 @@ def test_log_does_not_store_a_doppler_command(tmp_path, monkeypatch):
     assert SENTINEL not in text and json.loads(text)["event"] == "worktree_data_ok"
 
 
-def test_hash_inside_a_word_is_text_and_at_its_start_a_comment(tmp_path):
+def test_an_unquoted_hash_never_matches(tmp_path):  # a comment, or in zsh with EXTENDED_GLOB a file name pattern
     guard, _ = install(tmp_path, json.dumps([["doppler", "run", "--", "railway", "up", "issue#479"], ["doppler", "run", "--", "railway", "up"]]))
     codes = [guard.decide("doppler run -- railway up" + end, WT)[0] for end in (" issue#479", " 'issue#479'", "", " #479", "#479")]
-    assert codes == [0, 0, 0, 2, 2]
+    assert codes == [2, 0, 0, 2, 2]
 
 
 def test_newline_inside_a_quoted_word_is_text(tmp_path):
