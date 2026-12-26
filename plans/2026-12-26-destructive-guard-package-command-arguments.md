@@ -8,13 +8,15 @@ Status: planned, priority P3. Owner: the claude-skills cop. Origin: the last Cod
 
 | Command | Before 0.5.0 | 0.5.0 | What really happens |
 |---|---|---|---|
-| `npx cowsay git reset --hard` | refused | refused | prints the words |
-| `npx cowsay bash -c 'git reset --hard'` | refused | refused | prints the words |
-| `npx cowsay doppler run -- git reset --hard` | refused | refused | prints the words |
-| `npx cowsay doppler run --command='git reset --hard'` | allowed | refused | prints the words |
+| `npx cowsay git reset --hard` | refused | refused | runs nothing |
+| `npx cowsay bash -c 'git reset --hard'` | refused | refused | runs nothing |
+| `npx cowsay doppler run -- git reset --hard` | refused | refused | runs nothing |
+| `npx cowsay doppler run --command='git reset --hard'` | allowed | refused | runs nothing |
 | `npx cross-env A=1 git reset --hard` | refused | refused | runs the reset |
 | `npx cross-env A=1 doppler run --command='git reset --hard'` | allowed | refused | runs the reset |
-| `npx cowsay doppler run --command='git status'` | allowed | allowed | prints the words |
+| `npx cowsay doppler run --command='git status'` | allowed | allowed | runs nothing |
+
+`cowsay` reads some of the words as its own options (`-c`, `--command=...`) and prints the rest. It runs none of them.
 
 The fourth row is the one the review reported. It is the same false refusal the first three rows always had, now also for doppler's `--command`. The sixth row is why 0.5.0 does not allow it: from the words alone the two commands look the same.
 
@@ -28,10 +30,13 @@ A package name alone does not settle it either. `npx NAME` starts whatever `NAME
 
 ## Correct fix
 
-Skip the arguments of a package command only when both of these are established:
+Skip an argument of a package command only when all three of these are established:
 
-1. Which program starts. The name, with npx's own options read exactly (`-p` / `--package`, `-c`, `--`), resolves to a known package at a known version. Anything the guard cannot resolve, such as a path, a URL, a git reference, an alias (`npm:`), a tag, or a name whose local binary is not from that package, keeps today's reading.
-2. That this program treats its arguments as data. That comes from a short list kept with the guard, each entry with the package name, the versions checked and the reason. No wildcard, and no rule derived from a package's name or description.
+1. Which program starts. The runner's own options are read exactly (`-p` / `--package`, `-c`, `--`), and the name resolves, in the directory the runner starts in, to an installed program whose files match a hash recorded in the list. The name and version a local package states about itself are not proof, because any project can write them. Anything the guard cannot check this way keeps today's reading: a package npx would still have to download, a path, a URL, a git reference, an alias (`npm:`) or a tag.
+2. That this program treats this argument as data. That comes from a short list kept with the guard, each entry with the package name, the versions checked, their hashes, the argument positions and options that are only data, and the reason. An option that loads a file or starts something is not data. No wildcard, and no rule derived from a package's name or description.
+3. That the shell does nothing with it first. Substitutions, redirections, pipes and the other commands on the line run whatever the package does, so they are checked as today. A package command whose output goes into another program gets no exemption, because that program could run the text. Checked as today is also everything a wrapper such as `sudo`, `env` or `xargs` adds.
+
+The runner's options and where the package's arguments begin come from the shared shell reader, step 2 of `2026-12-03-destructive-guard-parser-split-threat-model.md`. Do not add a second option parser to this guard. Case 10 of `2026-12-26-destructive-guard-shell-assignment-scan.md` needs the same thing, a way to mark arguments as data, so build it once. The move to the shared reader itself changes no verdict: its parity table lets no case pass that is refused today. This plan comes after it, and lists each command it newly allows as a named exception in that table.
 
 Everything else stays refused as today. The list starts empty, and an entry is added only for a package that agents were really refused on, taken from the guard's own log or a transcript.
 
@@ -41,7 +46,7 @@ Do not:
 - list the packages that run their arguments (`cross-env`, `dotenv-cli`, `concurrently`, ...) and allow the rest. A package missing from that list would be allowed.
 - run `npx` or read the registry from the hook.
 
-An exemption allows commands that the guard refuses today, so it is a loosening. It needs the maintainer's approval as a change to an enforcement hook, unlike 0.5.0, which only added refusals.
+An exemption allows commands that the guard refuses today, so it is a loosening. It needs its own approval by the maintainer as a change to an enforcement hook. The approval of 0.5.0 does not cover it: that release added the doppler checks and an exception for exact `doppler run` commands that the installer has to configure.
 
 ## Before building it
 
@@ -56,7 +61,16 @@ In `destructive-guard/tests/test_doppler.py`, on 0.5.0:
 - `test_doppler_behind_another_command` pins `npm exec -- foo doppler run --command 'git reset --hard'` as refused. It stays refused, because `foo` is unknown.
 - Every row of the table above becomes a test. For a listed package rows 1 to 4 become allowed. Rows 5 and 6 stay refused.
 
-New tests: a listed name that resolves to a local binary from another package, a listed name with a version outside the checked range, `-p other listed-name`, `-c`, and a listed package name behind `sudo`, `env` and `xargs`. All stay refused.
+New tests, all of which stay refused:
+
+- a listed name that resolves to a local binary from another package
+- a local program that states the listed name and version but has other files
+- a listed name with a version outside the checked range, or not installed
+- `-p other listed-name`
+- the runner's own `-c`: `npx -c 'git reset --hard'`, also with `-p listed-name`. A `-c` after the package name belongs to the package and is a separate test, decided by the list entry.
+- an argument the list entry does not name as data
+- shell content around a listed package: `npx cowsay "$(git reset --hard)"`, `npx cowsay hi; git reset --hard`, `npx cowsay git reset --hard | sh`
+- a listed package behind `sudo`, `env` and `xargs`
 
 ## Done when
 
