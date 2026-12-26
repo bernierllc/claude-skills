@@ -113,6 +113,15 @@ BLOCKED = [
     "SHELL=/usr/bin/fish doppler run --command 'begin; git reset --hard; end'",
     "env -S 'SHELL=/bin/fish doppler run' --command 'if true; git reset --hard; end'",
     "export SHELL=/bin/fish; doppler run --command 'echo (git reset --hard)'",
+    # however the word is quoted, and in a script the command runs
+    "SHELL='/Applications/Shell Tools/fish' doppler run --command 'echo hi'", 'SHELL="/A B/fish" doppler run --command "echo hi"',
+    "SHELL=/A\\ B/fish doppler run --command 'echo hi'", "export \"SHELL=/A B/fish\"; doppler run --command 'echo hi'",
+    "SHELL=$'/bin/f\\x69sh' doppler run --command 'echo hi'", 'SHELL="$(which fish)" doppler run --command "echo hi"',
+    "SHELL=\"/A B/$X\" doppler run --command 'echo hi'", "SHELL=/bin/\\\nfish doppler run --command 'echo hi'",
+    "bash -c \"SHELL='/A B/fish' doppler run --command 'echo hi'\"", "eval 'export SHELL=/bin/fish'; doppler run --command 'echo hi'",
+    "eval 'SHELL=/bin/fish;'; doppler run --command 'echo hi'", "eval SHELL=/bin/fish\\; doppler run --command 'echo hi'",
+    "bash <<E\nexport SHELL=/bin/fish\ndoppler run --command 'echo hi'\nE", "env -SSHELL=/bin/fish doppler run --command 'echo hi'",
+    "echo '#' ok; SHELL=/bin/fish doppler run --command 'echo hi'", "# note\nSHELL=/bin/fish doppler run --command 'echo hi'",
     # a script the guard cannot read, behind any spelling of a wrapper
     "doppler run --command \"echo 'x\"", "bash -c 'doppler run --command \"echo \\\"x\"'",
     "command -- doppler run --command \"echo 'x\"", "command -p doppler run --command \"echo 'x\"",
@@ -179,10 +188,15 @@ ALLOWED = [
     "SHELL= doppler run --command 'npm test'", "MY_SHELL=/bin/fish doppler run --command 'npm test'",
     "SHELL=/bin/fish doppler run -- npm test", "SHELL=/bin/fish doppler run --help --command 'npm test'",
     "SHELL=/bin/fish npm test", "SHELL=/bin/fish npx cowsay doppler run --command 'npm test'",
+    # a comment or the text of a heredoc sets nothing
+    "echo ok # SHELL=/usr/bin/fish\ndoppler run --command 'echo hi'", "# it's SHELL=/bin/fish\ndoppler run --command 'echo hi'",
+    "bash -c 'echo ok # SHELL=/bin/fish\ndoppler run --command x'", "cat <<'E' > notes\nSHELL=/bin/fish\nE\ndoppler run --command 'echo hi'",
+    "SHELL='/A B/bash' doppler run --command 'echo hi'", "bash -c 'SHELL=/bin/bash; echo $HOME *'; doppler run --command 'echo hi'",
     # -h in a cluster is still help
     "doppler run -hp my-project --command 'git reset --hard'", "doppler run -hpmy-project -- git reset --hard",
     # an output file named doppler does not make it a doppler command
-    "xargs >doppler.log -0P 2 echo hi", "xargs doppler run -- env -C /tmp echo hi",
+    "xargs >doppler.log -0P 2 echo hi", "xargs >|doppler.log -0P 2 echo hi", "xargs &>doppler.log -0P 2 echo hi",
+    "xargs doppler run -- env -C /tmp echo hi",
     # a redirection is no command
     "doppler run --command 'npm test' 2>&1", "doppler run --command 'npm test' > out.txt", "doppler run --command 'npm test' >out.txt",
     "doppler run --command 'npm test' < in", "doppler run --command 'npm test' &> out", "doppler run > out --command 'npm test' 2>&1",

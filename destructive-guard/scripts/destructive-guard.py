@@ -319,12 +319,12 @@ def drop_redirects(text, bash=False):
     names doppler: one of them would hide where the command behind doppler begins. Other commands stay as they are.
     bash: `&>` is a redirection too, instead of ending the command."""
     simple, redirection = REDIRECTIONS[bash]
+    return simple.sub(lambda m: redirection.sub(" ", m[0]) if may_start_doppler(m[0]) else m[0], text)
 
-    def drop(m):
-        # `> doppler.log` alone names no doppler, but in `>| doppler` the parser takes the target for a command
-        named = redirection.sub(lambda r: r[0] if re.search("[|&]", r[0]) else " ", m[0])
-        return redirection.sub(" ", m[0]) if "doppler" in re.sub(r"['\"\\]", "", named) else m[0]
-    return simple.sub(drop, text)
+
+def may_start_doppler(text):
+    """Whether text holds the word doppler, however it is quoted."""
+    return "doppler" in re.sub(r"['\"\\]", "", text)
 
 
 def doppler_words(argv):
@@ -376,12 +376,35 @@ def doppler_words(argv):
 _shell_set = False  # the command being checked sets SHELL to a shell that is not sh-like, or that the guard cannot read
 
 
-def sets_foreign_shell(raw, unquoted):
-    """Whether a command (as written, and without its quotes) sets SHELL anywhere to something doppler may run a
-    --command with that is not sh-like. shortcut: read from the text, so it counts for every doppler in the command."""
-    return any(plus or os.path.basename(v) in ("fish", "csh", "tcsh")
-               or re.search(r"[$`*?{\[]", v) and v.strip("'\"") not in ("$SHELL", "${SHELL}")
-               for text in (raw, unquoted) for plus, v in re.findall(r"\bSHELL(\+?)=([^\s;&|()<>]*)", text))
+RAW_WORD = re.compile(r"""(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s;&|()<>'"\\])+""", re.S)  # quotes and all
+
+
+def sets_foreign_shell(text):
+    """Whether a word of text, or of a quoted script in it, sets SHELL to a shell that is not sh-like or that the guard
+    cannot read. Comments and heredoc bodies do not count. shortcut: a word that only gets printed counts too."""
+    for raw in RAW_WORD.findall(_strip(text) if _strip else text):
+        word = re.sub(r"['\"\\]", "", raw)
+        if "SHELL" not in word:
+            continue
+        try:
+            word = shlex.split(raw)[0]
+        except ValueError:
+            pass
+        word = word.translate(_unhide)
+        m = re.search(r"(?:\b|-S)SHELL(\+?)=(.*)", word, re.S)
+        if not m:
+            continue
+        name, _, written = raw.partition("=")
+        val, script = m[2], re.search(r"[\s;&|()]", word)
+        if m[1] or val.endswith(FOREIGN_SHELLS) or val in ("fish", "csh", "tcsh"):
+            return True
+        if script and word != raw and sets_foreign_shell(word):
+            return True
+        if script and (m.start() or name.count("'") % 2 or name.count('"') % 2):  # a script, not `SHELL='/a b/sh'`
+            continue
+        if val not in ("$SHELL", "${SHELL}") and re.search(rf"[$`*?{{}}\[{ANSI}]", val + written):
+            return True
+    return False
 
 
 def doppler_child(argv):
@@ -1548,9 +1571,9 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None, anew=False):
         # quotes and backslashes removed too: `git con"fig"` is `git config` once the shell has read it
         # and continuations joined: nested commands are checked before any segment, so this text check must see
         # every spelling the shell would run as git config
-        texts = [(c, re.sub(r"\$(?=')|['\"\\]", "", c)) for c in (cmd, join_continuations(cmd))]
-        _config_written = any(CONFIG_WRITE.search(t) for pair in texts for t in pair)
-        _shell_set = any(sets_foreign_shell(*pair) for pair in texts)
+        _config_written = any(CONFIG_WRITE.search(t) for c in (cmd, join_continuations(cmd))
+                              for t in (c, re.sub(r"\$(?=')|['\"\\]", "", c)))
+        _shell_set = False
     # A comment ending in a backslash: where the quoting can't be followed (a quoted heredoc fed to a shell,
     # `bash -c '...'`), whether that backslash joins the next line is unknown, so check both readings.
     unjoined = re.sub(r"(#[^\n]*)\\\n", r"\1\n", cmd)
@@ -1559,6 +1582,7 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None, anew=False):
         if why:
             return why
     cmd = join_continuations(cmd)
+    _shell_set = _shell_set or not behind and sets_foreign_shell(cmd)
     try:
         why = parse_failure(cmd) or (nested_blocks(cmd, cwd, depth, waived) if doppler is None else None)
     except ValueError as e:  # an unclosed `$(`: the guard cannot tell what runs
@@ -1611,6 +1635,8 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None, anew=False):
                     if why and not (argument and why.startswith(UNREADABLE)):
                         return why
         except ValueError as e:
+            if behind and not may_start_doppler(" ".join(raw)):  # only a redirection named it (`xargs >| doppler.log -0P 2`)
+                continue
             return f"cannot read the wrapper options ({e}); spell each option as its own word"
         others = find_actions(unwrap(raw, False), False) if behind else []
         for rargv, here in actions:
