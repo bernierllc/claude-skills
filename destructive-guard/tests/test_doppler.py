@@ -55,6 +55,7 @@ BLOCKED = [
     RUN + "supabase db reset --linked", RUN + "curl -X POST https://api.example.com/x", RUN + "bash -c 'git reset --hard'",
     "doppler run git reset --hard" + " --silent", "doppler run -- git reset --hard", "doppler run -- sudo git reset --hard",
     "/opt/homebrew/bin/doppler run -- git reset --hard", "npx doppler run -- git reset --hard",
+    "npx doppler@3 run --command 'git reset --hard'",
     "doppler --silent run -pmy-project --config=my-config -- git reset --hard", "doppler -- run git reset --hard",
     "doppler run --command 'git reset --hard'", "doppler run --command='rm -rf src'",
     "doppler run -- doppler run -- git reset --hard", "echo a | xargs doppler run -- rm -rf",

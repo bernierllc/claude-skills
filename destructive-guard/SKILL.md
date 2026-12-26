@@ -40,6 +40,7 @@ The first two entries allow plan and apply; the third allows the `bash -c` spell
 - Every entry must start with `doppler`, `run`. There are no wildcards.
 - The file sits beside `releases/`, so it outlives a release switch: `sudo install -o root -g wheel -m 0644 allowed-commands.json /usr/local/libexec/agent-guard/`. When the guard is not installed as a release, the file sits beside `destructive-guard.py`.
 - The guard ignores the whole file, and says so on stderr, when it is malformed, is a symlink, has a different owner than the guard, or is writable by group or others.
+- Only a root install protects the file. A guard installed under your own account shares that account with the agent, which could write this file, or edit the guard itself.
 - List only commands whose Doppler config cannot reach production. The guard does not check that.
 
 ## Install, roll back, uninstall

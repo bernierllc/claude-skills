@@ -301,7 +301,7 @@ def unwrap(argv, doppler=True):
                 argv = argv[1:]
             if name == "watch" and argv and not exe:  # watch joins its words and runs them with sh -c
                 argv = ["sh", "-c", " ".join(argv)]
-        elif doppler and os.path.basename(argv[0]) == "doppler" and (inner := doppler_child(argv)):
+        elif doppler and tool_name(argv[0]) == "doppler" and (inner := doppler_child(argv)):
             argv, child = inner, True
         elif child and tool_name(argv[0].translate(_unhide)) in ("cd", "pushd", "popd"):
             return []  # doppler's child cannot move this shell: following it would misplace later relative paths
