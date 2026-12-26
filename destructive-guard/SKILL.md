@@ -15,7 +15,7 @@ A Claude Code `PreToolUse` hook on `Bash`. Exit 2 blocks the call and stderr tel
 
 It fails closed. A command the parser cannot tokenize (unbalanced quotes, an unclosed `$(`), hook input without a string `tool_input.command`, and a command whose command word or deciding argument is an expansion it cannot read (`"$x"`, `"$@"`, `$(...)`, `$'...'`) for `rm`, `git`, `curl`, `railway`, `supabase`, `eval` or a shell's `-c` script are all blocked. It follows only cheap, certain values: `$(git branch --show-current)`, `$(mktemp ...)`, and a variable assigned one literal value once in the same command. After a `cd` it cannot follow (`cd "$d"`, `pushd`, a wrapper such as `sudo`), relative paths count as unknown.
 
-`doppler run [options] -- <command>` (and `doppler run --command '<text>'`) is checked as `<command>`, so every rule applies behind doppler too. A doppler option the guard does not know blocks.
+`doppler run [options] -- <command>` (and `doppler run --command '<text>'`) is checked as `<command>`, so every rule applies behind doppler too. A doppler option the guard does not know blocks when a command may follow it.
 
 There is no override. Nothing written into a command (a comment, a marker, a timestamp) unblocks it: the block message asks the agent to have the user run the exact command themselves (`! <command>`). The one waiver is `data-ok: <reason>`, which clears only the check on removing a worktree that holds more than 10 MB of git-ignored data, and is logged to `$DESTRUCTIVE_GUARD_LOG` (default `~/.claude/state/destructive-guard.jsonl`).
 

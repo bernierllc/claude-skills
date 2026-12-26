@@ -59,8 +59,16 @@ BLOCKED = [
     "doppler --silent run -pmy-project --config=my-config -- git reset --hard", "doppler -- run git reset --hard",
     "doppler run --command 'git reset --hard'", "doppler run --command='rm -rf src'",
     "doppler run -- doppler run -- git reset --hard", "echo a | xargs doppler run -- rm -rf",
-    "doppler run --unknown -- git status", "doppler run --help=false -- git reset --hard", "doppler run -p x",
+    "doppler run --unknown -- git status", "doppler run --help=false -- git reset --hard",
+    "doppler run --help --help=false -- git reset --hard", "doppler run -v -- git reset --hard",
     "doppler run --command 'git status' git status", 'doppler "$sub" -- git status', 'doppler run "$x" git status',
+    # the shell may make `run`, or doppler's next words, out of these
+    "doppler r?n -- git reset --hard", "doppler [r]un -- git reset --hard", "doppler {run,x} -- git reset --hard",
+    "doppler {r{u,x}n,y} -- git reset --hard", "doppler -p {a,run} -- git reset --hard",
+    "doppler --unknown x run -- git reset --hard",
+    # xargs appends the command
+    "echo a | xargs doppler run --", "echo a | xargs doppler run -p x", "echo a | xargs doppler",
+    "echo a | xargs env doppler run", "echo a | xargs -I{} doppler run -- {}", "echo a | xargs -I{} doppler {} -- id",
     # nothing doppler wraps earns the read-only `railway run` exemption, nor moves this shell's directory
     "railway run -e production -- doppler run -- curl -s https://api.example.com/x",
     "railway run -e production -- bash -c 'doppler run -- curl -s https://api.example.com/x'",
@@ -76,6 +84,12 @@ ALLOWED = [
     "doppler secrets", "doppler secrets --only-names", "doppler setup -p my-project -c my-config", "doppler --help",
     "doppler run --help", "doppler --version", "doppler -- secrets", "doppler run -- npm test -- --watch=false", "doppler run npm test",
     "doppler run --command 'npm test && npm run lint'", "echo doppler run",
+    # no command to start
+    "doppler run", "doppler run -p x", "doppler run --help -- git reset --hard", "echo a | xargs doppler secrets get",
+    # doppler as an argument of a package command, which npx_script also reads as a command
+    "npx cowsay doppler run", "npx -y cowsay doppler run", "bunx cowsay doppler run", "npm exec -- echo doppler run",
+    "npm x cowsay -- doppler run", "npm run x -- doppler run", "npx prettier doppler run --write",
+    "npx prettier doppler --write src", "npx prettier doppler {src,lib}/**/*.ts", "doppler run -- npx cowsay doppler run",
 ]
 
 

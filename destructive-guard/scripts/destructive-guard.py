@@ -231,12 +231,21 @@ DOPPLER_BOOLS = {"--fallback-only", "--fallback-readonly", "--forward-signals", 
                  "--print-config", "--silent"}
 
 
+def may_be_run(w):
+    """True for `run`, and for a word the shell could turn into it (`$sub`, `r?n`, `{run,x}`)."""
+    lit = w.translate(_unhide)
+    return lit == "run" or expands(w) or bool(GLOB.search(lit) or BRACE.search(lit)) and fnmatch.fnmatchcase(
+        "run", re.sub(r"\{.*\}", "*", lit))
+
+
 def doppler_child(argv):
     """The command `doppler [opts] run [opts] [--] <command>` starts (`--command <text>` as `sh -c <text>`), or
-    None when doppler starts none (another subcommand, --help, --version). Doppler reads its options anywhere before `--`,
-    the command's words included. An option the guard does not know, or `run` with no command (xargs may append
-    one), raises ValueError so check() blocks."""
-    pos, scripts, i = [], [], 1
+    None when doppler starts none (another subcommand, no command, --help). Doppler reads its options anywhere before
+    `--`, the command's words included. When a command may follow, a word the guard cannot read raises ValueError so
+    check() blocks; when none does, nothing is raised: npx_script also reads plain arguments as commands."""
+    if not any(may_be_run(w) for w in argv[1:]):
+        return None
+    pos, scripts, helped, unread, i = [], [], False, None, 1
     while i < len(argv):
         w = argv[i]
         name, eq, val = w.partition("=")
@@ -248,24 +257,33 @@ def doppler_child(argv):
             pos.append(w)
             if pos[0] != "run":
                 break
-        elif w in ("-h", "--help", "-v", "--version"):
-            return None
+        elif w in ("-h", "--help"):
+            helped = True
         elif w in DOPPLER_VALUES:
+            value = "".join(argv[i:i + 1])
             if w == "--command":
                 scripts += argv[i:i + 1]
+            if (GLOB.search(value) or BRACE.search(value)) and not re.search(r"\s", value):
+                unread = unread or f"{w} {value}"  # unquoted, it may become several words, `run` included
             i += 1
         elif eq and name in DOPPLER_VALUES:
             if name == "--command":
                 scripts.append(val)
         elif name not in DOPPLER_BOOLS and not re.match(r"-[pct].", w):  # -pNAME: the value attached
-            raise ValueError(f"`doppler {w.translate(_unhide)}`: an option the guard cannot read; "
-                             "put `--` before the command")
-    if pos[:1] != ["run"]:
-        if pos and expands(pos[0]):
+            unread = unread or w  # --help=false too: it turns an earlier --help off
+    if not pos or pos == ["run"] and not scripts:
+        return None
+    if unread:
+        raise ValueError(f"`doppler {unread.translate(_unhide)}`: an option the guard cannot read; "
+                         "put `--` before the command")
+    if pos[0] != "run":
+        if may_be_run(pos[0]):
             raise ValueError(f"`doppler {pos[0].translate(_unhide)}`: a subcommand the guard cannot read")
         return None
-    if len(scripts) + bool(pos[1:]) != 1:
-        raise ValueError("`doppler run`: exactly one command is needed for the guard to check it")
+    if helped:
+        return None
+    if scripts and (pos[1:] or scripts[1:]):
+        raise ValueError("`doppler run`: more than one command; run one at a time")
     return ["sh", "-c", scripts[0]] if scripts else pos[1:]
 
 
@@ -1062,7 +1080,7 @@ def xargs_unsafe(name, rargv, replace=False):
     that cannot recurse (no -r before a `--`, after which appended words are only paths) and git subcommands
     no rule decides."""
     if replace:  # -I/-J put input words anywhere, `--` and the subcommand included
-        return name in ("rm", "git", "curl", "eval", "railway", "supabase") or name in SHELLS
+        return name in ("rm", "git", "curl", "eval", "railway", "supabase", "doppler") or name in SHELLS
     if name == "rm":
         return "--" not in rargv or rm_recursive(rargv[1:rargv.index("--")])
     if name == "git":
@@ -1070,6 +1088,8 @@ def xargs_unsafe(name, rargv, replace=False):
         while i < len(rargv) and rargv[i].startswith("-"):  # git's own options, as unresolved_blocks reads them
             i += 2 if rargv[i] in ("-C", "-c", "--git-dir", "--work-tree") else 1
         return i >= len(rargv) or rargv[i].translate(_unhide) in GIT_DECIDING
+    if name == "doppler":  # `doppler run` with no command yet, or no subcommand: the appended words are the command
+        return "run" in rargv or all(w.startswith("-") for w in rargv[1:])
     return name in ("curl", "eval", "railway", "supabase") or name in SHELLS
 
 
