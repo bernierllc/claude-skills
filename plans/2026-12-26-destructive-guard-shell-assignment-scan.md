@@ -27,7 +27,7 @@ Not noticed (allowed, as before 0.5.0):
 8. `SHELL+=/fish` as a prefix in front of `doppler`. The guard strips no `NAME+=value` prefix, with or without doppler.
 9. A value with a `#` word before `SHELL=` that `export` later splits unquoted: `a='B=1 #C=1 SHELL=/bin/fish'; export $a; doppler run --command id`. The scan reads the value as a script, where `#` starts a comment.
 
-None of 7 to 9 is a form an agent writes by accident, so they are outside the threat model in [the parser-split plan](2026-12-03-destructive-guard-parser-split-threat-model.md). In all of them the `--command` text is still checked, as `sh`.
+None of 7 to 9 is a form an agent writes by accident, so they are outside the threat model in [the parser-split plan](2026-12-03-destructive-guard-parser-split-threat-model.md). In 7 and 9 the `--command` text is still checked, as `sh`. In 8 it is not checked at all, because the guard does not see a doppler command behind the prefix, as before 0.5.0.
 
 ## Correct fix
 

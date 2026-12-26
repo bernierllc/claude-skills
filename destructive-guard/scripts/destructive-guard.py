@@ -288,7 +288,8 @@ def sequence_words(brace):
     if m[1]:
         return [m[1], m[2]]
     first, last, step = ord(m[3]), ord(m[4]), int((m[5] or "1").lstrip("0")[:9] or 1)
-    return [chr(c) for c in (range(first, last + 1, step) if first <= last else range(first, last - 1, -step))]
+    chars = range(first, last + 1, step) if first <= last else range(first, last - 1, -step)
+    return [chr(c) for c in chars[:65]]  # one more than brace_words() reads: `{a..\U0010ffff}` is a million
 
 
 def brace_words(w):
@@ -1562,9 +1563,14 @@ def find_actions(rargv, doppler):
             for a, indir in acts for r in roots or ["."]]
 
 
-# the common wrapper options that take no value; the word after another option may be its value
-FLAGS = {"env": ("-", "-i", "-0", "-v", "--ignore-environment", "--null"), "sudo": ("-n", "-E", "-H", "-S", "-b", "-i"),
-         "xargs": ("-0", "-r", "-t"), "time": ("-p",)}
+# the wrapper options that take no value, the letters first; the word after another option may be its value
+FLAGS = {"env": ("i0v", "--ignore-environment", "--null", "--debug"),
+         "sudo": ("nEHSbiABkPs", "--non-interactive", "--preserve-env", "--set-home", "--stdin", "--background", "--login",
+                  "--askpass", "--bell", "--reset-timestamp", "--preserve-groups", "--shell"),
+         "xargs": ("0rtpxo", "--null", "--no-run-if-empty", "--verbose", "--interactive", "--exit", "--open-tty"),
+         "time": ("pvaqlh", "--portability", "--verbose", "--append", "--quiet"),
+         "timeout": ("v", "--verbose", "--foreground", "--preserve-status"), "caffeinate": ("dimsu",),
+         "command": ("p",), "exec": ("cl",), "setsid": ("cfw", "--ctty", "--fork", "--wait")}
 
 
 def names_command(words):
@@ -1579,7 +1585,8 @@ def names_command(words):
         if w in READONLY_CMDS:
             return True
         if w.startswith("-"):
-            value = "=" not in w and w != "--" and w not in FLAGS.get(wrapper, ())
+            letters, *names = FLAGS.get(wrapper, ("",))
+            value = "=" not in w and w != "--" and w not in names and bool(w[1:].strip(letters))  # `-nE` is two
         elif value or w in WRAPPERS or expands(w) or re.match(r"\w+\+?=|[\d.]+[a-z]?$", w):
             value = False
         else:

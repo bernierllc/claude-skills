@@ -149,6 +149,9 @@ BLOCKED = [
     # a package runner's own command, or what may be it, is no guess; a guess the guard can read still counts
     "npx --package=my-package doppler run --command 'echo \"unterminated'",
     "env -i doppler run --command 'echo \"unterminated'", "sudo -u me doppler run --command 'echo \"unterminated'",
+    "sudo --non-interactive doppler run --command 'echo \"unterminated'", "sudo --user me doppler run --command 'echo \"unterminated'",
+    "sudo -nu me doppler run --command 'echo \"unterminated'", "env -iu NAME doppler run --command 'echo \"unterminated'",
+    "xargs -0I X doppler run --command 'echo \"unterminated'",
     "bash -c 'echo hi # x\nSHELL=/bin/fish doppler run --command id'", "OTHER='SHELL'=/x SHELL=/bin/fish doppler run --command id",
     "npx doppler run --command 'echo \"unterminated'", "npx --cache x doppler run --command 'echo \"unterminated'",
     "npm exec -- echo doppler run --command 'git reset --hard'", "npx -y echo doppler run --unknown -- git reset --hard",
@@ -204,6 +207,10 @@ ALLOWED = [
     "env 'A=B=SHELL=/bin/fish' doppler run --command 'npm test'", "OTHER='SHELL=/bin/fish' doppler run --command 'echo hi'",
     "doppler run --command 'echo hi # SHELL=/bin/fish'", "OTHER='SHELL'=/bin/fish doppler run --command 'echo hi'",
     "env -i python3 doppler run --command 'echo \"unterminated'", "sudo -n python3 doppler run --command 'echo \"unterminated'",
+    "sudo --non-interactive python3 doppler run --command 'echo \"unterminated'", "sudo -nE python3 doppler run --command 'echo \"unterminated'",
+    "env --debug python3 doppler run --command 'echo \"unterminated'", "env - python3 doppler run --command 'echo \"unterminated'",
+    "xargs -0t python3 doppler run --command 'echo \"unterminated'", "timeout --foreground 5 python3 doppler run --command 'echo \"unterminated'",
+    "caffeinate -di python3 doppler run --command 'echo \"unterminated'",
     'OTHER="SHELL=/bin/fish" doppler run --command "echo hi"', "OTHER=SHELL=/bin/fish doppler run --command 'echo hi' # $NOTE",
     "SHELL=/bin/fish doppler run -- npm test", "SHELL=/bin/fish doppler run --help --command 'npm test'",
     "SHELL=/bin/fish npm test", "SHELL=/bin/fish npx cowsay doppler run --command 'npm test'",
@@ -612,3 +619,10 @@ def test_hook_reads_the_setting(tmp_path):
 ])
 def test_brace_value_of_plain_words(tmp_path, cmd, code):
     assert G.decide(cmd, str(tmp_path))[0] == code
+
+
+def test_a_huge_character_sequence_is_not_written_out():
+    # both directions; `{a..z}` stays complete
+    assert len(G.sequence_words("{a..\U0010ffff}")) == len(G.sequence_words("{\U0010ffff..a}")) == 65
+    assert "".join(G.sequence_words("{a..z}")) == "abcdefghijklmnopqrstuvwxyz"
+    assert G.brace_words("foo{a..\U0010ffff}.json") == ["foo*.json"]
