@@ -40,6 +40,7 @@ BLOCKED = [
     "tools/ls -l 'api xargs'",
     "printf '' | grep -F 'api rulesets $@'",
     "cat < 'api eval'",
+    "/usr/bin/grep -F 'api eval' /dev/null || /bin/ls -d /dev/null",
     "/bin/cat /dev/null\n/usr/bin/grep -F 'api eval' /dev/null",
     "/usr/bin/grep -F 'api eval' ~root/null",
     "/usr/bin/grep -F 'api eval' ~+/null",
