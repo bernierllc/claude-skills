@@ -126,4 +126,4 @@ def test_unrelated_tool_calls_pass(payload):
 
 def test_version_flag():
     hook = subprocess.run([sys.executable, "-I", HOOK, "--version"], capture_output=True, text=True)
-    assert hook.returncode == 0 and hook.stdout.strip() == "1.0.0"
+    assert hook.returncode == 0 and hook.stdout.strip() == "1.0.1"

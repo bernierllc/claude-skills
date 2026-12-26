@@ -51,7 +51,7 @@ import sys
 import time
 from urllib.parse import unquote
 
-HOOK_VERSION = "1.0.0"
+HOOK_VERSION = "1.0.1"
 
 VALUE_FLAGS = {"-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "--input",
                "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"}
@@ -69,6 +69,12 @@ REPO_ROOT = re.compile(r"^repos/[^/]+/[^/]+$", re.I)
 ENV_SECRET = re.compile(r"^repos/[^/]+/[^/]+/environments/[^/]+/secrets/[^/]+$", re.I)
 INDIRECT_ALWAYS = re.compile(r"(^|[\s;&|(])(\S*/)?(xargs|parallel|eval|exec|source|-exec|-execdir)(?=[\s<>|;&()]|$)")
 PROTECTED_HINT = re.compile(r"(?i)rulesets|environments|/protection|\borgs\b|graphql|default_branch|default-branch")
+# Programs that only read: an indirect-exec word among their own arguments is data (a grep pattern, a file name), not a
+# command to run. Nothing else gets this allowance, so every other command keeps the strict check.
+READ_ONLY_EXES = frozenset(
+    {n for n in ("grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "ls")}
+    | {d + "/" + n for d in ("/bin", "/usr/bin") for n in ("grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "ls")}
+)  # exact spellings only: a project-local ./tools/grep is not a reader
 HEREDOC = re.compile(r"<<(?!<)")  # << or <<-, not the <<< here-string
 POSITIONAL = re.compile(r"\$\{?[@*0-9#]")
 GH_HINT = re.compile(r"(?i)\bapi\b|\bgh\b|rulesets|environments|/protection|\borgs/|graphql")
@@ -751,6 +757,22 @@ def _flat(s):
     return re.sub(r"[\"'\\]", "", s.replace("\\\n", ""))
 
 
+def _only_readers(cmds, subs, cmd):
+    """True only when the whole line is plain static reader commands: no substitution, grouping, function definition,
+    heredoc or here-string, and every command is a reader spelled exactly. Anything mixed keeps the strict check on the
+    whole flattened text, so a redefined reader name or a quoted indirect word can never ride on the exemption."""
+    # `&` covers `|&` (implicit 2>&1) and background stdin redirects; a continuation can hide either (rounds 6-7)
+    # newlines, globs, history and variable expansion all leave the lexer's static view (round 8). `~/` alone is
+    # kept: it is plain $HOME (the very case this fix exists for, `grep -n xargs ~/.claude/hooks/...`), while
+    # `~user`, `~+` and `~-` are refused. A HOME inherited from the environment is the accepted environment case.
+    # `||` is a conditional list the lexer reads as two pipes (round 9)
+    # an empty segment (`| |`, `; ;`, a leading or trailing separator) is a syntax error bash rejects but commands() drops
+    if subs or re.search(r"[<>#(){}`\r\n&*?\[\]$!]|~(?!/)|\\\n|\|\||;;|[|;]\s*[|;]|^\s*[|;]|[|;]\s*$", cmd):  # a CR stays in bash's command name but the lexer drops it (round 4 P2)  # redirects and comments carry text that is not reader argv (Codex round 3 P2)
+        return False
+    return bool(cmds) and all(
+        (ws := words_of(c)) and not any(w.dynamic for w in ws) and str(ws[0]) in READ_ONLY_EXES for c in cmds)
+
+
 def violations(cmd, depth=0):
     if depth > 5:
         return ["shell nesting too deep to inspect"]
@@ -769,13 +791,16 @@ def violations(cmd, depth=0):
         if near or client:
             return [f"a gh api or curl/wget call near a protected path cannot be parsed ({e}); run the literal command alone"]
         return []
-    if re.search(r"\bapi\b", flat) and INDIRECT_ALWAYS.search(flat):
-        return ["gh api fed by xargs/eval/exec/source cannot be inspected"]
     cmds = commands(items)
+    # Only the submitted line can earn the exemption: a nested body is judged without the context (an earlier
+    # function definition, say) that could change what its words run, so it stays strict (round 5 P1).
+    readers_only = depth == 0 and _only_readers(cmds, subs, cmd)
+    if re.search(r"\bapi\b", flat) and INDIRECT_ALWAYS.search(flat) and not readers_only:
+        return ["gh api fed by xargs/eval/exec/source cannot be inspected"]
     single = len(cmds) == 1 and not subs  # allowance: the gh api call is the whole line
     found = []
     for c in cmds:
-        found += check_command(c, depth, single)
+        found += check_command(c, depth, single, readers_only)
     for body in subs:  # a substitution runs too; its output only ever reaches the line as a dynamic word
         for c in commands(body):
             found += check_command(c, depth + 1, False)
@@ -1000,7 +1025,7 @@ def repo_root_refusal(method, body):
     return None
 
 
-def check_command(command, depth, single):
+def check_command(command, depth, single, readers_only=False):
     words = words_of(command)
     if not words:
         return []
@@ -1018,8 +1043,12 @@ def check_command(command, depth, single):
     found += client_write_refusals(words)
     if repo_edit_default_branch(words):
         found.append("gh repo edit --default-branch (the default branch is an administrator's to change)")
+    # A plain reader (grep, cat, ...) never runs its arguments either; a quoted pattern naming `api` is data.
+    is_reader = readers_only and head < len(words) and not words[head].dynamic and str(words[head]) in READ_ONLY_EXES
     for w in ([] if is_gh else words):  # nested shell body, e.g. sh -c '...' or doppler run -- bash -c '...'
-        if ("api" in _flat(w) or re.search(r"\b(curl|wget)\b|\brepo\s+edit\b", w)) and re.search(r"\s", w):
+        # a verified reader skips only the bare `api` trigger; curl/wget and `repo edit` words still recurse (round 4 P2)
+        if (("api" in _flat(w) and not is_reader) or re.search(r"\b(curl|wget)\b|\brepo\s+edit\b", w)
+                or re.search(r"\b(curl|wget)\b|\brepo\s+edit\b", _flat(w))) and re.search(r"\s", w):
             if POSITIONAL.search(w) and PROTECTED_HINT.search(text):  # bash -c 'gh api "$@"' _ <protected args>
                 found.append("a nested shell reading its arguments near a protected path cannot be inspected")
             found += violations(w, depth + 1)
