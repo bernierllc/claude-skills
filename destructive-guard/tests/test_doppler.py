@@ -64,6 +64,9 @@ BLOCKED = [
     "doppler run --mount-format json -- git reset --hard", "env doppler run --write -- git reset --hard",
     "doppler run --unknown --command 'git reset --hard'", "doppler run --help=false -- git reset --hard",
     "doppler run --help --help=false -- git reset --hard", "doppler run -v -- git reset --hard",
+    "doppler run --command 'echo ok' --command 'git reset --hard'",
+    "doppler run --fallback 'cache[1].json' -- git reset --hard", "doppler -p [r]* -- git reset --hard",
+    "doppler run --help -p [ab] -- git reset --hard",
     "doppler run --command 'git status' git status", 'doppler "$sub" -- git status', 'doppler run "$x" git status',
     # the shell may make `run`, or doppler's next words, out of these
     "doppler r?n -- git reset --hard", "doppler [r]un -- git reset --hard", "doppler {run,x} -- git reset --hard",
@@ -120,6 +123,8 @@ ALLOWED = [
     "doppler run --mount-format=json -- git status", 'doppler run -p "$P" -c "$C" -- git status',
     "doppler run -p $P -c $C -- npm test", "doppler -c $ENV secrets get $NAME",
     "doppler run --help=false -- echo '[status]'", "env echo doppler run --write 'src/[ab].ts'", "doppler run --u -- echo '*.ts'",
+    "doppler run --fallback 'cache[1].json' -- echo '$NAME'",
+    "doppler run --command 'git reset --hard' --command 'echo ok'",  # doppler keeps the last one
     # xargs input that is only an argument of another subcommand
     "printf NAME | xargs -I{} doppler secrets get '{}'", "echo a | xargs -I{} doppler -p {} secrets get NAME",
     "echo a | xargs -I{} doppler --project={} secrets get NAME", "echo a b | xargs -J% doppler -p x secrets get %",
@@ -185,6 +190,14 @@ def test_setting_others_can_write_allows_nothing(tmp_path, capsys, mode):
     setting.chmod(mode)
     assert guard.decide(CONFIGURED[0], WT)[0] == 2
     assert "no group or world write" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS ACLs")
+def test_setting_with_an_acl_allows_nothing(tmp_path, capsys):
+    guard, setting = install(tmp_path)
+    subprocess.run(["/bin/chmod", "+a", "daemon allow write", str(setting)], check=True)
+    assert guard.decide(CONFIGURED[0], WT)[0] == 2
+    assert "must not have an ACL" in capsys.readouterr().err
 
 
 def test_symlinked_setting_allows_nothing(tmp_path):

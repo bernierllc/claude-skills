@@ -251,7 +251,7 @@ def doppler_words(argv):
     unknown). words is the subcommand and what follows it, without doppler's options; starts, the index in argv of
     each word that may begin a command; scripts, the --command values. idle: doppler surely starts no command
     (another subcommand, or --help that no expansion could cancel). unknown: an option the guard does not know, or a
-    glob or brace as an option's value (unquoted, it may become several words)."""
+    brace as an option's value (unquoted, it becomes several words)."""
     words, starts, scripts, helped, loose, unknown, i = [], [], [], False, False, False, 1
     while i < len(argv):
         w = argv[i]
@@ -272,9 +272,11 @@ def doppler_words(argv):
             val = "".join(argv[i:i + 1])
             if w == "--command":
                 scripts += argv[i:i + 1]
-            if (GLOB.search(val) or BRACE.search(val)) and not re.search(r"\s", val):
-                unknown = True
-                starts.append(i)
+            if not re.search(r"\s", val):  # unquoted, a glob may hold `run` like an expansion
+                loose = loose or bool(GLOB.search(val))
+                if BRACE.search(val):
+                    unknown = True
+                    starts.append(i)
             i += 1
         elif eq and name in DOPPLER_VALUES:
             if name == "--command":
@@ -293,17 +295,15 @@ def doppler_child(argv):
     if not any(may_be_run(w) for w in argv[1:]):
         return None
     words, starts, scripts, idle, unknown = doppler_words(argv)
-    if scripts[1:]:
-        raise ValueError("`doppler run`: more than one --command; run one at a time")
     if unknown:
         lines = [argv[k:] for k in starts if may_name_strict(argv[k], RUNNERS)] + readings(words, RUNNERS)
         return ["sh", "-c", "\n".join([shlex.join(x) for x in lines] + scripts)]
     if idle:
         return None
     command = words[1:] if words[:1] == ["run"] else words  # not run: an expansion in front may hold it
-    if scripts and command:
+    if scripts and command:  # of several --command values, doppler keeps the last
         raise ValueError("`doppler run`: a --command and a command; run one at a time")
-    return ["sh", "-c", scripts[0]] if scripts else command
+    return ["sh", "-c", scripts[-1]] if scripts else command
 
 
 def unwrap(argv, doppler=True):
@@ -1499,6 +1499,10 @@ def allowed_forms():
         st = os.lstat(ALLOWED_FORMS)
         if not stat.S_ISREG(st.st_mode) or st.st_uid != os.stat(__file__).st_uid or st.st_mode & 0o022:
             raise ValueError("it must be a regular file with the guard's owner and no group or world write")
+        # a macOS ACL does not show in the mode (a Linux one does, as the group bits)
+        if sys.platform == "darwin" and len(subprocess.run(["/bin/ls", "-lde", ALLOWED_FORMS], capture_output=True,
+                                                           check=True, timeout=5).stdout.splitlines()) != 1:
+            raise ValueError("it must not have an ACL")
         with open(ALLOWED_FORMS) as f:
             forms = json.load(f)
         if not isinstance(forms, list) or not all(isinstance(a, list) and all(isinstance(w, str) for w in a)
@@ -1507,7 +1511,7 @@ def allowed_forms():
         return forms
     except FileNotFoundError:  # the default: nothing is allowed
         return []
-    except (OSError, ValueError, RecursionError) as e:
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as e:
         print(f"destructive-guard: ignoring {ALLOWED_FORMS}: {e}", file=sys.stderr)
         return []
 
