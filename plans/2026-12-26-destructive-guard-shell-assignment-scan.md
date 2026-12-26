@@ -1,6 +1,6 @@
 # destructive-guard: read `SHELL=` from parsed assignments, not from the command text
 
-Status: planned, priority P2. Owner: the claude-skills cop. Origin: PR https://github.com/bernierllc/claude-skills/pull/247 (destructive-guard 0.5.0). This is the design reset for `sets_foreign_shell()`: review rounds up to round 24 kept finding another spelling it reads wrongly, so its remaining cases are listed here instead of being patched one at a time.
+Status: planned, priority P2. Owner: the claude-skills cop. Tracker: https://app.notion.com/p/PLACE-2026-12-26-destructive-guard-shell-assignment-scan-4424efecc95a810fb295f857f0a03a35. Origin: PR https://github.com/bernierllc/claude-skills/pull/247 (destructive-guard 0.5.0). This is the design reset for `sets_foreign_shell()`: review rounds up to round 24 kept finding another spelling it reads wrongly, so its remaining cases are listed here instead of being patched one at a time.
 
 ## Why the scan exists
 
