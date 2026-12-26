@@ -1,6 +1,6 @@
 # destructive-guard: read `SHELL=` from parsed assignments, not from the command text
 
-Status: planned, priority P2. Owner: the claude-skills cop. Origin: PR https://github.com/bernierllc/claude-skills/pull/247 (destructive-guard 0.5.0). This is the design reset for `sets_foreign_shell()`: review rounds up to round 24 kept finding another spelling it reads wrongly, so its remaining cases are listed here instead of being patched one at a time.
+Status: planned, priority P2. Owner: the claude-skills cop. Tracker: https://app.notion.com/p/PLACE-2026-12-26-destructive-guard-shell-assignment-scan-4424efecc95a810fb295f857f0a03a35. Origin: PR https://github.com/bernierllc/claude-skills/pull/247 (destructive-guard 0.5.0). This is the design reset for `sets_foreign_shell()`: review rounds up to round 24 kept finding another spelling it reads wrongly, so its remaining cases are listed here instead of being patched one at a time.
 
 ## Why the scan exists
 
@@ -44,7 +44,7 @@ Root cause: `check()` still reads the words behind `env echo` as commands, becau
 5. Let `doppler_words()` use the quoting marks, so a quoted brace, glob or `$` no longer counts against `--help`.
 6. Delete `sets_foreign_shell()`, `SHELL_IN_VALUE` and `RAW_WORD`.
 
-For case 10: a command that only prints its arguments starts nothing, so the shared reader should not hand its arguments to the checks at all. Until then, pass on that the script is an argument, and let `check()` skip the doppler-only refusals inside it, as it already does for a doppler command written there directly.
+For case 10: a command that only prints its arguments starts nothing itself, but what it prints can still be run: `env echo git reset --hard | sh`, refused today, must stay refused. So the shared reader keeps all arguments and where the output goes, and the guard skips reading the arguments as a command only when the output does not go into a pipe, a substitution or a file. Each command this newly allows is a named exception in the parser-split plan's parity table. Until the shared reader can tell where the output goes, today's verdict stays.
 
 This removes 1 to 6, 8 and 9. Case 7 stays a documented limit unless the shared reader covers it.
 
