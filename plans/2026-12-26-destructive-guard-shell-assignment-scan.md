@@ -44,7 +44,7 @@ Root cause: `check()` still reads the words behind `env echo` as commands, becau
 5. Let `doppler_words()` use the quoting marks, so a quoted brace, glob or `$` no longer counts against `--help`.
 6. Delete `sets_foreign_shell()`, `SHELL_IN_VALUE` and `RAW_WORD`.
 
-For case 10: a command that only prints its arguments starts nothing, so the shared reader should not hand its arguments to the checks at all. Until then, pass on that the script is an argument, and let `check()` skip the doppler-only refusals inside it, as it already does for a doppler command written there directly.
+For case 10: a command that only prints its arguments starts nothing itself, but what it prints can still be run: `env echo git reset --hard | sh`, refused today, must stay refused. So the shared reader keeps all arguments and where the output goes, and the guard skips reading the arguments as a command only when the output does not go into a pipe, a substitution or a file. Each command this newly allows is a named exception in the parser-split plan's parity table. Until then, pass on that the script is an argument, and let `check()` skip the doppler-only refusals inside it, as it already does for a doppler command written there directly.
 
 This removes 1 to 6, 8 and 9. Case 7 stays a documented limit unless the shared reader covers it.
 
