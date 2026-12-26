@@ -99,6 +99,13 @@ BLOCKED = [
     "railway run -e production -- doppler run -- curl -s https://api.example.com/x",
     "railway run -e production -- bash -c 'doppler run -- curl -s https://api.example.com/x'",
     "doppler run -- cd /tmp/scratch && rm -rf src", "doppler run -- /usr/bin/cd /tmp/scratch && rm -rf src",
+    # a brace value that, unquoted, puts a command, an option or `run` after itself
+    "doppler run -p b{x,ash} -c 'git reset --hard'", "doppler run -p b{x{a,b},ash} -c 'git reset --hard'",
+    "doppler -p -{x,-config} secrets run -- git reset --hard", "doppler -p r{x,un} secrets run -- git reset --hard",
+    # doppler runs --command with $SHELL, and these are not sh
+    "SHELL=/usr/bin/fish doppler run --command 'npm test'", "export SHELL=$(which fish); doppler run --command 'npm test'",
+    "env \"SHELL\"=/bin/tcsh doppler run --unknown --command 'npm test'",
+    "SHELL=/bin/csh bash -c \"doppler run --command 'npm test'\"",
 ]
 # not configured forms: the inner rules decide, exactly as for the bare command
 SAME_AS_BARE = [
@@ -123,7 +130,8 @@ ALLOWED = [
     "doppler run --mount-format=json -- git status", 'doppler run -p "$P" -c "$C" -- git status',
     "doppler run -p $P -c $C -- npm test", "doppler -c $ENV secrets get $NAME",
     "doppler run --help=false -- echo '[status]'", "env echo doppler run --write 'src/[ab].ts'", "doppler run --u -- echo '*.ts'",
-    "doppler run --fallback 'cache[1].json' -- echo '$NAME'",
+    "doppler run --fallback 'cache[1].json' -- echo '$NAME'", "doppler run --fallback 'cache{old,new}.json' -- echo '$NAME'",
+    "SHELL=/bin/zsh doppler run --command 'npm test'", "SHELL=/usr/bin/fish doppler run -- npm test",
     "doppler run --command 'git reset --hard' --command 'echo ok'",  # doppler keeps the last one
     # xargs input that is only an argument of another subcommand
     "printf NAME | xargs -I{} doppler secrets get '{}'", "echo a | xargs -I{} doppler -p {} secrets get NAME",
@@ -142,6 +150,11 @@ def install(root, text=json.dumps(FORMS)):
     setting.write_text(text)
     setting.chmod(0o644)
     return load_guard(str(release / "destructive-guard.py")), setting
+
+
+@pytest.fixture(autouse=True)
+def sh_like_shell(monkeypatch):
+    monkeypatch.setenv("SHELL", "/bin/bash")
 
 
 @pytest.fixture(scope="module")
@@ -170,6 +183,13 @@ def test_inner_rules_decide_the_rest(cmd, configured):
 @pytest.mark.parametrize("cmd", ALLOWED)
 def test_allowed(cmd):
     assert G.decide(cmd, WT)[0] == 0
+
+
+@pytest.mark.parametrize("shell, code", [("/usr/bin/fish", 2), ("/bin/tcsh", 2), ("/bin/csh", 2), ("/bin/zsh", 0), ("", 0)])
+def test_command_text_is_read_only_for_a_shell_the_guard_knows(monkeypatch, shell, code):
+    monkeypatch.setenv("SHELL", shell)
+    assert G.decide("doppler run --command 'true; and npm test'", WT)[0] == code
+    assert G.decide("doppler run -- npm test", WT)[0] == G.decide("doppler run --help --command x", WT)[0] == 0
 
 
 @pytest.mark.parametrize("text", [
@@ -219,6 +239,12 @@ def test_newline_inside_a_quoted_word_is_text(tmp_path):
     codes = [guard.decide("doppler run --command " + word, WT)[0]
              for word in (f"'{text}'", f'"{text}"', f"'{text}\n'", text, f"'{text}'\nid")]
     assert codes == [0, 0, 2, 2, 2]
+
+
+def test_word_outside_ascii_matches_quoted_or_not(tmp_path):
+    guard, _ = install(tmp_path, json.dumps([["doppler", "run", "--", "railway", "up", "caf\u00e9"]]))
+    codes = [guard.decide("doppler run -- railway up " + word, WT)[0] for word in ("'caf\u00e9'", "caf\u00e9", "cafe", "caf\u00e9\u00a0")]
+    assert codes == [0, 0, 2, 2]
 
 
 def test_setting_never_allows_a_bare_command(configured):
