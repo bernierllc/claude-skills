@@ -112,6 +112,7 @@ BLOCKED = [
     "bash -c \"SHELL=/bin/fish doppler run --command 'npm test'\"", "SHELL=/bin/fish npx doppler run --command 'npm test'",
     "SHELL=/bin/fish doppler run --help --command 'npm test'; doppler run --command 'npm test'",
     "a=SHELL=/bin/fish; env $a doppler run --command 'npm test'", "SHELL=SHELL=/bin/fish doppler run --command 'npm test'",
+    "export a='SHELL=/bin/fish'; bash -c 'env $a doppler run --command id'", "A='SHELL=/x' SHELL=/bin/fish doppler run --command id",
     "A=SHELL=/bin/bash SHELL=/bin/fish doppler run --command 'npm test'", "x --env=SHELL=/bin/fish; doppler run --command 'npm test'",
     "SHELL=/usr/bin/fish doppler run --command 'begin; git reset --hard; end'",
     "env -S 'SHELL=/bin/fish doppler run' --command 'if true; git reset --hard; end'",
@@ -198,7 +199,8 @@ ALLOWED = [
     "SHELL=$SHELL doppler run --command 'npm test'", "export SHELL=\"${SHELL}\"; doppler run --command 'npm test'",
     "SHELL= doppler run --command 'npm test'", "MY_SHELL=/bin/fish doppler run --command 'npm test'",
     "doppler run --command 'echo OTHER=SHELL=/bin/fish'", "OTHER=SHELL=/bin/fish doppler run --command 'npm test'",
-    "env 'A=B=SHELL=/bin/fish' doppler run --command 'npm test'",
+    "env 'A=B=SHELL=/bin/fish' doppler run --command 'npm test'", "OTHER='SHELL=/bin/fish' doppler run --command 'echo hi'",
+    'OTHER="SHELL=/bin/fish" doppler run --command "echo hi"', "OTHER=SHELL=/bin/fish doppler run --command 'echo hi' # $NOTE",
     "SHELL=/bin/fish doppler run -- npm test", "SHELL=/bin/fish doppler run --help --command 'npm test'",
     "SHELL=/bin/fish npm test", "SHELL=/bin/fish npx cowsay doppler run --command 'npm test'",
     # a comment or the text of a heredoc sets nothing

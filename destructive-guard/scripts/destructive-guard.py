@@ -396,7 +396,7 @@ def doppler_words(argv):
 _shell_set = False  # the command being checked sets SHELL to a shell that is not sh-like, or that the guard cannot read
 
 
-SHELL_IN_VALUE = re.compile(r"((?:^|[\s;&|(])['\"]?)(?:(?!SHELL=)\w+=)+SHELL=")  # `OTHER=SHELL=/bin/fish` sets OTHER
+SHELL_IN_VALUE = re.compile(r"((?:^|[\s;&|(])['\"]?(?:(?!SHELL=)\w+=['\"]?)+)SHELL=")  # `OTHER='SHELL=/bin/fish'` sets OTHER
 RAW_WORD = re.compile(r"""(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s;&|()<>'"\\])+""", re.S)  # quotes and all
 
 
@@ -404,9 +404,10 @@ def sets_foreign_shell(text):
     """Whether a word of text, or of a quoted script in it, sets SHELL to a shell that is not sh-like or that the guard
     cannot read. Comments and heredoc bodies do not count, nor another variable's value, unless an expansion may use it
     (`a=SHELL=/bin/fish; env $a ...`). shortcut: a word that only gets printed counts too."""
-    if not re.search(r"[$`]", text):
-        text = SHELL_IN_VALUE.sub(r"\1_=", text)
-    for raw in RAW_WORD.findall(_strip(text) if _strip else text):
+    text = _strip(text) if _strip else text
+    if not re.search(r"[$`]", text.translate(_unhide)):
+        text = SHELL_IN_VALUE.sub(r"\1_=", text)  # the quotes stay
+    for raw in RAW_WORD.findall(text):
         word = re.sub(r"['\"\\]", "", raw)
         if "SHELL" not in word:
             continue
