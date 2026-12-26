@@ -40,6 +40,8 @@ BLOCKED = [
     "tools/ls -l 'api xargs'",
     "printf '' | grep -F 'api rulesets $@'",
     "cat < 'api eval'",
+    "/bin/cat /dev/null |\\\n& /usr/bin/grep -F 'api eval'",
+    "/bin/cat /dev/null & /usr/bin/grep -F 'api eval'",
     "/usr/bin/grep -F 'api gh repo \"edit\" --default-branch main' notes.md",
     "/usr/bin/grep -F 'api cu\"rl\" -X POST https://example.invalid/repos/example/demo' notes.md",
     "/usr/bin/cat notes.md |& /usr/bin/grep -F 'api eval'",

@@ -761,7 +761,8 @@ def _only_readers(cmds, subs, cmd):
     """True only when the whole line is plain static reader commands: no substitution, grouping, function definition,
     heredoc or here-string, and every command is a reader spelled exactly. Anything mixed keeps the strict check on the
     whole flattened text, so a redefined reader name or a quoted indirect word can never ride on the exemption."""
-    if subs or re.search(r"[<>#(){}`\r]|\|&", cmd):  # `|&` is an implicit 2>&1 redirect (round 6 P2)  # a CR stays in bash's command name but the lexer drops it (round 4 P2)  # redirects and comments carry text that is not reader argv (Codex round 3 P2)
+    # `&` covers `|&` (implicit 2>&1) and background stdin redirects; a continuation can hide either (rounds 6-7)
+    if subs or re.search(r"[<>#(){}`\r&]|\\\n", cmd):  # a CR stays in bash's command name but the lexer drops it (round 4 P2)  # redirects and comments carry text that is not reader argv (Codex round 3 P2)
         return False
     return bool(cmds) and all(
         (ws := words_of(c)) and not any(w.dynamic for w in ws) and str(ws[0]) in READ_ONLY_EXES for c in cmds)
