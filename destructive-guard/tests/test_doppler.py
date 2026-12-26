@@ -1,0 +1,158 @@
+"""`doppler run -- <command>` is checked as <command>; the installer may allow exact forms in allowed-commands.json."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+import pytest
+from guardlib import G, SCRIPTS, WT, load_guard
+
+RUN = "doppler run -p my-project -c my-config -- "
+BASH = RUN + "bash -c "
+FORMS = [
+    ["doppler", "run", "-p", "my-project", "-c", "my-config", "--", "railway", "config", "plan"],
+    ["doppler", "run", "-p", "my-project", "-c", "my-config", "--", "railway", "config", "apply"],
+    ["doppler", "run", "-p", "my-project", "-c", "my-config", "--", "bash", "-c", "railway config plan"],
+]
+CONFIGURED = [
+    RUN + "railway config plan", RUN + "railway config apply", RUN + " railway\tconfig  plan",
+    BASH + "'railway config plan'", BASH + '"railway config plan"',
+]
+
+# blocked with or without the setting: neighbours of the configured forms, and any destructive command behind doppler
+BLOCKED = [
+    "doppler run -p my-project -c prd -- railway config plan", "doppler run -p other -c my-config -- railway config apply",
+    "doppler run -c my-config -p my-project -- railway config plan",  # the same meaning, but not the exact words
+    "doppler run --project my-project -c my-config -- railway config plan",
+    "doppler run -p my-project -c my-config --silent -- railway config plan",
+    "doppler run -p my-project -c $ENV -- railway config plan", "doppler run -p my-project -c my-config railway config plan",
+    "DOPPLER_TOKEN=x " + RUN + "railway config plan", "sudo " + RUN + "railway config plan",
+    RUN + "railway up", RUN + "railway up -e production", RUN + "railway delete", RUN + "railway redeploy",
+    RUN + "railway variable set A=b", RUN + "railway variables --set A=b", RUN + "railway variable edit",
+    RUN + "railway domain list", RUN + "railway deployment list",
+    RUN + "railway config plan --environment production", RUN + "railway config plan --token x",
+    RUN + "railway config apply -e production", RUN + "railway config apply --yes",
+    # one whole command, nothing around it
+    RUN + "railway config plan; railway up -e production", RUN + "railway config plan && rm -rf src",
+    RUN + "railway config plan | tee out", "echo hi; " + RUN + "railway config plan", RUN + "railway config plan > out.txt",
+    RUN + "railway config plan &", RUN + "railway config plan\nid", RUN + "railway config plan # why",
+    RUN + "railway config plan $X", RUN + "railway config plan `id`", RUN + "railway config plan $(id)",
+    RUN + "railway config plan#;python3 evil.py", RUN + "railway config plan #;bash evil.sh",
+    RUN + "railway config plan {a,b}", RUN + "railway config pl\\an", RUN + "railway config plan\u00a0#",
+    RUN + "railway config plan\x0b", RUN + "railway config plan\u2028id",
+    # the bash -c form is plan only, with nothing else inside or after it
+    BASH + "'railway config apply'", BASH + "'railway config plan; id'", BASH + "'railway config plan --environment production'",
+    BASH + "'railway config plan $X'", BASH + "'railway config plan `id`'", BASH + "'railway config plan\n id'",
+    BASH + "'railway config plan' x", BASH + "'railway config plan' --extra", BASH + '"railway config plan $X"',
+    BASH + "'railway up'", BASH + "'railway redeploy'", BASH + "'railway variable set A=b'",
+    BASH + "'railway variable edit'", BASH + "'railway domain list'", BASH + "'railway deployment list'",
+    RUN + "sh -c 'railway config plan'", RUN + "bash -lc 'railway config plan'",
+    BASH + "'railway config plan' | tee o", BASH + "'railway config plan' > o",
+    BASH + "'railway config plan' && " + BASH + "'railway config plan'",
+    # every other rule applies behind doppler, however doppler is spelled
+    RUN + "git reset --hard", RUN + "rm -rf src", RUN + "git push --force origin main", RUN + "git clean -fd",
+    RUN + "supabase db reset --linked", RUN + "curl -X POST https://api.example.com/x", RUN + "bash -c 'git reset --hard'",
+    "doppler run git reset --hard" + " --silent", "doppler run -- git reset --hard", "doppler run -- sudo git reset --hard",
+    "/opt/homebrew/bin/doppler run -- git reset --hard", "npx doppler run -- git reset --hard",
+    "doppler --silent run -pmy-project --config=my-config -- git reset --hard", "doppler -- run git reset --hard",
+    "doppler run --command 'git reset --hard'", "doppler run --command='rm -rf src'",
+    "doppler run -- doppler run -- git reset --hard", "echo a | xargs doppler run -- rm -rf",
+    "doppler run --unknown -- git status", "doppler run --help=false -- git reset --hard", "doppler run -p x",
+    "doppler run --command 'git status' git status", 'doppler "$sub" -- git status', 'doppler run "$x" git status',
+    # nothing doppler wraps earns the read-only `railway run` exemption, nor moves this shell's directory
+    "railway run -e production -- doppler run -- curl -s https://api.example.com/x",
+    "railway run -e production -- bash -c 'doppler run -- curl -s https://api.example.com/x'",
+    "doppler run -- cd /tmp/scratch && rm -rf src", "doppler run -- /usr/bin/cd /tmp/scratch && rm -rf src",
+]
+# not configured forms: the inner rules decide, exactly as for the bare command
+SAME_AS_BARE = [
+    "railway variable list", "railway variable list --kv", "railway variable list --json", "railway up -e staging",
+    "railway redeploy -e staging", "railway config plan -e staging", "railway logs", "git status", "npm test",
+    "rm -rf /tmp/x", "bash -c 'railway variable list --kv'", "bash -c \"railway variable list --json | jq keys\"",
+]
+ALLOWED = [
+    "doppler secrets", "doppler secrets --only-names", "doppler setup -p my-project -c my-config", "doppler --help",
+    "doppler run --help", "doppler --version", "doppler -- secrets", "doppler run -- npm test -- --watch=false", "doppler run npm test",
+    "doppler run --command 'npm test && npm run lint'", "echo doppler run",
+]
+
+
+def install(root, text=json.dumps(FORMS)):
+    """The guard as installed, in <root>/releases/x/, with the setting beside releases/."""
+    release = root / "releases" / "x"
+    release.mkdir(parents=True)
+    for name in ("destructive-guard.py", "vendored_pr_guard.py"):
+        shutil.copy(os.path.join(SCRIPTS, name), release)
+    setting = root / "allowed-commands.json"
+    setting.write_text(text)
+    setting.chmod(0o644)
+    return load_guard(str(release / "destructive-guard.py")), setting
+
+
+@pytest.fixture(scope="module")
+def configured(tmp_path_factory):
+    return install(tmp_path_factory.mktemp("guard"))[0]
+
+
+@pytest.mark.parametrize("cmd", BLOCKED)
+def test_blocked_with_and_without_the_setting(cmd, configured):
+    assert G.decide(cmd, WT)[0] == 2
+    assert configured.decide(cmd, WT)[0] == 2
+
+
+@pytest.mark.parametrize("cmd", CONFIGURED)
+def test_exact_form_is_allowed_only_when_configured(cmd, configured):
+    assert G.decide(cmd, WT)[0] == 2
+    assert configured.decide(cmd, WT)[0] == 0
+
+
+@pytest.mark.parametrize("cmd", SAME_AS_BARE)
+def test_inner_rules_decide_the_rest(cmd, configured):
+    assert not configured.is_allowed_form(RUN + cmd)
+    assert configured.decide(RUN + cmd, WT)[0] == G.decide(cmd, WT)[0] == 0
+
+
+@pytest.mark.parametrize("cmd", ALLOWED)
+def test_allowed(cmd):
+    assert G.decide(cmd, WT)[0] == 0
+
+
+@pytest.mark.parametrize("text", [
+    "", "{}", '"doppler run"', '["doppler", "run"]', '[["doppler", "run", 1]]',
+    json.dumps(FORMS + [["railway", "up"]]),  # one entry that is not `doppler run` voids the file
+])
+def test_malformed_setting_allows_nothing(tmp_path, capsys, text):
+    guard, setting = install(tmp_path, text)
+    assert guard.decide(CONFIGURED[0], WT)[0] == 2
+    assert f"ignoring {setting}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("mode", [0o664, 0o646])
+def test_setting_others_can_write_allows_nothing(tmp_path, capsys, mode):
+    guard, setting = install(tmp_path)
+    setting.chmod(mode)
+    assert guard.decide(CONFIGURED[0], WT)[0] == 2
+    assert "no group or world write" in capsys.readouterr().err
+
+
+def test_symlinked_setting_allows_nothing(tmp_path):
+    guard, setting = install(tmp_path)
+    setting.rename(tmp_path / "real.json")
+    setting.symlink_to(tmp_path / "real.json")
+    assert guard.decide(CONFIGURED[0], WT)[0] == 2
+
+
+def test_setting_never_allows_a_bare_command(configured):
+    assert configured.decide("railway config plan", WT)[0] == 2
+
+
+def test_hook_reads_the_setting(tmp_path):
+    """The real hook process, started the way managed settings start it."""
+    install(tmp_path)
+    codes = [subprocess.run([sys.executable, "-I", "-S", str(tmp_path / "releases/x/destructive-guard.py")],
+                            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(tmp_path)}),
+                            env={**os.environ, "DESTRUCTIVE_GUARD_LOG": str(tmp_path / "log.jsonl")},
+                            capture_output=True, text=True).returncode
+             for cmd in (CONFIGURED[0], CONFIGURED[0] + "; id", RUN + "git reset --hard")]
+    assert codes == [0, 2, 2]

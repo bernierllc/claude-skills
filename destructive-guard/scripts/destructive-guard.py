@@ -14,6 +14,8 @@ agent to ask the user to run the command themselves (`! <command>` in Claude Cod
 The one waiver is `data-ok: <where the data went or why it is disposable>`, which clears only the
 check on removing a worktree that holds >10 MB of git-ignored data; the waiver is logged.
 Read-only `railway run -- <curl GET/jq/grep/...>` probes are allowed outright.
+`doppler run ... -- <command>` is read as <command>, so every rule applies to it. The installer can allow
+exact `doppler run` commands in allowed-commands.json (see allowed_forms); by default none are.
 
 Shell parsing is pr-merge-flow's `segments()` (heredocs, comments, quoting), vendored beside
 this file as `vendored_pr_guard.py` so a change to another skill cannot change what this guard
@@ -36,8 +38,12 @@ import subprocess
 import sys
 import time
 
-RELEASE = os.path.basename(os.path.dirname(os.path.abspath(__file__)))  # releases/<sha>/ when installed
-PR_GUARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendored_pr_guard.py")  # copy installed beside the guard, never loaded from another skill
+_HERE = os.path.dirname(os.path.abspath(__file__))
+RELEASE = os.path.basename(_HERE)  # releases/<sha>/ when installed
+PR_GUARD = os.path.join(_HERE, "vendored_pr_guard.py")  # copy installed beside the guard, never loaded from another skill
+# exact commands the installer allows: beside releases/ when installed (a release never changes), else beside the guard
+ALLOWED_FORMS = os.path.join(os.path.dirname(os.path.dirname(_HERE)) if os.path.basename(os.path.dirname(_HERE))
+                             == "releases" else _HERE, "allowed-commands.json")
 DATA_OK = re.compile(r"data-ok:\s*(\S[^\n'\"]*)")
 IGNORED_LIMIT = 10 * 2**20  # bytes of git-ignored data a worktree may hold when removed
 SIZE_BUDGET = 3.0  # seconds to size it before failing closed
@@ -213,8 +219,60 @@ def npm_exec_at(argv):
     return next((i for i, w in enumerate(words[1:], 1) if w in ("exec", "x")), None)
 
 
-def unwrap(argv):
-    """Drop VAR=val prefixes and wrappers (sudo, env, npx, xargs, ...) and their flags."""
+# doppler's options (v3.77): those that take a value, and those that do not
+DOPPLER_VALUES = {"-p", "--project", "-c", "--config", "-t", "--token", "--command", "--dynamic-ttl", "--fallback",
+                  "--format", "--mount", "--mount-max-reads", "--mount-template", "--name-transformer",
+                  "--only-secrets", "--passphrase", "--api-host", "--attempts", "--config-dir", "--dashboard-host",
+                  "--dns-resolver-address", "--dns-resolver-proto", "--dns-resolver-timeout", "--scope", "--timeout"}
+DOPPLER_BOOLS = {"--fallback-only", "--fallback-readonly", "--forward-signals", "--no-cache",
+                 "--no-exit-on-missing-only-secrets", "--no-exit-on-write-failure", "--no-fallback",
+                 "--no-liveness-ping", "--offline", "--preserve-env", "--watch", "--debug", "--enable-dns-resolver",
+                 "--json", "--no-check-version", "--no-read-env", "--no-timeout", "--no-verify-tls",
+                 "--print-config", "--silent"}
+
+
+def doppler_child(argv):
+    """The command `doppler [opts] run [opts] [--] <command>` starts (`--command <text>` as `sh -c <text>`), or
+    None when doppler starts none (another subcommand, --help, --version). Doppler reads its options anywhere before `--`,
+    the command's words included. An option the guard does not know, or `run` with no command (xargs may append
+    one), raises ValueError so check() blocks."""
+    pos, scripts, i = [], [], 1
+    while i < len(argv):
+        w = argv[i]
+        name, eq, val = w.partition("=")
+        i += 1
+        if w == "--":
+            pos += argv[i:]
+            break
+        if w == "-" or not w.startswith("-"):
+            pos.append(w)
+            if pos[0] != "run":
+                break
+        elif w in ("-h", "--help", "-v", "--version"):
+            return None
+        elif w in DOPPLER_VALUES:
+            if w == "--command":
+                scripts += argv[i:i + 1]
+            i += 1
+        elif eq and name in DOPPLER_VALUES:
+            if name == "--command":
+                scripts.append(val)
+        elif name not in DOPPLER_BOOLS and not re.match(r"-[pct].", w):  # -pNAME: the value attached
+            raise ValueError(f"`doppler {w.translate(_unhide)}`: an option the guard cannot read; "
+                             "put `--` before the command")
+    if pos[:1] != ["run"]:
+        if pos and expands(pos[0]):
+            raise ValueError(f"`doppler {pos[0].translate(_unhide)}`: a subcommand the guard cannot read")
+        return None
+    if len(scripts) + bool(pos[1:]) != 1:
+        raise ValueError("`doppler run`: exactly one command is needed for the guard to check it")
+    return ["sh", "-c", scripts[0]] if scripts else pos[1:]
+
+
+def unwrap(argv, doppler=True):
+    """Drop VAR=val prefixes and wrappers (sudo, env, npx, xargs, doppler run, ...) and their flags. The read-only
+    exemption passes doppler=False: a doppler command is checked by every rule but never earns that exemption."""
+    child = False
     while argv:
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
             argv = argv[1:]
@@ -243,6 +301,10 @@ def unwrap(argv):
                 argv = argv[1:]
             if name == "watch" and argv and not exe:  # watch joins its words and runs them with sh -c
                 argv = ["sh", "-c", " ".join(argv)]
+        elif doppler and os.path.basename(argv[0]) == "doppler" and (inner := doppler_child(argv)):
+            argv, child = inner, True
+        elif child and tool_name(argv[0].translate(_unhide)) in ("cd", "pushd", "popd"):
+            return []  # doppler's child cannot move this shell: following it would misplace later relative paths
         else:
             return argv
     return argv
@@ -766,7 +828,7 @@ def readonly_script(s):
         if argv in (["("], [")"]):
             continue
         try:
-            argv = unwrap(argv)
+            argv = unwrap(argv, doppler=False)
         except ValueError:  # unreadable wrapper options: not known to be read-only
             return False
         if argv and not readonly_cmd(argv, tmpvars):
@@ -777,7 +839,7 @@ def readonly_script(s):
 def railway_run_readonly(inner):
     """True for a `railway run` payload that only reads: curl GETs plus jq/grep/... post-processing."""
     try:
-        argv = unwrap(inner)
+        argv = unwrap(inner, doppler=False)
     except ValueError:  # unreadable wrapper options: not known to be read-only
         return None
     c, script = shell_script(argv) if argv and os.path.basename(argv[0]) in SHELLS else (None, None)
@@ -1374,12 +1436,45 @@ def log_event(entry, cmd, cwd):
         print(f"destructive-guard: could not log the {entry.get('event')} event: {e}", file=sys.stderr)
 
 
+# one word of a command with nothing for the shell to expand, chain, redirect or comment out
+PLAIN_WORD = r"""(?:[A-Za-z0-9_./:@%+,=-]+|'[^'\n]*'|"[^"$`\\\n]*")"""
+
+
+def allowed_forms():
+    """The exact argv lists in ALLOWED_FORMS, `[["doppler", "run", ...], ...]`; none when the file is missing. A
+    file that is malformed, holds anything but `doppler run` commands, or that someone other than the guard's own
+    owner could write allows nothing, and says so."""
+    try:
+        st = os.lstat(ALLOWED_FORMS)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.stat(__file__).st_uid or st.st_mode & 0o022:
+            raise ValueError("it must be a regular file with the guard's owner and no group or world write")
+        with open(ALLOWED_FORMS) as f:
+            forms = json.load(f)
+        if not isinstance(forms, list) or not all(isinstance(a, list) and all(isinstance(w, str) for w in a)
+                                                  and a[:2] == ["doppler", "run"] for a in forms):
+            raise ValueError("it must be a JSON list of argv lists that start with doppler, run")
+        return forms
+    except FileNotFoundError:  # the default: nothing is allowed
+        return []
+    except (OSError, ValueError) as e:
+        print(f"destructive-guard: ignoring {ALLOWED_FORMS}: {e}", file=sys.stderr)
+        return []
+
+
+def is_allowed_form(cmd):
+    """True when cmd as a whole is one configured command, word for word: no other text, not even a comment."""
+    if not re.fullmatch(rf"{PLAIN_WORD}(?:[ \t]+{PLAIN_WORD})*", cmd):
+        return False
+    argv = shlex.split(cmd)
+    return argv[:2] == ["doppler", "run"] and argv in allowed_forms()
+
+
 def decide(cmd, cwd):
     """-> (exit code, stderr message, log entries). Nothing written into the command can approve a block."""
     data_ok = DATA_OK.search(cmd)
     waived = [] if data_ok else None
     try:
-        why = check(cmd, cwd, waived=waived)
+        why = None if is_allowed_form(cmd) else check(cmd, cwd, waived=waived)
     except Exception as e:  # never let a parser bug wave a command through
         why = f"the guard could not parse this command ({type(e).__name__}: {e})"
     logs = [{"event": "worktree_data_ok", "reason": data_ok.group(1).strip()}] if waived else []
@@ -1434,7 +1529,7 @@ def selftest():
         "echo $(git reset --hard)", "bash <<EOF\ngit reset --hard\nEOF",
         "git reset --hard # destructive-ok: asked", "git branch -D x # data-ok: disposable",
         "rm -r src", "git push --all", "curl -X DELETE https://x.test", "echo $(", "git \"$SUB\" --hard",
-        "railway run -e production -- python3 -c 'print(1)'",
+        "railway run -e production -- python3 -c 'print(1)'", "doppler run -p x -c y -- git reset --hard",
     ]
     allowed = [
         "rm -rf .worktrees/x", "rm -rf /tmp/foo", "git status", "git push origin feat/x", "git clean -n",

@@ -1,7 +1,7 @@
 ---
 name: destructive-guard
 description: Use when installing or changing the PreToolUse guard that blocks destructive shell commands (recursive rm outside scratch dirs, git reset --hard, force or all-branch pushes, git branch -D, git clean without -n, stash drop, database resets, curl writes, production-mutating platform CLI calls). The guard ships with its own vendored shell parser and one test file per rule, and is deployed as an immutable, root-owned release named directly in managed settings.
-version: 0.4.0
+version: 0.5.0
 author: Bernier LLC
 ---
 
@@ -15,10 +15,32 @@ A Claude Code `PreToolUse` hook on `Bash`. Exit 2 blocks the call and stderr tel
 
 It fails closed. A command the parser cannot tokenize (unbalanced quotes, an unclosed `$(`), hook input without a string `tool_input.command`, and a command whose command word or deciding argument is an expansion it cannot read (`"$x"`, `"$@"`, `$(...)`, `$'...'`) for `rm`, `git`, `curl`, `railway`, `supabase`, `eval` or a shell's `-c` script are all blocked. It follows only cheap, certain values: `$(git branch --show-current)`, `$(mktemp ...)`, and a variable assigned one literal value once in the same command. After a `cd` it cannot follow (`cd "$d"`, `pushd`, a wrapper such as `sudo`), relative paths count as unknown.
 
+`doppler run [options] -- <command>` (and `doppler run --command '<text>'`) is checked as `<command>`, so every rule applies behind doppler too. A doppler option the guard does not know blocks.
+
 There is no override. Nothing written into a command (a comment, a marker, a timestamp) unblocks it: the block message asks the agent to have the user run the exact command themselves (`! <command>`). The one waiver is `data-ok: <reason>`, which clears only the check on removing a worktree that holds more than 10 MB of git-ignored data, and is logged to `$DESTRUCTIVE_GUARD_LOG` (default `~/.claude/state/destructive-guard.jsonl`).
 
 - `MUTATION.md`: how many tests in each rule's own test file fail when its predicate is disabled (`tests/mutation_check.py --write` regenerates it).
 - CI: `.github/workflows/destructive-guard.yml` on macOS, path-filtered to this directory. Do not make it a required check.
+
+## Allow exact `doppler run` commands
+
+Some commands are safe only because of the Doppler config they run under: `railway config apply` names no environment, so the guard blocks it, but a config that holds a staging-only token makes it a staging command. The guard cannot see that; the person who installs it can. They list such commands in `allowed-commands.json`, a JSON list of argv lists. There is no such file by default, and nothing is allowed.
+
+```json
+[
+  ["doppler", "run", "-p", "my-project", "-c", "my-config", "--", "railway", "config", "plan"],
+  ["doppler", "run", "-p", "my-project", "-c", "my-config", "--", "railway", "config", "apply"],
+  ["doppler", "run", "-p", "my-project", "-c", "my-config", "--", "bash", "-c", "railway config plan"]
+]
+```
+
+The first two entries allow plan and apply; the third allows the `bash -c` spelling of plan only.
+
+- An entry matches the whole command, word for word. Another config, one more flag, a chained command, a pipe, a redirect, an expansion or a comment does not match, and the normal rules decide.
+- Every entry must start with `doppler`, `run`. There are no wildcards.
+- The file sits beside `releases/`, so it outlives a release switch: `sudo install -o root -g wheel -m 0644 allowed-commands.json /usr/local/libexec/agent-guard/`. When the guard is not installed as a release, the file sits beside `destructive-guard.py`.
+- The guard ignores the whole file, and says so on stderr, when it is malformed, is a symlink, has a different owner than the guard, or is writable by group or others.
+- List only commands whose Doppler config cannot reach production. The guard does not check that.
 
 ## Install, roll back, uninstall
 
