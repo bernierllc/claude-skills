@@ -36,7 +36,7 @@ Some commands are safe only because of the Doppler config they run under: `railw
 
 The first two entries allow plan and apply; the third allows the `bash -c` spelling of plan only.
 
-- An entry matches the whole command, word for word. Another config or one more flag does not match, nor does a chained command, a pipe, a redirect, an expansion, a comment or a backslash that the shell would act on; then the normal rules decide.
+- An entry matches the whole command, word for word. Another config or one more flag does not match, nor does a chained command, a pipe, a redirect, an expansion, a comment or any backslash outside single quotes; then the normal rules decide.
 - A quoted word is compared as text. In a `bash -c` entry the script is one such word: the entry allows exactly that script, whatever it does, so list only a script you would allow as a whole.
 - Every entry must start with `doppler`, `run`. There are no wildcards.
 - The file sits beside `releases/`, so it outlives a release switch: `sudo install -o root -g wheel -m 0644 allowed-commands.json /usr/local/libexec/agent-guard/`. When the guard is not installed as a release, the file sits beside `destructive-guard.py`.

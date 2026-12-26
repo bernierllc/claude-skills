@@ -109,6 +109,16 @@ BLOCKED = [
     "env \"SHELL\"='/opt/my tools/bin/fish' doppler run --command 'npm test'", "SHELL=/bin/'fish' doppler run --command 'npm test'",
     "doppler run -p {x,}--help=false --help -- git reset --hard", "doppler run -p r{/x,un} -- git reset --hard",
     "SHELL=/bin/csh bash -c \"doppler run --command 'npm test'\"",
+    "bash -c \"SHELL=/bin/fish doppler run --command 'npm test'\"", "SHELL+=/fish; doppler run --command 'npm test'",
+    ">/dev/null 2>&1 SHELL=/bin/fish doppler run --command 'npm test'", "A+=b SHELL=/bin/fish; doppler run --command 'npm test'",
+    "declare -x SHELL=/bin/fish && doppler run --command 'npm test'", "S\\\nHELL=/bin/fish doppler run --command 'npm test'",
+    "doppler run -- env SHELL=/bin/fish doppler run --command 'npm test'", "if SHELL=/bin/fish; then doppler run --command 'npm test'; fi",
+    "eval 'export SHELL=/bin/fish'; echo \"$(doppler run --command 'npm test')\"",
+    "echo \"$(SHELL=/bin/fish doppler run --command 'npm test')\"", "bash <<'EOF'\nSHELL=/bin/fish\ndoppler run --command 'npm test'\nEOF",
+    # each brace alternative on its own, sequences and many words included
+    "doppler run -p y{a,/bash} -c 'git reset --hard'", "doppler run -p x{a,b/{c,git}} reset --hard",
+    "doppler -p {x,ru{n,m}} secrets run -- git reset --hard", "doppler run -p {a..c} -- git reset --hard",
+    "doppler run -p x{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,/bash} -c 'git reset --hard'",
 ]
 # not configured forms: the inner rules decide, exactly as for the bare command
 SAME_AS_BARE = [
@@ -135,6 +145,13 @@ ALLOWED = [
     "doppler run --help=false -- echo '[status]'", "env echo doppler run --write 'src/[ab].ts'", "doppler run --u -- echo '*.ts'",
     "doppler run --fallback 'cache[1].json' -- echo '$NAME'", "doppler run --fallback 'cache{old,new}.json' -- echo '$NAME'",
     "doppler run --fallback 'cache{old/a,new/b}.json' -- echo '$NAME'", "doppler run --fallback '{old,new}/c.json' -- echo '$NAME'",
+    "doppler run --fallback '{old.json,new/old.json}' -- echo '$NAME'", "doppler run --fallback '{a,b/{c,d}}.json' -- echo '$NAME'",
+    "doppler run --unknown -- echo '{old.json,new/old.json}'",
+    # text that names SHELL but sets nothing
+    "doppler run --command 'npm test' # SHELL=/bin/fish", "printf 'SHELL=/usr/bin/fish\\n' && doppler run --command 'npm test'",
+    "echo SHELL=/bin/fish; doppler run --command 'npm test'", "grep SHELL=/bin/fish .profile; doppler run --command 'npm test'",
+    "cat <<'EOF'\nSHELL=/bin/fish\nEOF\ndoppler run --command 'npm test'", "doppler run --command 'echo SHELL=/bin/fish'",
+    "SHELL='/opt/my tools/bin/bash' doppler run --command 'npm test'",
     "SHELL=/opt/fish-tools/bin/bash doppler run --command 'npm test'", "SHELL='/bin/bash' doppler run --command 'npm test'",
     "SHELL=/bin/zsh doppler run --command 'npm test'", "SHELL=/usr/bin/fish doppler run -- npm test",
     "doppler run --command 'git reset --hard' --command 'echo ok'",  # doppler keeps the last one

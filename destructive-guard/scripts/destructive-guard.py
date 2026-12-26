@@ -194,20 +194,22 @@ def npx_bin(w):
     return scoped.group(1) if scoped else w
 
 
-def may_name_strict(w, names=()):
-    """False only for a glob or brace word that cannot expand to a guarded command's name (`src/**/*.ts`), or to one
-    of names, so it is no command to read; `g?t` and `{x,g}it` still can. Braces become `*` first, which over-matches
-    (fail closed)."""
-    if not (GLOB.search(w) or BRACE.search(w)):
-        return True
+def may_name(w, names=()):
+    """True when w, its braces read as `*`, may be a guarded command's name or one of names."""
     pat = tool_name(npx_bin(BRACE.sub("*", w)))
     return any(fnmatch.fnmatchcase(t, pat) for t in (*STRICT, *names))
 
 
-def readings(words, names=()):
+def may_name_strict(w):
+    """False only for a glob or brace word that cannot expand to a guarded command's name (`src/**/*.ts`), so it
+    is no command to read; `g?t` and `{x,g}it` still can. Braces become `*` first, which over-matches (fail closed)."""
+    return not (GLOB.search(w) or BRACE.search(w)) or may_name(w)
+
+
+def readings(words, may_run=may_name_strict):
     """Every command that words could hold when option values and the command look alike: each word not starting
     with - as the command, with the rest as its arguments (`--cache DIR git reset` may run `DIR` or `git`)."""
-    return [words[k:] for k, w in enumerate(words) if not w.startswith("-") and may_name_strict(w, names)]
+    return [words[k:] for k, w in enumerate(words) if not w.startswith("-") and may_run(w)]
 
 
 def npx_script(argv):
@@ -237,11 +239,37 @@ DOPPLER_BOOLS = {"--fallback-only", "--fallback-readonly", "--forward-signals", 
                  "--print-config", "--silent", "--silent-exit"}
 # commands that run what their arguments say: behind an unknown doppler option, a glob that may name one is read too
 RUNNERS = (*SHELLS, *WRAPPERS, "npm", "eval", "curl", "doppler", "find")
-# doppler runs a --command value with $SHELL, and the guard cannot read fish or csh: every assignment to SHELL in the
-# command must be a plain path to another shell
-SHELL_SET = re.compile(r"\bSHELL\+?=")
-SHELL_PLAIN = re.compile(r"""\bSHELL=(["']?)[\w./-]*(?<!/fish)(?<!/csh)(?<!/tcsh)\1(?=[\s;&|)]|$)""")
-_foreign_shell = False  # set by check() at depth 0, from the environment and the whole command
+# doppler runs a --command value with $SHELL, and the guard cannot read these
+FOREIGN_SHELLS = ("/fish", "/csh", "/tcsh")
+SETTERS = {*RUNNERS, "export", "declare", "typeset", "local", "readonly", "function", "coproc"}
+_foreign_shell = False  # set by check(), from the environment and every command it has read so far
+
+
+def sets_foreign_shell(cmd):
+    """True when cmd assigns SHELL anything but a plain path to a shell the guard can read. An assignment stands
+    before a command or is a word of one that may set variables; `echo SHELL=/bin/fish` and a comment set nothing."""
+    if not re.search(r"\bSHELL\+?=", re.sub(r"\$(?=')|['\"\\]", "", cmd)):
+        return False
+    tokens = _pr_guard and _pr_guard.shell_tokens(_pr_guard.strip_comments_and_heredocs(cmd))
+    if tokens is None:  # no parser, or not parsable: any mention counts
+        return True
+    argv = []
+    for t in _pr_guard.join_fd_dups(tokens) + [";"]:
+        if not (t and set(t) <= _pr_guard.OPERATORS):
+            argv.append(t)
+            continue
+        rest = [w.translate(_unhide) for w in _pr_guard.drop_leading_prefixes(argv)]
+        first = tool_name(rest[0]) if rest else ""
+        if first == "eval" and sets_foreign_shell(" ".join(rest[1:])):
+            return True
+        if not (first in SETTERS or re.match(r"\w+(\[.*\])?\+?=", "".join(rest[:1]))):
+            argv = argv[:len(argv) - len(rest)]
+        for w in argv:
+            m = re.match(r"SHELL(\+?)=(.*)", w.translate(_unhide), re.S)
+            if m and (m[1] or not re.fullmatch(r"[\w./ -]*", m[2]) or m[2].endswith(FOREIGN_SHELLS)):
+                return True
+        argv = []
+    return False
 
 
 def may_be_run(w):
@@ -251,19 +279,33 @@ def may_be_run(w):
         "run", re.sub(r"\{.*\}|\[.*\]", "*", lit))
 
 
-def brace_glob(w):
-    """w with its braces as `*`, and with a slash inside them also what is in front: `c{a,/git}` may name any command."""
-    return re.sub(r"^.*\{.*/.*\}|\{.*\}", "*", w)
+def brace_words(w):
+    """The words bash makes of w's braces, a sequence (`{1..3}`) as `*`. Too many words are one `*`: any word."""
+    todo, done = [w], []
+    while todo:
+        if len(todo) + len(done) > 64:
+            return ["*"]
+        w = todo.pop()
+        m = BRACE.search(w)
+        if m:
+            todo += [w[:m.start()] + a + w[m.end():] for a in (m[0][1:-1].split(",") if "," in m[0] else "*")]
+        else:
+            done.append(w)
+    return done
+
+
+def may_run(w):
+    """may_name_strict for the commands doppler may start, RUNNERS too, with each word of a brace word on its own."""
+    if BRACE.search(w):
+        return expands(w) or any(may_name(x, RUNNERS) for x in brace_words(w))
+    return not GLOB.search(w) or may_name(w, RUNNERS)
 
 
 def may_split(val):
     """True for a brace value that, unquoted, could put `run`, an option or a guarded command after itself. Not for
     `cache{old,new}.json`: quoted or not, reading it as one value misses nothing."""
-    if not BRACE.search(val):
-        return False
-    pat = brace_glob(val)
-    return (bool(re.match(r"(?:\{.*[{,}])?[-*?\[]", val)) or expands(val) or may_be_run(pat)
-            or may_name_strict(pat, RUNNERS))
+    return bool(BRACE.search(val)) and (may_run(val) or any(
+        x.startswith(("-", "*", "?", "[")) or may_be_run(x) for x in brace_words(val)))
 
 
 def doppler_words(argv):
@@ -319,8 +361,9 @@ def doppler_child(argv):
         raise ValueError("`doppler run --command` under a SHELL that is not sh-like (fish, csh); "
                          "use `doppler run -- <command>`")
     if unknown:
-        lines = [argv[k:] for k in starts if may_name_strict(brace_glob(argv[k]), RUNNERS)]
-        lines += readings(words, RUNNERS)
+        lines = [argv[k:] for k in starts if may_run(argv[k])] + readings(words, may_run)
+        if split := next((x[0] for x in lines if BRACE.search(x[0])), None):  # the parser cuts it at a slash
+            raise ValueError(f"cannot tell which command `{split}` runs")
         return ["sh", "-c", "\n".join([*dict.fromkeys(shlex.join(x) for x in lines), *scripts])]
     if idle:
         return None
@@ -1413,17 +1456,16 @@ def check(cmd, cwd, depth=0, waived=None):
 
     With a `waived` list (data-ok given), DataBlock reasons are appended to it instead of returned.
     """
+    global _config_written, _foreign_shell
     if depth > MAX_DEPTH:
         return "command nests shells/substitutions too deeply to check"
     if depth == 0:  # shortcut: one flag per top-level command; nested checks see the outer command's text
-        global _config_written, _foreign_shell
         # quotes and backslashes removed too: `git con"fig"` is `git config` once the shell has read it
         # and continuations joined: nested commands are checked before any segment, so this text check must see
         # every spelling the shell would run as git config
         texts = [(c, re.sub(r"\$(?=')|['\"\\]", "", c)) for c in (cmd, join_continuations(cmd))]
         _config_written = any(CONFIG_WRITE.search(t) for pair in texts for t in pair)
-        _foreign_shell = (os.environ.get("SHELL", "").endswith(("/fish", "/csh", "/tcsh"))
-                          or any(len(SHELL_SET.findall(bare)) != len(SHELL_PLAIN.findall(c)) for c, bare in texts))
+        _foreign_shell = os.environ.get("SHELL", "").endswith(FOREIGN_SHELLS)
     # A comment ending in a backslash: where the quoting can't be followed (a quoted heredoc fed to a shell,
     # `bash -c '...'`), whether that backslash joins the next line is unknown, so check both readings.
     unjoined = re.sub(r"(#[^\n]*)\\\n", r"\1\n", cmd)
@@ -1432,6 +1474,7 @@ def check(cmd, cwd, depth=0, waived=None):
         if why:
             return why
     cmd = join_continuations(cmd)
+    _foreign_shell = _foreign_shell or sets_foreign_shell(cmd)
     try:
         why = parse_failure(cmd) or nested_blocks(cmd, cwd, depth, waived)
     except ValueError as e:  # an unclosed `$(`: the guard cannot tell what runs
