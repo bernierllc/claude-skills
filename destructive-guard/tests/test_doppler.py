@@ -75,6 +75,9 @@ BLOCKED = [
     "doppler --unknown x run -- git reset --hard", "doppler [[:alpha:]]un -- git reset --hard",
     "FLAGS='my-project run'; doppler -p $FLAGS -- git reset --hard", "doppler --project=$P -- git reset --hard",
     "EXTRA=$(printf '%s' --help=false); doppler run --help $EXTRA -- git reset --hard",
+    # refused without following doppler, also behind a command that only prints its arguments
+    "env -S 'echo xargs' npx example >out", "env echo sh -c", "env echo env $X", "env cat xargs sh",
+    "env echo xargs sh doppler >out", "env cat doppler run -- xargs sh",
     # xargs appends the command
     "echo a | env xargs doppler", "echo a | sudo env xargs doppler run", "env echo xargs doppler run -- git reset --hard",
     "npx /tmp/doppler run --command 'git reset --hard'", "npx ./doppler run --command \"echo 'x\"",

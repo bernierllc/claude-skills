@@ -1688,8 +1688,9 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None, anew=False):
             if behind and not may_start_doppler(" ".join(raw)):  # only a redirection named it (`xargs >| doppler.log -0P 2`)
                 continue
             return Unreadable(f"cannot read the wrapper options ({e}); spell each option as its own word")
-        others = find_actions(unwrap(raw, False), False) if behind or doppler and may_start_doppler(" ".join(raw)) else []
-        if not behind:  # doppler read as any other command first: `npx foo doppler run --command xargs` hands xargs to foo
+        # what the command starts when doppler is read as any other command
+        others = find_actions(unwrap(raw, False), False) if behind or doppler and may_start_doppler(" ".join(raw)) else actions
+        if not behind and others is not actions:  # that reading first: `npx foo doppler run --command xargs` hands xargs to foo
             for rargv, _ in others:
                 why = unresolved_blocks(raw, rargv, spec, False)
                 if why:

@@ -29,6 +29,12 @@ Not noticed (allowed, as before 0.5.0):
 
 None of 7 to 9 is a form an agent writes by accident, so they are outside the threat model in [the parser-split plan](2026-12-03-destructive-guard-parser-split-threat-model.md). In 7 and 9 the `--command` text is still checked, as `sh`. In 8 it is not checked at all, because the guard does not see a doppler command behind the prefix, as before 0.5.0.
 
+## A related limit: a printed script
+
+10. `env echo watch doppler run --command 'echo hi'` and `env echo bash -c 'doppler run --command echo hi'` only print their arguments, but are refused. Priority P3: rare, and the safe direction.
+
+Root cause: `check()` still reads the words behind `env echo` as commands, because the guard before 0.5.0 did, and it must not allow what that one refused. For a script inside those words (`watch` joins its arguments into one, `bash -c` takes one) the check starts again and follows doppler in it, so it applies the rules for doppler's own options to text that is only printed.
+
 ## Correct fix
 
 1. Keep the quoting on each word. The shell reader returns, per command, its words with a mark for the quoted parts, and its assignments. This is step 2 of the parser-split plan (one shell reader for the guards), so do it there and do not build a second reader.
@@ -38,6 +44,8 @@ None of 7 to 9 is a form an agent writes by accident, so they are outside the th
 5. Let `doppler_words()` use the quoting marks, so a quoted brace, glob or `$` no longer counts against `--help`.
 6. Delete `sets_foreign_shell()`, `SHELL_IN_VALUE` and `RAW_WORD`.
 
+For case 10: a command that only prints its arguments starts nothing, so the shared reader should not hand its arguments to the checks at all. Until then, pass on that the script is an argument, and let `check()` skip the doppler-only refusals inside it, as it already does for a doppler command written there directly.
+
 This removes 1 to 6, 8 and 9. Case 7 stays a documented limit unless the shared reader covers it.
 
 ## If the shared reader is far off
@@ -46,6 +54,6 @@ Do not add another spelling to the scan. Replace it with one rule: a command tha
 
 ## Done when
 
-- Every blocked and allowed `SHELL` command in `tests/test_doppler.py` keeps its verdict, and cases 1 to 6 become allowed tests.
+- Every blocked and allowed `SHELL` command in `tests/test_doppler.py` keeps its verdict, and cases 1 to 6 and 10 become allowed tests.
 - A comparison with real shells is in the test suite: run each command in bash and zsh with a doppler stub that prints its `SHELL`, and compare that with the verdict. No command that hands doppler a foreign shell is allowed, apart from the documented limits.
-- The before and after probe shows nothing newly allowed other than cases 1 to 6.
+- The before and after probe shows nothing newly allowed other than cases 1 to 6 and 10.
