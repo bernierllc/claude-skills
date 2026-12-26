@@ -766,7 +766,8 @@ def _only_readers(cmds, subs, cmd):
     # kept: it is plain $HOME (the very case this fix exists for, `grep -n xargs ~/.claude/hooks/...`), while
     # `~user`, `~+` and `~-` are refused. A HOME inherited from the environment is the accepted environment case.
     # `||` is a conditional list the lexer reads as two pipes (round 9)
-    if subs or re.search(r"[<>#(){}`\r\n&*?\[\]$!]|~(?!/)|\\\n|\|\||;;", cmd):  # a CR stays in bash's command name but the lexer drops it (round 4 P2)  # redirects and comments carry text that is not reader argv (Codex round 3 P2)
+    # an empty segment (`| |`, `; ;`, a leading or trailing separator) is a syntax error bash rejects but commands() drops
+    if subs or re.search(r"[<>#(){}`\r\n&*?\[\]$!]|~(?!/)|\\\n|\|\||;;|[|;]\s*[|;]|^\s*[|;]|[|;]\s*$", cmd):  # a CR stays in bash's command name but the lexer drops it (round 4 P2)  # redirects and comments carry text that is not reader argv (Codex round 3 P2)
         return False
     return bool(cmds) and all(
         (ws := words_of(c)) and not any(w.dynamic for w in ws) and str(ws[0]) in READ_ONLY_EXES for c in cmds)
