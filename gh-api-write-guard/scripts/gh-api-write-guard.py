@@ -786,7 +786,9 @@ def violations(cmd, depth=0):
             return [f"a gh api or curl/wget call near a protected path cannot be parsed ({e}); run the literal command alone"]
         return []
     cmds = commands(items)
-    readers_only = _only_readers(cmds, subs, cmd)
+    # Only the submitted line can earn the exemption: a nested body is judged without the context (an earlier
+    # function definition, say) that could change what its words run, so it stays strict (round 5 P1).
+    readers_only = depth == 0 and _only_readers(cmds, subs, cmd)
     if re.search(r"\bapi\b", flat) and INDIRECT_ALWAYS.search(flat) and not readers_only:
         return ["gh api fed by xargs/eval/exec/source cannot be inspected"]
     single = len(cmds) == 1 and not subs  # allowance: the gh api call is the whole line
