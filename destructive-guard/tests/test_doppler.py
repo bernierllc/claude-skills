@@ -75,6 +75,15 @@ BLOCKED = [
     "echo a | xargs doppler run --", "echo a | xargs doppler run -p x", "echo a | xargs doppler",
     "echo run | xargs doppler -c my-config", "echo a | xargs doppler r?n", "echo a | xargs doppler $SUB",
     "echo a | xargs env doppler run", "echo a | xargs -I{} doppler run -- {}", "echo a | xargs -I{} doppler {} -- id",
+    "echo a | xargs -I{} doppler r{} -- id", "echo a | xargs -I{} doppler 'r{}' -- id", "echo a | xargs -I'*' doppler '--conf*' secrets run -- id",
+"echo a | xargs -I{} doppler --conf{} secrets run -- id",
+    "echo a | xargs -I{} doppler -p{} secrets run -- id", "echo a | xargs -I{} doppler run --help {} -- git reset --hard",
+    "echo run | xargs doppler --unknown secrets", "echo a | xargs -I{} doppler --unknown secrets {} -- id",
+    # the command word itself is not known to be doppler
+    "doppler@$VERSION run -- echo hi", "doppler@3.? run -- echo hi", "doppler@{3,4} run -- echo hi", "npx doppler@$VERSION run -- git reset --hard",
+    "echo 3 | xargs -I{} doppler@{} run -- echo hi",
+    # an unknown option: a glob that may name a guarded command is still read as one
+    "doppler run --unknown [g]it reset --hard",
     # nothing doppler wraps earns the read-only `railway run` exemption, nor moves this shell's directory
     "railway run -e production -- doppler run -- curl -s https://api.example.com/x",
     "railway run -e production -- bash -c 'doppler run -- curl -s https://api.example.com/x'",
@@ -101,6 +110,10 @@ ALLOWED = [
     "doppler run --unknown -- git status", "doppler run --mount-format json -- git status",
     "doppler run --mount-format=json -- git status", 'doppler run -p "$P" -c "$C" -- git status',
     "doppler run -p $P -c $C -- npm test", "doppler -c $ENV secrets get $NAME",
+    "doppler run --help=false -- echo '[status]'", "env echo doppler run --write 'src/[ab].ts'", "doppler run --u -- echo '*.ts'",
+    # xargs input that is only an argument of another subcommand
+    "printf NAME | xargs -I{} doppler secrets get '{}'", "echo a | xargs -I{} doppler -p {} secrets get NAME",
+    "echo a | xargs -I{} doppler --project={} secrets get NAME",
 ]
 
 
@@ -169,6 +182,12 @@ def test_symlinked_setting_allows_nothing(tmp_path):
     setting.rename(tmp_path / "real.json")
     setting.symlink_to(tmp_path / "real.json")
     assert guard.decide(CONFIGURED[0], WT)[0] == 2
+
+
+def test_hash_inside_a_word_is_text_and_at_its_start_a_comment(tmp_path):
+    guard, _ = install(tmp_path, json.dumps([["doppler", "run", "--", "railway", "up", "issue#479"], ["doppler", "run", "--", "railway", "up"]]))
+    codes = [guard.decide("doppler run -- railway up" + end, WT)[0] for end in (" issue#479", " 'issue#479'", "", " #479", "#479")]
+    assert codes == [0, 0, 0, 2, 2]
 
 
 def test_setting_never_allows_a_bare_command(configured):
