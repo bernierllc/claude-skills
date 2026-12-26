@@ -318,6 +318,31 @@ def test_wrapper_behind_doppler_is_read_as_without_doppler(tmp_path, cmd, code):
         assert G.decide(doppler + cmd, str(tmp_path))[0] == code, doppler
 
 
+@pytest.mark.parametrize("script, code", [("npm test", 0), ("git reset --hard", 2)])
+@pytest.mark.parametrize("cmd", [
+    # a quoted angle bracket is an argument
+    "doppler run --fallback '>cache' --command '%s'", 'doppler run --fallback "2>cache" --command \'%s\'',
+    "doppler run --fallback \\>cache --command '%s'", "doppler run --fallback '>' --command '%s'",
+    # an unquoted one is a redirection, wherever it stands
+    "doppler run --command > out '%s'", "doppler run --command >out '%s'", "doppler run --command 2>&1 '%s'",
+    "doppler run --fallback > out cache --command '%s'", "doppler run --command <<EOF '%s'\nhi\nEOF",
+    "# don't stop\ndoppler run --command > out '%s'",
+    # also when the guard reads the command a second time
+    "doppler run -- env doppler run --command > out '%s'", "npx doppler run --command > out '%s'",
+    "sudo doppler run --command > out '%s'", "doppler run --unknown -- doppler run --command > out '%s'",
+])
+def test_redirection_is_told_from_a_quoted_argument(cmd, script, code):
+    assert G.decide(cmd % script, WT)[0] == code
+
+
+@pytest.mark.parametrize("cmd, code", [
+    ("'>x' git reset --hard", 2), ("doppler run -- git > out reset --hard", 2),
+    ("> doppler", 0), ("env > doppler", 0), ("doppler run -- echo '>' out", 0),
+])
+def test_redirection_around_a_command(cmd, code):
+    assert G.decide(cmd, WT)[0] == code
+
+
 @pytest.mark.parametrize("before, cmd, code", [
     ("GIT_DIR=/x ", "env git push", 2), ("GIT_CONFIG_COUNT=1 ", "env git push", 2),
     ("env GIT_CONFIG_COUNT=1 ", "env git status", 2), ("xargs ", "env echo", 0), ("xargs -I{} ", "env echo {}", 0),

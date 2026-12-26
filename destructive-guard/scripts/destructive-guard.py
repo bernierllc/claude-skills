@@ -97,7 +97,19 @@ def _crude_segments(cmd, raw=False):
             yield argv
 
 
+def _hide_quoted_angles(mod):
+    """Have the parser hide a quoted `<` or `>` as it hides quoted operators, so that raw words tell `'>x'`, an
+    argument, from a redirection. In front of a command it drops both, as before."""
+    angles = {0xE010: "<", 0xE011: ">"}
+    mod.UNHIDE.update({k: ord(c) for k, c in angles.items()})
+    mod.HIDE.update({ord(c): k for k, c in angles.items()})
+    drop = mod.drop_leading_prefixes
+    mod.drop_leading_prefixes = lambda argv: argv[len(argv) - len(drop([w.translate(angles) for w in argv])):]
+
+
 _pr_guard = _load_pr_guard()
+if _pr_guard:
+    _hide_quoted_angles(_pr_guard)
 segments = getattr(_pr_guard, "segments", None) or _crude_segments
 _strip = getattr(_pr_guard, "strip_comments_and_heredocs", None)
 _unhide = getattr(_pr_guard, "UNHIDE", {})
@@ -290,11 +302,15 @@ def may_split(val):
         x.startswith(("-", "*", "?", "[")) or may_be_run(x) for x in brace_words(val)))
 
 
-def skip_redirects(argv, i):
-    """The index of the first word of argv from i on that is no redirection (`2>&1`, `> FILE`)."""
-    while i < len(argv) and (m := _pr_guard.REDIRECT.fullmatch(argv[i].translate(_unhide))):
-        i += 1 if m[1] else 2
-    return i
+def without_redirects(argv):
+    """argv, raw words, without its redirections (`2>&1`, `> FILE`), which the shell takes out wherever they stand."""
+    out, i = [], 0
+    while i < len(argv):
+        m = _pr_guard.REDIRECT.fullmatch(argv[i])
+        if not m:
+            out.append(argv[i])
+        i += 2 if m and not m[1] else 1
+    return out
 
 
 def doppler_words(argv):
@@ -304,16 +320,11 @@ def doppler_words(argv):
     (another subcommand, or --help that no expansion could cancel). unknown: an option the guard does not know, or an
     option value that may_split."""
     words, starts, scripts, helped, loose, unknown, i = [], [], [], False, False, False, 1
-    while True:
-        if len(words) < 2:  # up to the command: what follows it is the command's own, read as without doppler
-            i = skip_redirects(argv, i)
-        if i >= len(argv):
-            break
+    while i < len(argv):
         w = argv[i]
         name, eq, val = w.partition("=")
         i += 1
         if w == "--":
-            i = skip_redirects(argv, i) if len(words) < 2 else i
             words += argv[i:]
             starts += [k for k in range(i, len(argv)) if not argv[k].startswith("-")]
             break
@@ -325,10 +336,8 @@ def doppler_words(argv):
         elif name in ("-h", "--help"):  # the last one counts, and --help=false starts the command after all
             helped = not eq or val in ("1", "t", "T", "true", "TRUE", "True")
         elif w in DOPPLER_VALUES:
-            if w == "--command":  # its text may start with a redirection
+            if w == "--command":
                 scripts += argv[i:i + 1]
-            else:
-                i = skip_redirects(argv, i)
             val = "".join(argv[i:i + 1])
             if not re.search(r"\s", val):  # unquoted, a glob may hold `run` like an expansion
                 loose = loose or bool(GLOB.search(val))
@@ -1495,6 +1504,10 @@ def check(cmd, cwd, depth=0, waived=None):
         if raw is CD_WRAPPED:  # a command behind a wrapper: its directory is unknown, any word may be the command
             cwd, spec = None, True
             continue
+        if _pr_guard and any("doppler" in w for w in raw):  # a redirection would hide where its command begins
+            raw = without_redirects(raw)
+            if not raw:
+                continue
         guess = spec and os.path.basename(raw[0].translate(_unhide)) not in WRAPPERS  # see unresolved_blocks
         if raw[0].startswith(GUESS):
             raw, guess = [raw[0][1:]] + raw[1:], True
