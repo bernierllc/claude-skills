@@ -241,35 +241,6 @@ DOPPLER_BOOLS = {"--fallback-only", "--fallback-readonly", "--forward-signals", 
 RUNNERS = (*SHELLS, *WRAPPERS, "npm", "eval", "curl", "doppler", "find")
 # doppler runs a --command value with $SHELL, and the guard cannot read these
 FOREIGN_SHELLS = ("/fish", "/csh", "/tcsh")
-SETTERS = {*RUNNERS, "export", "declare", "typeset", "local", "readonly", "function", "coproc"}
-_foreign_shell = False  # set by check(), from the environment and every command it has read so far
-
-
-def sets_foreign_shell(cmd):
-    """True when cmd assigns SHELL anything but a plain path to a shell the guard can read. An assignment stands
-    before a command or is a word of one that may set variables; `echo SHELL=/bin/fish` and a comment set nothing."""
-    if not re.search(r"\bSHELL\+?=", re.sub(r"\$(?=')|['\"\\]", "", cmd)):
-        return False
-    tokens = _pr_guard and _pr_guard.shell_tokens(_pr_guard.strip_comments_and_heredocs(cmd))
-    if tokens is None:  # no parser, or not parsable: any mention counts
-        return True
-    argv = []
-    for t in _pr_guard.join_fd_dups(tokens) + [";"]:
-        if not (t and set(t) <= _pr_guard.OPERATORS):
-            argv.append(t)
-            continue
-        rest = [w.translate(_unhide) for w in _pr_guard.drop_leading_prefixes(argv)]
-        first = tool_name(rest[0]) if rest else ""
-        if first == "eval" and sets_foreign_shell(" ".join(rest[1:])):
-            return True
-        if not (first in SETTERS or re.match(r"\w+(\[.*\])?\+?=", "".join(rest[:1]))):
-            argv = argv[:len(argv) - len(rest)]
-        for w in argv:
-            m = re.match(r"SHELL(\+?)=(.*)", w.translate(_unhide), re.S)
-            if m and (m[1] or not re.fullmatch(r"[\w./ -]*", m[2]) or m[2].endswith(FOREIGN_SHELLS)):
-                return True
-        argv = []
-    return False
 
 
 def may_be_run(w):
@@ -357,14 +328,15 @@ def doppler_child(argv):
     if not any(may_be_run(w) for w in argv[1:]):
         return None
     words, starts, scripts, idle, unknown = doppler_words(argv)
-    if scripts and _foreign_shell and not idle:
+    if scripts and not idle and os.environ.get("SHELL", "").endswith(FOREIGN_SHELLS):
         raise ValueError("`doppler run --command` under a SHELL that is not sh-like (fish, csh); "
                          "use `doppler run -- <command>`")
     if unknown:
         lines = [argv[k:] for k in starts if may_run(argv[k])] + readings(words, may_run)
         if split := next((x[0] for x in lines if BRACE.search(x[0])), None):  # the parser cuts it at a slash
             raise ValueError(f"cannot tell which command `{split}` runs")
-        return ["sh", "-c", "\n".join([*dict.fromkeys(shlex.join(x) for x in lines), *scripts])]
+        lines += [["sh", "-c", s] for s in scripts]  # each on its own: an open heredoc in one would hide the next
+        return ["sh", "-c", "\n".join(dict.fromkeys(shlex.join(x) for x in lines))]
     if idle:
         return None
     command = words[1:] if words[:1] == ["run"] else words  # not run: an expansion in front may hold it
@@ -1456,7 +1428,7 @@ def check(cmd, cwd, depth=0, waived=None):
 
     With a `waived` list (data-ok given), DataBlock reasons are appended to it instead of returned.
     """
-    global _config_written, _foreign_shell
+    global _config_written
     if depth > MAX_DEPTH:
         return "command nests shells/substitutions too deeply to check"
     if depth == 0:  # shortcut: one flag per top-level command; nested checks see the outer command's text
@@ -1465,7 +1437,6 @@ def check(cmd, cwd, depth=0, waived=None):
         # every spelling the shell would run as git config
         texts = [(c, re.sub(r"\$(?=')|['\"\\]", "", c)) for c in (cmd, join_continuations(cmd))]
         _config_written = any(CONFIG_WRITE.search(t) for pair in texts for t in pair)
-        _foreign_shell = os.environ.get("SHELL", "").endswith(FOREIGN_SHELLS)
     # A comment ending in a backslash: where the quoting can't be followed (a quoted heredoc fed to a shell,
     # `bash -c '...'`), whether that backslash joins the next line is unknown, so check both readings.
     unjoined = re.sub(r"(#[^\n]*)\\\n", r"\1\n", cmd)
@@ -1474,7 +1445,6 @@ def check(cmd, cwd, depth=0, waived=None):
         if why:
             return why
     cmd = join_continuations(cmd)
-    _foreign_shell = _foreign_shell or sets_foreign_shell(cmd)
     try:
         why = parse_failure(cmd) or nested_blocks(cmd, cwd, depth, waived)
     except ValueError as e:  # an unclosed `$(`: the guard cannot tell what runs
@@ -1494,8 +1464,14 @@ def check(cmd, cwd, depth=0, waived=None):
         if raw is CD_WRAPPED:  # a command behind a wrapper: its directory is unknown, any word may be the command
             cwd, spec = None, True
             continue
+        guess = spec and os.path.basename(raw[0].translate(_unhide)) not in WRAPPERS  # see unresolved_blocks
         try:
-            actions = find_actions(unwrap(raw))
+            try:
+                actions = find_actions(unwrap(raw))
+            except ValueError:  # `env echo doppler ...` only prints: a guess the guard cannot read is no block
+                if not guess:
+                    raise
+                actions = find_actions(unwrap(raw, doppler=False))
         except ValueError as e:
             return f"cannot read the wrapper options ({e}); spell each option as its own word"
         for rargv, here in actions:
@@ -1508,7 +1484,6 @@ def check(cmd, cwd, depth=0, waived=None):
             argv = [w.translate(_unhide) for w in rargv]
             if CONFIG_WRITE.search(" ".join(argv)):  # the parsed words, for spellings the text check above misses
                 _config_written = True
-            guess = spec and os.path.basename(raw[0].translate(_unhide)) not in WRAPPERS  # see unresolved_blocks
             why = None if guess else glob_blocks(argv, wd)
             if why:
                 return why
@@ -1556,8 +1531,9 @@ def log_event(entry, cmd, cwd):
 
 
 # one word of a command, quoted or not, with nothing for the shell to expand, chain, redirect or comment out
-# (a # inside a word is plain text); a backslash outside single quotes is not read, so the normal rules decide
-PLAIN_WORD = r"""(?!#)(?:[A-Za-z0-9_./:@%+,=#-]|[^\x00-\x7f]|'[^']*'|"[^"$`\\]*")+"""
+# (a # inside a word is plain text; zsh makes a path of an unquoted =word); a backslash outside single quotes is
+# not read, so the normal rules decide
+PLAIN_WORD = r"""(?![#=])(?:[A-Za-z0-9_./:@%+,=#-]|[^\x00-\x7f]|'[^']*'|"[^"$`\\]*")+"""
 
 
 def allowed_forms():

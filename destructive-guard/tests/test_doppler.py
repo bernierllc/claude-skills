@@ -102,19 +102,17 @@ BLOCKED = [
     # a brace value that, unquoted, puts a command, an option or `run` after itself
     "doppler run -p b{x,ash} -c 'git reset --hard'", "doppler run -p b{x{a,b},ash} -c 'git reset --hard'",
     "doppler -p -{x,-config} secrets run -- git reset --hard", "doppler -p r{x,un} secrets run -- git reset --hard",
-    # doppler runs --command with $SHELL, and these are not sh
-    "SHELL=/usr/bin/fish doppler run --command 'npm test'", "export SHELL=$(which fish); doppler run --command 'npm test'",
-    "env \"SHELL\"=/bin/tcsh doppler run --unknown --command 'npm test'",
-    "SHELL='/opt/my tools/bin/fish' doppler run --command 'npm test'", "SHELL=/bin/zsh; SHELL=$X doppler run --command 'npm test'",
-    "env \"SHELL\"='/opt/my tools/bin/fish' doppler run --command 'npm test'", "SHELL=/bin/'fish' doppler run --command 'npm test'",
+    # a command that sets SHELL: the text is still read, as sh
+    "SHELL=/usr/bin/fish doppler run --command 'begin; git reset --hard; end'",
+    "env -S 'SHELL=/bin/fish doppler run' --command 'if true; git reset --hard; end'",
+    "export SHELL=/bin/fish; doppler run --command 'echo (git reset --hard)'",
+    # each --command value on its own: one with an open heredoc or quote hides nothing in the next
+    "doppler run -hh=false --command 'cat <<EOF' --command 'git reset --hard\nEOF'",
+    "doppler run --unknown --command \"echo '\" --command \"git reset --hard '\"",
+    "doppler run --unknown --command 'echo ok #' --command 'git reset --hard'",
+    # behind a wrapper: the real command, and a guess the guard can read
+    "sudo doppler run --command 'npm test' git status", "env echo doppler run --command 'git reset --hard'",
     "doppler run -p {x,}--help=false --help -- git reset --hard", "doppler run -p r{/x,un} -- git reset --hard",
-    "SHELL=/bin/csh bash -c \"doppler run --command 'npm test'\"",
-    "bash -c \"SHELL=/bin/fish doppler run --command 'npm test'\"", "SHELL+=/fish; doppler run --command 'npm test'",
-    ">/dev/null 2>&1 SHELL=/bin/fish doppler run --command 'npm test'", "A+=b SHELL=/bin/fish; doppler run --command 'npm test'",
-    "declare -x SHELL=/bin/fish && doppler run --command 'npm test'", "S\\\nHELL=/bin/fish doppler run --command 'npm test'",
-    "doppler run -- env SHELL=/bin/fish doppler run --command 'npm test'", "if SHELL=/bin/fish; then doppler run --command 'npm test'; fi",
-    "eval 'export SHELL=/bin/fish'; echo \"$(doppler run --command 'npm test')\"",
-    "echo \"$(SHELL=/bin/fish doppler run --command 'npm test')\"", "bash <<'EOF'\nSHELL=/bin/fish\ndoppler run --command 'npm test'\nEOF",
     # each brace alternative on its own, sequences and many words included
     "doppler run -p y{a,/bash} -c 'git reset --hard'", "doppler run -p x{a,b/{c,git}} reset --hard",
     "doppler -p {x,ru{n,m}} secrets run -- git reset --hard", "doppler run -p {a..c} -- git reset --hard",
@@ -147,13 +145,13 @@ ALLOWED = [
     "doppler run --fallback 'cache{old/a,new/b}.json' -- echo '$NAME'", "doppler run --fallback '{old,new}/c.json' -- echo '$NAME'",
     "doppler run --fallback '{old.json,new/old.json}' -- echo '$NAME'", "doppler run --fallback '{a,b/{c,d}}.json' -- echo '$NAME'",
     "doppler run --unknown -- echo '{old.json,new/old.json}'",
-    # text that names SHELL but sets nothing
-    "doppler run --command 'npm test' # SHELL=/bin/fish", "printf 'SHELL=/usr/bin/fish\\n' && doppler run --command 'npm test'",
-    "echo SHELL=/bin/fish; doppler run --command 'npm test'", "grep SHELL=/bin/fish .profile; doppler run --command 'npm test'",
-    "cat <<'EOF'\nSHELL=/bin/fish\nEOF\ndoppler run --command 'npm test'", "doppler run --command 'echo SHELL=/bin/fish'",
-    "SHELL='/opt/my tools/bin/bash' doppler run --command 'npm test'",
-    "SHELL=/opt/fish-tools/bin/bash doppler run --command 'npm test'", "SHELL='/bin/bash' doppler run --command 'npm test'",
+    # SHELL in the command changes nothing, set or only named
+    "doppler run --command 'npm test' # SHELL=/bin/fish", "echo SHELL=/bin/fish; doppler run --command 'npm test'",
+    "doppler run --command 'npm test'; env SHELL=/bin/fish true", "SHELL=/bin/fish doppler run --command 'npm test'",
     "SHELL=/bin/zsh doppler run --command 'npm test'", "SHELL=/usr/bin/fish doppler run -- npm test",
+    # only printed: a guess behind a wrapper that the guard cannot read is no block
+    "env echo doppler run --command npm test", "sudo echo doppler run --unknown y{a,/git} status",
+    "doppler run --unknown --command 'npm test' --command 'cat <<EOF\nhi\nEOF'",
     "doppler run --command 'git reset --hard' --command 'echo ok'",  # doppler keeps the last one
     # xargs input that is only an argument of another subcommand
     "printf NAME | xargs -I{} doppler secrets get '{}'", "echo a | xargs -I{} doppler -p {} secrets get NAME",
@@ -267,6 +265,12 @@ def test_word_outside_ascii_matches_quoted_or_not(tmp_path):
     guard, _ = install(tmp_path, json.dumps([["doppler", "run", "--", "railway", "up", "caf\u00e9"]]))
     codes = [guard.decide("doppler run -- railway up " + word, WT)[0] for word in ("'caf\u00e9'", "caf\u00e9", "cafe", "caf\u00e9\u00a0")]
     assert codes == [0, 0, 2, 2]
+
+
+def test_unquoted_word_zsh_would_expand_does_not_match(tmp_path):
+    guard, _ = install(tmp_path, json.dumps([["doppler", "run", "--", "railway", "up", "=sh"], ["doppler", "run", "--", "railway", "up", "a=sh"]]))
+    codes = [guard.decide("doppler run -- railway up " + word, WT)[0] for word in ("'=sh'", '"="sh', "a=sh", "=sh")]
+    assert codes == [0, 0, 0, 2]
 
 
 def test_setting_never_allows_a_bare_command(configured):
