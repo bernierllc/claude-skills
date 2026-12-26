@@ -1,7 +1,7 @@
 ---
 name: gh-api-write-guard
 description: Use when installing or changing the PreToolUse hook that stops an agent from changing GitHub objects an administrator owns (repository and organization rulesets, branch protection, environments, the default branch) through gh api, gh repo edit, curl or wget, when switching on its one allowed write (creating a branch ruleset under a verified ask), or when a command was just refused with a gh-api-write-guard message. Ships the hook, the installation-file writer and its tests.
-version: 1.0.0
+version: 1.0.1
 ---
 
 # gh-api-write-guard

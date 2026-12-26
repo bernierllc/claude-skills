@@ -1,0 +1,53 @@
+"""Rule: an indirect-exec word (xargs, eval, exec, source, -exec) blocks only where the shell would run it. Inside a plain
+reader's own arguments (a grep pattern, a file name) it is data. Every command that can run what it is given keeps the
+strict check, so no true positive is lost."""
+import pytest
+from guardlib import FIX, N, check
+
+MSG = "fed by xargs/eval/exec/source"
+
+# False positives reported by EEA (FRICTION work:gh-api-write-guard-false-positive): read-only greps.
+ALLOWED = [
+    "grep -il 'issues api' plans/*.md | head",
+    "grep -il 'webhook' plans/a.md; grep -il 'source of truth' plans/a.md",
+    "grep -n 'xargs\\|eval\\|exec' hooks/gh-api-write-guard.py",
+    "grep -n \"xargs\" ~/.claude/hooks/gh-api-write-guard.py",
+    "cat notes-on-xargs-and-api.md",
+    "ls | grep -c 'api eval'",
+]
+
+# True positives that must still block: the word is in command position, behind a wrapper, or reaches a runner.
+BLOCKED = [
+    f"echo 'api -X DELETE {N}/rulesets/1' | xargs gh",
+    f"xargs gh api -X DELETE {N}/rulesets/1",
+    f"eval 'gh api -X DELETE {N}/rulesets/1'",
+    f"eval \"gh api -X DELETE {N}/rulesets/1\"",
+    f"exec gh api -X DELETE {N}/rulesets/1",
+    f"source {FIX}/x.sh; gh api repos/a/b",
+    "find . -exec gh api repos/a/b \\;",
+    "find . -execdir gh api repos/a/b \\;",
+    "sudo xargs gh api repos/a/b",
+    "env xargs gh api repos/a/b",
+    "FOO=1 xargs gh api repos/a/b",
+    "parallel gh api repos/a/b ::: x",
+    "gh api repos/a/b $(xargs echo)",
+    "grep x $(xargs gh api repos/a/b)",
+    "grep x `eval gh api repos/a/b`",
+    "echo x | grep y; xargs gh api repos/a/b",
+    "$READER xargs gh api repos/a/b",
+    "bash -c 'xargs gh api repos/a/b'",
+    f"grep x f; bash -c 'gh api -X DELETE {N}/rulesets/1'",
+    f"grep -c x f | sh -c 'gh api -X DELETE {N}/rulesets/1'",
+    f"env grep x f; gh api -X DELETE {N}/rulesets/1",
+    f"gh api -X DELETE {N}/rulesets/1 | grep x",
+]
+
+
+@pytest.mark.parametrize("cmd", ALLOWED)
+def test_reader_with_indirect_words_is_allowed(cmd):
+    assert not [v for v in check(cmd) if MSG in v], cmd
+
+
+@pytest.mark.parametrize("cmd", BLOCKED)
+def test_runner_with_indirect_words_still_blocks(cmd):
+    assert check(cmd), cmd

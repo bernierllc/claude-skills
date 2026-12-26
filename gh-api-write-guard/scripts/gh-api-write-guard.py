@@ -69,6 +69,9 @@ REPO_ROOT = re.compile(r"^repos/[^/]+/[^/]+$", re.I)
 ENV_SECRET = re.compile(r"^repos/[^/]+/[^/]+/environments/[^/]+/secrets/[^/]+$", re.I)
 INDIRECT_ALWAYS = re.compile(r"(^|[\s;&|(])(\S*/)?(xargs|parallel|eval|exec|source|-exec|-execdir)(?=[\s<>|;&()]|$)")
 PROTECTED_HINT = re.compile(r"(?i)rulesets|environments|/protection|\borgs\b|graphql|default_branch|default-branch")
+# Programs that only read: an indirect-exec word among their own arguments is data (a grep pattern, a file name), not a
+# command to run. Nothing else gets this allowance, so every other command keeps the strict check.
+READ_ONLY_EXES = frozenset({"grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "ls"})
 HEREDOC = re.compile(r"<<(?!<)")  # << or <<-, not the <<< here-string
 POSITIONAL = re.compile(r"\$\{?[@*0-9#]")
 GH_HINT = re.compile(r"(?i)\bapi\b|\bgh\b|rulesets|environments|/protection|\borgs/|graphql")
@@ -751,6 +754,21 @@ def _flat(s):
     return re.sub(r"[\"'\\]", "", s.replace("\\\n", ""))
 
 
+def _non_reader_text(cmds, subs):
+    """The argv of every command (substitution bodies included) except a plain reader's, joined for INDIRECT_ALWAYS.
+    Quotes are already gone: the lexer returns the words bash would pass."""
+    every = list(cmds)
+    for body in subs:
+        every += commands(body)
+    parts = []
+    for c in every:
+        ws = words_of(c)
+        if ws and not ws[0].dynamic and os.path.basename(ws[0]) in READ_ONLY_EXES:
+            continue
+        parts.append(" ".join(str(w) for w in ws))
+    return " ; ".join(parts)
+
+
 def violations(cmd, depth=0):
     if depth > 5:
         return ["shell nesting too deep to inspect"]
@@ -769,9 +787,9 @@ def violations(cmd, depth=0):
         if near or client:
             return [f"a gh api or curl/wget call near a protected path cannot be parsed ({e}); run the literal command alone"]
         return []
-    if re.search(r"\bapi\b", flat) and INDIRECT_ALWAYS.search(flat):
-        return ["gh api fed by xargs/eval/exec/source cannot be inspected"]
     cmds = commands(items)
+    if re.search(r"\bapi\b", flat) and INDIRECT_ALWAYS.search(_non_reader_text(cmds, subs)):
+        return ["gh api fed by xargs/eval/exec/source cannot be inspected"]
     single = len(cmds) == 1 and not subs  # allowance: the gh api call is the whole line
     found = []
     for c in cmds:
@@ -1018,7 +1036,9 @@ def check_command(command, depth, single):
     found += client_write_refusals(words)
     if repo_edit_default_branch(words):
         found.append("gh repo edit --default-branch (the default branch is an administrator's to change)")
-    for w in ([] if is_gh else words):  # nested shell body, e.g. sh -c '...' or doppler run -- bash -c '...'
+    # A plain reader (grep, cat, ...) never runs its arguments either; a quoted pattern naming `api` is data.
+    is_reader = head < len(words) and not words[head].dynamic and os.path.basename(words[head]) in READ_ONLY_EXES
+    for w in ([] if is_gh or is_reader else words):  # nested shell body, e.g. sh -c '...' or doppler run -- bash -c '...'
         if ("api" in _flat(w) or re.search(r"\b(curl|wget)\b|\brepo\s+edit\b", w)) and re.search(r"\s", w):
             if POSITIONAL.search(w) and PROTECTED_HINT.search(text):  # bash -c 'gh api "$@"' _ <protected args>
                 found.append("a nested shell reading its arguments near a protected path cannot be inspected")
