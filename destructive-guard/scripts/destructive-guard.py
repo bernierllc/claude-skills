@@ -275,27 +275,32 @@ def may_be_run(w):
         "run", re.sub(r"\{.*\}|\[.*\]", "*", lit))
 
 
-SEQUENCE = re.compile(r"\{(?:([-+]?[0-9]+)\.\.([-+]?[0-9]+)|(.)\.\.(.))(?:\.\.[-+]?[0-9]+)?\}")
+SEQUENCE = re.compile(r"\{(?:([-+]?[0-9]+)\.\.([-+]?[0-9]+)|(.)\.\.(.))(?:\.\.[-+]?([0-9]+))?\}")
 
 
 def sequence_words(brace):
     """The words of a brace without a comma: `{1..9}` as its two ends (no guarded name holds a digit), `{a..e}` as each
-    character, any other (`{x..yz}`) as the one word the shell leaves it, its braces hidden."""
+    character (every Nth for `{a..z..N}`, as bash 5 does), any other (`{x..yz}`) as the one word the shell leaves it, its
+    braces hidden."""
     m = SEQUENCE.fullmatch(brace)
     if not m:
         return [f"_{brace[1:-1]}_"]
     if m[1]:
         return [m[1], m[2]]
-    first, last = ord(m[3]), ord(m[4])
-    return [chr(c) for c in (range(first, last + 1) if first <= last else range(first, last - 1, -1))]
+    first, last, step = ord(m[3]), ord(m[4]), int(m[5] or 1) or 1
+    return [chr(c) for c in (range(first, last + 1, step) if first <= last else range(first, last - 1, -step))]
 
 
 def brace_words(w):
-    """The words the shell makes of w's braces, in order. Too many are one `*`: any word."""
-    todo, done = [w], []
+    """The words the shell makes of w's braces, in order. Too many are one pattern for them all (`app**.json`), or `*`,
+    any word, when one of them may be a command."""
+    whole, todo, done = w, [w], []
     while todo:
         if len(todo) + len(done) > 64:
-            return ["*"]
+            pattern = whole
+            while BRACE.search(pattern):
+                pattern = BRACE.sub("*", pattern)
+            return ["*"] if expands(whole) or may_name(pattern, RUNNERS) else [pattern]
         w = todo.pop()
         m = BRACE.search(w)
         if m:

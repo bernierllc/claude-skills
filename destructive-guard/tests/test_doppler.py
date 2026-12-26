@@ -184,6 +184,9 @@ ALLOWED = [
     "doppler run --unknown -- echo '{old.json,new/old.json}'",
     "doppler run --fallback '{1..3}' -- echo hello", "doppler run --fallback 'cache{1..100}.json' -- echo '$NAME'",
     "doppler run --fallback '{a..c}' -- echo '$NAME'", "doppler run --fallback '{old..new}.json' -- echo '$NAME'",
+    "doppler run --fallback 'app{a..z..26}{a..z..26}.json' -- echo hello", "doppler run --fallback 'app{a..z}{a..z}.json' -- echo hello",
+    "doppler run --fallback '{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}.json' -- echo hello",
+    "doppler run --fallback 'x{a..z}{a..z}/{0..9}.json' -- git status",
     "doppler run --fallback '{01..10..3}/{a..c}' -- echo '$NAME'", "doppler run --fallback cache{1..3} -- echo '*'",
     # SHELL set inside the command to an sh-like shell, to itself, for another variable, or where doppler runs no text
     "SHELL=/bin/bash doppler run --command 'npm test'", "env SHELL=/bin/zsh doppler run --command 'npm test'",
@@ -589,6 +592,9 @@ def test_hook_reads_the_setting(tmp_path):
     ("doppler run --fallback g{h..i}t reset --hard", 2), ("doppler run --fallback g{k..i}t reset --hard", 2),
     ("doppler run --fallback {1..2}{,/../git} reset --hard", 2), ("doppler run --fallback '{1..3}' git reset --hard", 2),
     ("doppler run --fallback g{1..2}t reset --hard", 0), ("doppler run --fallback {a..z}{a..z}{a..z} reset --hard", 2),
+    ("doppler run --fallback g{a..p..8}t reset --hard", 2), ("doppler run --fallback g{q..a..8}t reset --hard", 0),
+    ("doppler run --fallback app{a..z}{a..z}.json -- git reset --hard", 2), ("doppler run --fallback {a..z}{a..z}/git reset --hard", 2),
+    ("doppler --fallback r{a..u}{a..n} git reset --hard", 2), ("doppler run --fallback x{a..z}{a..z}$X reset --hard", 2),
     ("doppler run --fallback {x,--fallback} -- y git reset --hard", 2), ("doppler run --fallback {,git} -- reset --hard", 2),
 ])
 def test_brace_value_of_plain_words(tmp_path, cmd, code):
