@@ -36,6 +36,24 @@ def test_flat_case_totals():
     assert sum(len(m.ALLOWED) for m in RULE_MODULES) == 114  # + 2 round-8 + 3 round-10 + 3 round-20 + 1 round-21 + 2 round-22 + 2 round-23 + 2 round-25 + 2 round-26 + 1 round-27 + 3 round-28 + 2 round-29 + 2 round-30 + 3 round-31 (one moved to BLOCKED) + 3 round-32 + 2 round-33 + 1 round-34 + 1 round-38 on #188
 
 
+# bash starts a comment only at an unquoted `#`, and ends it at the newline even after a backslash
+QUOTED_HASH = [
+    "gh issue create --title t \\\n  --body 'see #479 for context' \\\n  --label x",
+    'gh issue comment 1 --body "line one #479\nline two" \\\n  -R o/r',
+]
+REAL_COMMENT = ["echo hi # note \\\ngit reset --hard", 'echo "a" # c \\\ngit reset --hard']
+
+
+@pytest.mark.parametrize("cmd", QUOTED_HASH)
+def test_quoted_hash_is_not_a_comment(cmd):
+    assert G.check(cmd, WT) is None
+
+
+@pytest.mark.parametrize("cmd", REAL_COMMENT)
+def test_command_after_a_comment_ending_in_a_backslash_is_checked(cmd):
+    assert "git reset --hard" in (G.check(cmd, WT) or "")
+
+
 def run_main(stdin):
     import subprocess
     import sys
