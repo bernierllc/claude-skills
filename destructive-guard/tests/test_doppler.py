@@ -76,6 +76,8 @@ BLOCKED = [
     "FLAGS='my-project run'; doppler -p $FLAGS -- git reset --hard", "doppler --project=$P -- git reset --hard",
     "EXTRA=$(printf '%s' --help=false); doppler run --help $EXTRA -- git reset --hard",
     # xargs appends the command
+    "echo a | env xargs doppler", "echo a | sudo env xargs doppler run", "env echo xargs doppler run -- git reset --hard",
+    "npx /tmp/doppler run --command 'git reset --hard'", "npx ./doppler run --command \"echo 'x\"",
     "echo a | xargs doppler run --", "echo a | xargs doppler run -p x", "echo a | xargs doppler",
     "echo run | xargs doppler -c my-config", "echo a | xargs doppler r?n", "echo a | xargs doppler $SUB",
     "echo a | xargs env doppler run", "echo a | xargs -I{} doppler run -- {}", "echo a | xargs -I{} doppler {} -- id",
@@ -240,6 +242,9 @@ ALLOWED = [
     "npm exec -- echo doppler run --command 'echo \"unterminated'", "npx -y echo doppler run --command 'echo \"unterminated'",
     "env python3 x.py doppler run --command \"echo 'x\"", "sudo -u bob echo doppler run --command \"echo 'x\"",
     "sudo grep doppler run --command \"echo 'x\"",
+    "env echo xargs doppler", "env echo xargs doppler >! out", "sudo echo xargs doppler run --command npm test",
+    "env python3 x.py xargs doppler run --command npm test",
+    "npm exec -- echo /tmp/doppler run --command 'sh -c'", "npx echo ./doppler run --command 'sh -c' > out",
     "npx echo doppler run --command npm test", "npx --package=my-package echo doppler run --command 'echo \"unterminated'",
     "doppler run --unknown --command 'npm test' --command 'cat <<EOF\nhi\nEOF'",
     "doppler run --command 'git reset --hard' --command 'echo ok'",  # doppler keeps the last one

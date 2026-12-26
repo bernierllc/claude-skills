@@ -226,7 +226,7 @@ def readings(words, may_run=may_name_strict):
     return [words[k:] for k, w in enumerate(words) if not w.startswith("-") and may_run(w)]
 
 
-GUESS = "\uE0FE"  # in front of a command word that npx_script read out of another command's arguments
+GUESS = "\uE0FE"  # in front of the name (after any path) of a command word that npx_script read out of another command's arguments
 
 
 def npx_script(argv, doppler=True):
@@ -241,7 +241,7 @@ def npx_script(argv, doppler=True):
     for w, *rest in readings(argv):
         w = npx_bin(w)
         guess = tool_name(w) == "doppler" and not (doppler and len(argv) - len(rest) - 1 <= sure)
-        lines.append(shlex.join([GUESS + w if guess else w] + rest))
+        lines.append(shlex.join([re.sub(r"(?=[^/]*$)", GUESS, w, count=1) if guess else w] + rest))
     return "\n".join(lines + npx_calls(argv))
 
 
@@ -1662,13 +1662,13 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None, anew=False):
             cwd, spec = None, True
             continue
         guess = spec and os.path.basename(raw[0].translate(_unhide)) not in WRAPPERS  # see unresolved_blocks
-        # argument: a guess that surely is no command. Behind a wrapper the parser yields each tail of the same
+        # argument: words that surely are no command. Behind a wrapper the parser yields each tail of the same
         # words in turn; chain is the first one, at where in it this one starts
         k = len(chain) - len(raw)
         chain, at = (chain, k) if spec and k > at and chain[k + 1:] == raw[1:] else (raw, 0)
-        argument = guess and names_command(chain[:at])
-        if raw[0].startswith(GUESS):
-            raw, guess, argument = [raw[0][1:]] + raw[1:], True, True
+        argument = spec and names_command(chain[:at])
+        if GUESS in raw[0]:
+            raw, guess, argument = [raw[0].replace(GUESS, "")] + raw[1:], True, True
         try:
             try:
                 actions = find_actions(unwrap(raw, doppler), doppler)
@@ -1694,13 +1694,13 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None, anew=False):
                 why = unresolved_blocks(raw, rargv, spec, False)
                 if why:
                     return Unreadable(why)
-        printed = argument and tool_name(raw[0].translate(_unhide)) == "doppler"  # what doppler would start, too
         for rargv, here in actions:
             if not rargv:
                 continue
             wd = cwd if here else None
             argv = [w.translate(_unhide) for w in rargv]
             name = tool_name(argv[0])
+            printed = argument and (name == "doppler" or (rargv, here) not in others)  # what doppler would start, too
             if behind and (rargv, here) in others and name not in ("doppler", "cd", "pushd", "popd"):
                 continue
             if CONFIG_WRITE.search(" ".join(argv)):  # the parsed words, for spellings the text check above misses
