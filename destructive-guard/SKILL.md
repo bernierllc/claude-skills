@@ -43,6 +43,7 @@ The first two entries allow plan and apply; the third allows the `bash -c` spell
 - The guard ignores the whole file, and says so on stderr, when it is malformed, is a symlink, has a different owner than the guard, or is writable by group or others.
 - Only a root install protects the file. A guard installed under your own account shares that account with the agent, which could write this file, or edit the guard itself.
 - List only commands whose Doppler config cannot reach production. The guard does not check that.
+- Check which token the agent's shell uses, too. The entry fixes the words `-p my-project -c my-config`, not the credential: a `DOPPLER_TOKEN` in the environment, or a token saved for the directory, may be a service token, which belongs to one config and can select that one instead. In the same environment, run `doppler run -p my-project -c my-config -- sh -c 'echo $DOPPLER_PROJECT $DOPPLER_CONFIG'` to see what is really selected.
 
 ## Install, roll back, uninstall
 

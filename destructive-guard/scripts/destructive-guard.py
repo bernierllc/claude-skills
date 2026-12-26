@@ -194,19 +194,20 @@ def npx_bin(w):
     return scoped.group(1) if scoped else w
 
 
-def may_name_strict(w):
-    """False only for a glob or brace word that cannot expand to a guarded command's name (`src/**/*.ts`), so it
-    is no command to read; `g?t` and `{x,g}it` still can. Braces become `*` first, which over-matches (fail closed)."""
+def may_name_strict(w, names=()):
+    """False only for a glob or brace word that cannot expand to a guarded command's name (`src/**/*.ts`), or to one
+    of names, so it is no command to read; `g?t` and `{x,g}it` still can. Braces become `*` first, which over-matches
+    (fail closed)."""
     if not (GLOB.search(w) or BRACE.search(w)):
         return True
     pat = tool_name(npx_bin(BRACE.sub("*", w)))
-    return any(fnmatch.fnmatchcase(t, pat) for t in STRICT)
+    return any(fnmatch.fnmatchcase(t, pat) for t in (*STRICT, *names))
 
 
-def readings(words):
+def readings(words, names=()):
     """Every command that words could hold when option values and the command look alike: each word not starting
     with - as the command, with the rest as its arguments (`--cache DIR git reset` may run `DIR` or `git`)."""
-    return [words[k:] for k, w in enumerate(words) if not w.startswith("-") and may_name_strict(w)]
+    return [words[k:] for k, w in enumerate(words) if not w.startswith("-") and may_name_strict(w, names)]
 
 
 def npx_script(argv):
@@ -234,6 +235,8 @@ DOPPLER_BOOLS = {"--fallback-only", "--fallback-readonly", "--forward-signals", 
                  "--no-liveness-ping", "--offline", "--preserve-env", "--watch", "--debug", "--enable-dns-resolver",
                  "--json", "--no-check-version", "--no-read-env", "--no-timeout", "--no-verify-tls",
                  "--print-config", "--silent", "--silent-exit"}
+# commands that run what their arguments say: behind an unknown doppler option, a glob that may name one is read too
+RUNNERS = (*SHELLS, *WRAPPERS, "npm", "eval", "curl", "doppler")
 
 
 def may_be_run(w):
@@ -263,8 +266,8 @@ def doppler_words(argv):
             starts.append(i - 1)
             if len(words) == 1 and not (loose or unknown or may_be_run(w)):
                 return words, starts, scripts, True, False
-        elif w in ("-h", "--help"):
-            helped = True
+        elif name in ("-h", "--help"):  # the last one counts, and --help=false starts the command after all
+            helped = not eq or val in ("1", "t", "T", "true", "TRUE", "True")
         elif w in DOPPLER_VALUES:
             val = "".join(argv[i:i + 1])
             if w == "--command":
@@ -277,8 +280,9 @@ def doppler_words(argv):
             if name == "--command":
                 scripts.append(val)
         elif name not in DOPPLER_BOOLS and not re.match(r"-[pct].", w):  # -pNAME: the value attached
-            unknown = True  # --help=false too: it turns an earlier --help off
+            unknown = True
         loose = loose or expands(w) or expands(val)  # unquoted, it may hold `run` or an option
+    loose = loose or any(BRACE.search(w) for w in argv[:i])  # `{--help=false,--silent}` holds an option
     return words, starts, scripts, helped and not loose, unknown
 
 
@@ -292,7 +296,7 @@ def doppler_child(argv):
     if scripts[1:]:
         raise ValueError("`doppler run`: more than one --command; run one at a time")
     if unknown:
-        lines = [argv[k:] for k in starts if may_name_strict(argv[k])] + readings(words)
+        lines = [argv[k:] for k in starts if may_name_strict(argv[k], RUNNERS)] + readings(words, RUNNERS)
         return ["sh", "-c", "\n".join([shlex.join(x) for x in lines] + scripts)]
     if idle:
         return None
@@ -1092,17 +1096,21 @@ def resolve(cmd):
     return cmd
 
 
-def xargs_unsafe(name, rargv, reps=()):
-    """True when words appended by xargs, or put in place of one of the replace strings reps, could make this
-    command one a rule blocks: any guarded tool, except rm that cannot recurse (no -r before a `--`, after which
-    appended words are only paths), git subcommands no rule decides, and doppler when it surely starts no command."""
+def xargs_unsafe(name, rargv, reps=(), spread=()):
+    """True when words appended by xargs, or put in place of one of the replace strings reps (spread: those of -J,
+    which puts several words in place of one), could make this command one a rule blocks: any guarded tool, except rm
+    that cannot recurse (no -r before a `--`, after which appended words are only paths), git subcommands no rule
+    decides, and doppler when it surely starts no command."""
     if name == "doppler":
         words, starts, _, _, unknown = doppler_words(rargv)
         if unknown or all(may_be_run(w) for w in words[:1]):  # `run` with no command yet, or no sure subcommand
             return True
         # input inside the subcommand, or inside an option's name before it (`--conf{} secrets run`), may make it `run`
-        front = [w.translate(_unhide) for k, w in enumerate(rargv[1:starts[0] + 1], 1) if k == starts[0] or w[0:1] == "-"]
-        return any(r in w and w.index(r) <= (w + "=").index("=") for r in reps for w in front)
+        # and so may the second of several words put in place of an option's value (`-J% doppler -p % secrets`)
+        front = [w.translate(_unhide) for w in rargv[1:starts[0] + 1]]
+        return any(w in spread for w in front) or any(
+            r in w and w.index(r) <= (w + "=").index("=") for r in reps
+            for k, w in enumerate(front, 1) if k == starts[0] or w[0:1] == "-")
     if reps:  # -I/-J put input words anywhere, `--` and the subcommand included
         return name in ("rm", "git", "curl", "eval", "railway", "supabase") or name in SHELLS
     if name == "rm":
@@ -1131,22 +1139,22 @@ def xargs_optwords(words):
     return idx
 
 
-def xargs_replstrs(words):
+def xargs_replstrs(words, letters="IJ"):
     """Every string an xargs -I/-J/-i/--replace among words could set as the replace string ("" when one cannot
-    be read). All of them, not only the one xargs uses: which word is an option and which is another option's
-    value is not worked out here, so every letter of every short-option cluster is read as a possible -I, -J or
-    -i (`-0Ig`, `-iI`), and every `--r...` as --replace (GNU takes any unambiguous prefix; no other xargs long
-    option starts with r)."""
+    be read); with letters "J", only those of -J. All of them, not only the one xargs uses: which word is an option
+    and which is another option's value is not worked out here, so every letter of every short-option cluster is read
+    as a possible -I, -J or -i (`-0Ig`, `-iI`), and every `--r...` as --replace (GNU takes any unambiguous prefix; no
+    other xargs long option starts with r)."""
     reps = set()
     for j, w in enumerate(words):
-        if w.startswith("--r"):
+        if w.startswith("--r") and "I" in letters:
             name, eq, val = w.partition("=")
             reps.add(val if eq else "{}")
         elif w.startswith("-") and not w.startswith("--"):
             for k, c in enumerate(w[1:], 2):
-                if c in "IJ":
+                if c in letters:
                     reps.add(w[k:] or (words[j + 1] if j + 1 < len(words) else ""))
-                elif c == "i":
+                elif c == "i" and "I" in letters:
                     reps.add(w[k:] or "{}")
     return reps
 
@@ -1182,8 +1190,8 @@ def unresolved_blocks(raw, rargv, spec):
     # a replace string in any other word before the command (a wrapper, its options, env -S): xargs may rewrite it
     wrapped = any(r and r in w for j, w in enumerate(after) if j not in sources for r in reps)
     # a replace string inside the command word: input words choose the command, so nothing about it is known
-    if any(xargs) and (xargs_unsafe(name, rargv, reps) or wrapped or replace and (not reps or any(
-            not r or r in rargv[0].translate(_unhide) for r in reps))):
+    if any(xargs) and (xargs_unsafe(name, rargv, reps, xargs_replstrs(after, "J")) or wrapped or replace and (
+            not reps or any(not r or r in rargv[0].translate(_unhide) for r in reps))):
         return (f"`xargs {name}`: xargs appends arguments the guard cannot see, so it cannot check the command; "
                 "use `find ... -exec` or name the arguments")
     words = []
@@ -1480,7 +1488,7 @@ def log_event(entry, cmd, cwd):
 
 # one word of a command, quoted or not, with nothing for the shell to expand, chain, redirect or comment out
 # (a # inside a word is plain text); a backslash outside single quotes is not read, so the normal rules decide
-PLAIN_WORD = r"""(?!#)(?:[A-Za-z0-9_./:@%+,=#-]|'[^'\n]*'|"[^"$`\\\n]*")+"""
+PLAIN_WORD = r"""(?!#)(?:[A-Za-z0-9_./:@%+,=#-]|'[^']*'|"[^"$`\\]*")+"""
 
 
 def allowed_forms():

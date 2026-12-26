@@ -76,14 +76,22 @@ BLOCKED = [
     "echo run | xargs doppler -c my-config", "echo a | xargs doppler r?n", "echo a | xargs doppler $SUB",
     "echo a | xargs env doppler run", "echo a | xargs -I{} doppler run -- {}", "echo a | xargs -I{} doppler {} -- id",
     "echo a | xargs -I{} doppler r{} -- id", "echo a | xargs -I{} doppler 'r{}' -- id", "echo un | xargs -I'|' doppler 'r|' -- id",
-"echo a | xargs -I{} doppler --conf{} secrets run -- id",
+    "echo a | xargs -I{} doppler --conf{} secrets run -- id",
     "echo a | xargs -I{} doppler -p{} secrets run -- id", "echo a | xargs -I{} doppler run --help {} -- git reset --hard",
     "echo run | xargs doppler --unknown secrets", "echo a | xargs -I{} doppler --unknown secrets {} -- id",
     # the command word itself is not known to be doppler
     "doppler@$VERSION run -- echo hi", "doppler@3.? run -- echo hi", "doppler@{3,4} run -- echo hi", "npx doppler@$VERSION run -- git reset --hard",
     "echo 3 | xargs -I{} doppler@{} run -- echo hi",
     # an unknown option: a glob that may name a guarded command is still read as one
-    "doppler run --unknown [g]it reset --hard",
+    "doppler run --unknown [g]it reset --hard", "doppler run --unknown -- /bin/[b]ash -c 'git reset --hard'",
+    "doppler run --unknown /bin/[b]ash -c 'git reset --hard'", "doppler run --unknown x /usr/bin/{env,x} -S 'git reset --hard'",
+    # --help=false starts the command, so it is read as without it
+    "doppler run --help=false -- [b]ash -c 'echo ok'", "doppler run -h=F -- git reset --hard",
+    "doppler run --help=$X -- git reset --hard", "doppler run --help={true,false} -- git reset --hard",
+    "doppler run --help {--help=false,--silent} -- git reset --hard",
+    # xargs -J puts several words in place of one: the second may be `run`
+    "printf 'x run' | xargs -J{} doppler -p '{}' bash -c 'echo ok'", "printf 'x run' | xargs -J % doppler --project % secrets -- id",
+    "printf 'x run' | xargs -0J% doppler -p % secrets get NAME",
     # nothing doppler wraps earns the read-only `railway run` exemption, nor moves this shell's directory
     "railway run -e production -- doppler run -- curl -s https://api.example.com/x",
     "railway run -e production -- bash -c 'doppler run -- curl -s https://api.example.com/x'",
@@ -100,7 +108,8 @@ ALLOWED = [
     "doppler run --help", "doppler --version", "doppler -- secrets", "doppler run -- npm test -- --watch=false", "doppler run npm test",
     "doppler run --command 'npm test && npm run lint'", "echo doppler run",
     # no command to start
-    "doppler run", "doppler run -p x", "doppler run --help -- git reset --hard", "echo a | xargs doppler secrets get",
+    "doppler run", "doppler run -p x", "doppler run --help -- git reset --hard", "doppler run --help=true -- git reset --hard",
+    "doppler run --help=false --help -- git reset --hard", "echo a | xargs doppler secrets get",
     # doppler as an argument of a package command, which npx_script also reads as a command
     "npx cowsay doppler run", "npx -y cowsay doppler run", "bunx cowsay doppler run", "npm exec -- echo doppler run",
     "npm x cowsay -- doppler run", "npm run x -- doppler run", "npx prettier doppler run --write",
@@ -113,7 +122,8 @@ ALLOWED = [
     "doppler run --help=false -- echo '[status]'", "env echo doppler run --write 'src/[ab].ts'", "doppler run --u -- echo '*.ts'",
     # xargs input that is only an argument of another subcommand
     "printf NAME | xargs -I{} doppler secrets get '{}'", "echo a | xargs -I{} doppler -p {} secrets get NAME",
-    "echo a | xargs -I{} doppler --project={} secrets get NAME",
+    "echo a | xargs -I{} doppler --project={} secrets get NAME", "echo a b | xargs -J% doppler -p x secrets get %",
+    "echo a | xargs -J% doppler --project=% secrets get NAME",
 ]
 
 
@@ -188,6 +198,14 @@ def test_hash_inside_a_word_is_text_and_at_its_start_a_comment(tmp_path):
     guard, _ = install(tmp_path, json.dumps([["doppler", "run", "--", "railway", "up", "issue#479"], ["doppler", "run", "--", "railway", "up"]]))
     codes = [guard.decide("doppler run -- railway up" + end, WT)[0] for end in (" issue#479", " 'issue#479'", "", " #479", "#479")]
     assert codes == [0, 0, 0, 2, 2]
+
+
+def test_newline_inside_a_quoted_word_is_text(tmp_path):
+    text = "printf one\nrailway config plan"
+    guard, _ = install(tmp_path, json.dumps([["doppler", "run", "--command", text]]))
+    codes = [guard.decide("doppler run --command " + word, WT)[0]
+             for word in (f"'{text}'", f'"{text}"', f"'{text}\n'", text, f"'{text}'\nid")]
+    assert codes == [0, 0, 2, 2, 2]
 
 
 def test_setting_never_allows_a_bare_command(configured):
