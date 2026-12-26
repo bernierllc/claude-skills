@@ -212,11 +212,21 @@ def readings(words, may_run=may_name_strict):
     return [words[k:] for k, w in enumerate(words) if not w.startswith("-") and may_run(w)]
 
 
+GUESS = "\uE0FE"  # in front of a command word that npx_script read out of another command's arguments
+
+
 def npx_script(argv):
     """One script holding every way npx could read its words: the readings, then the -c / --call script.
     Over-reading is the fail-closed choice. The commands are shlex-quoted, and the call script goes last, so an
-    unclosed quote or trailing backslash in it cannot swallow a command line."""
-    lines = [shlex.join([npx_bin(w)] + rest) for w, *rest in readings(argv)]
+    unclosed quote or trailing backslash in it cannot swallow a command line. A doppler word after the one that
+    surely is the command (`npx -y echo doppler ...`) is marked GUESS."""
+    sure = next((k for k, w in enumerate(argv) if not w.startswith("-") and (
+        k == 0 or argv[k - 1] in ("--", "-y", "--yes") or not argv[k - 1].startswith("-"))), len(argv))
+    lines = []
+    for w, *rest in readings(argv):
+        w = npx_bin(w)
+        guess = tool_name(w) == "doppler" and len(argv) - len(rest) - 1 > sure
+        lines.append(shlex.join([GUESS + w if guess else w] + rest))
     return "\n".join(lines + npx_calls(argv))
 
 
@@ -241,9 +251,28 @@ DOPPLER_BOOLS = {"--fallback-only", "--fallback-readonly", "--forward-signals", 
 RUNNERS = (*SHELLS, *WRAPPERS, "npm", "eval", "curl", "doppler", "find")
 # doppler runs a --command value with $SHELL, and the guard cannot read these
 FOREIGN_SHELLS = ("/fish", "/csh", "/tcsh")
-# one of them set by name on the doppler command itself: `SHELL=/usr/bin/fish doppler run ...`, `env SHELL=... doppler`
-FOREIGN_SET = re.compile(r"\bSHELL=[^\s;&|()]*/(?:fish|t?csh)[ \t][^;&|()\n]*\bdoppler\s")
-_foreign_shell = False  # set by check() at depth 0 for the whole command, like _config_written
+_foreign_shell = False  # set by check(): some command here names one of them for doppler, see foreign_shell
+
+
+def foreign_shell(cmd):
+    """True when a simple command in cmd sets SHELL to one of FOREIGN_SHELLS, in front of its command word or as an
+    argument of a wrapper (`env SHELL=/bin/fish doppler ...`), and then names doppler and --command."""
+    words = []
+    for t in (_shell_tokens(_strip(cmd)) or [] if _shell_tokens and _strip else []) + [";"]:
+        if t and set(t) - set(";&|()\n"):
+            words.append(t)
+            continue
+        rest = _pr_guard.drop_leading_prefixes(words) if words else []
+        front = len(words) - len(rest)
+        if rest and os.path.basename(rest[0]) in WRAPPERS:
+            words = " ".join(words).split()  # env -S 'SHELL=... doppler run'
+            front = len(words)
+        k = max((k for k, w in enumerate(words[:front]) if w.startswith("SHELL=")), default=None)
+        if k is not None and words[k].endswith(FOREIGN_SHELLS) and re.search(
+                r"\bdoppler\s.*--command", " ".join(words[k + 1:]), re.S):
+            return True
+        words = []
+    return False
 
 
 def may_be_run(w):
@@ -254,7 +283,7 @@ def may_be_run(w):
 
 
 def brace_words(w):
-    """The words bash makes of w's braces, a sequence (`{1..3}`) as `*`. Too many words are one `*`: any word."""
+    """The words bash makes of w's braces, in order, a sequence (`{1..3}`) as `*`. Too many are one `*`: any word."""
     todo, done = [w], []
     while todo:
         if len(todo) + len(done) > 64:
@@ -265,7 +294,7 @@ def brace_words(w):
             todo += [w[:m.start()] + a + w[m.end():] for a in (m[0][1:-1].split(",") if "," in m[0] else "*")]
         else:
             done.append(w)
-    return done
+    return done[::-1]
 
 
 def may_run(w):
@@ -335,9 +364,12 @@ def doppler_child(argv):
         raise ValueError("`doppler run --command` under a SHELL that is not sh-like (fish, csh); "
                          "use `doppler run -- <command>`")
     if unknown:
-        lines = [argv[k:] for k in starts if may_run(argv[k])] + readings(words, may_run)
-        if split := next((x[0] for x in lines if BRACE.search(x[0])), None):  # the parser cuts it at a slash
-            raise ValueError(f"cannot tell which command `{split}` runs")
+        lines = []
+        for w, *rest in [argv[k:] for k in starts if may_run(argv[k])] + readings(words, may_run):
+            made = brace_words(w)  # unquoted, `x{a,/git} status` is `xa x/git status`
+            if len(made) > 1 and any(GLOB.search(x) or expands(x) for x in made) or made == ["*"] != [w]:
+                raise ValueError(f"cannot tell which command `{w}` runs")
+            lines += [made[k:] + rest for k, x in enumerate(made) if len(made) == 1 or may_name(x, RUNNERS)]
         lines += [["sh", "-c", s] for s in scripts]  # each on its own: an open heredoc in one would hide the next
         return ["sh", "-c", "\n".join(dict.fromkeys(shlex.join(x) for x in lines))]
     if idle:
@@ -1443,7 +1475,8 @@ def check(cmd, cwd, depth=0, waived=None):
         # every spelling the shell would run as git config
         texts = [(c, re.sub(r"\$(?=')|['\"\\]", "", c)) for c in (cmd, join_continuations(cmd))]
         _config_written = any(CONFIG_WRITE.search(t) for pair in texts for t in pair)
-        _foreign_shell = any(FOREIGN_SET.search(t) for pair in texts for t in pair)
+        _foreign_shell = False
+    _foreign_shell = _foreign_shell or foreign_shell(join_continuations(cmd))
     # A comment ending in a backslash: where the quoting can't be followed (a quoted heredoc fed to a shell,
     # `bash -c '...'`), whether that backslash joins the next line is unknown, so check both readings.
     unjoined = re.sub(r"(#[^\n]*)\\\n", r"\1\n", cmd)
@@ -1472,6 +1505,8 @@ def check(cmd, cwd, depth=0, waived=None):
             cwd, spec = None, True
             continue
         guess = spec and os.path.basename(raw[0].translate(_unhide)) not in WRAPPERS  # see unresolved_blocks
+        if raw[0].startswith(GUESS):
+            raw, guess = [raw[0][1:]] + raw[1:], True
         try:
             try:
                 actions = find_actions(unwrap(raw))

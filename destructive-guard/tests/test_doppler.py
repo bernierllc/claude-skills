@@ -105,6 +105,9 @@ BLOCKED = [
     # fish, csh or tcsh named on the doppler command itself: the guard cannot read the text
     "SHELL=/usr/bin/fish doppler run --command 'true; and git reset --hard'", "SHELL=/bin/fish doppler run --command 'npm test'",
     "env SHELL=/bin/tcsh doppler run --command 'npm test'", "SHELL='/bin/csh' doppler run --command 'npm test'",
+    "echo ok; SHELL=/bin/fish doppler run --command 'npm test'", "SHELL=/bin/fish bash -c \"doppler run --command 'npm test'\"",
+    "bash -c \"SHELL=/bin/fish doppler run --command 'npm test'\"", "bash <<EOF\nSHELL=/bin/fish doppler run --command 'npm test'\nEOF",
+    "env -S 'SHELL=/bin/fish doppler run' --command 'npm test'",
     # SHELL set another way: the text is still read, as sh
     "SHELL=/usr/bin/fish doppler run --command 'begin; git reset --hard; end'",
     "env -S 'SHELL=/bin/fish doppler run' --command 'if true; git reset --hard; end'",
@@ -113,6 +116,9 @@ BLOCKED = [
     "doppler run -hh=false --command 'cat <<EOF' --command 'git reset --hard\nEOF'",
     "doppler run --unknown --command \"echo '\" --command \"git reset --hard '\"",
     "doppler run --unknown --command 'echo ok #' --command 'git reset --hard'",
+    # a package runner's own command, or what may be it, is no guess; a guess the guard can read still counts
+    "npx doppler run --command 'echo \"unterminated'", "npx --cache x doppler run --command 'echo \"unterminated'",
+    "npm exec -- echo doppler run --command 'git reset --hard'", "npx -y echo doppler run --unknown -- git reset --hard",
     # behind a wrapper: the real command, and a guess the guard can read
     "sudo doppler run --command 'npm test' git status", "env echo doppler run --command 'git reset --hard'",
     "doppler run -p {x,}--help=false --help -- git reset --hard", "doppler run -p r{/x,un} -- git reset --hard",
@@ -120,6 +126,7 @@ BLOCKED = [
     "doppler run -p y{a,/bash} -c 'git reset --hard'", "doppler run -p x{a,b/{c,git}} reset --hard",
     "doppler -p {x,ru{n,m}} secrets run -- git reset --hard", "doppler run -p {a..c} -- git reset --hard",
     "doppler run -p x{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,/bash} -c 'git reset --hard'",
+    "doppler run -p /tmp/{x,git} reset --hard", "doppler run -p /tmp/{x,git,reset} --hard", "doppler run -p {x,bash,-c} 'git reset --hard'",
 ]
 # not configured forms: the inner rules decide, exactly as for the bare command
 SAME_AS_BARE = [
@@ -152,8 +159,14 @@ ALLOWED = [
     "doppler run --command 'npm test' # SHELL=/bin/fish", "echo SHELL=/bin/fish; doppler run --command 'npm test'",
     "doppler run --command 'npm test'; env SHELL=/bin/fish true",
     "SHELL=/bin/zsh doppler run --command 'npm test'", "SHELL=/usr/bin/fish doppler run -- npm test",
+    "SHELL=/bin/fish doppler run -- npm test; doppler run --command 'npm test'",
+    "doppler run --command 'npm test' # not SHELL=/bin/fish doppler run --command 'npm test'",
+    "echo 'SHELL=/bin/fish doppler run --command x'; doppler run --command 'npm test'",
+    "SHELL=/bin/fish SHELL=/bin/bash doppler run --command 'npm test'",
     # only printed: a guess behind a wrapper that the guard cannot read is no block
     "env echo doppler run --command 'echo \"unterminated'", "env echo doppler run --command npm test", "sudo echo doppler run --unknown y{a,/git} status",
+    "npm exec -- echo doppler run --command 'echo \"unterminated'", "npx -y echo doppler run --command 'echo \"unterminated'",
+    "npx echo doppler run --command npm test",
     "doppler run --unknown --command 'npm test' --command 'cat <<EOF\nhi\nEOF'",
     "doppler run --command 'git reset --hard' --command 'echo ok'",  # doppler keeps the last one
     # xargs input that is only an argument of another subcommand
@@ -201,6 +214,13 @@ def test_exact_form_is_allowed_only_when_configured(cmd, configured):
 def test_inner_rules_decide_the_rest(cmd, configured):
     assert not configured.is_allowed_form(RUN + cmd)
     assert configured.decide(RUN + cmd, WT)[0] == G.decide(cmd, WT)[0] == 0
+
+
+@pytest.mark.parametrize("value", ["/tmp/{git,test}", "/tmp/{test,git}"])
+@pytest.mark.parametrize("option", ["--fallback '%s'", "--fallback='%s'", "--fallback %s"])
+def test_brace_path_that_makes_no_destructive_command_is_allowed(tmp_path, option, value):
+    # in a real directory: the guard looks up whether `git -- npm` could be an alias
+    assert G.decide(f"doppler run {option % value} -- npm test", str(tmp_path))[0] == 0
 
 
 @pytest.mark.parametrize("cmd", ALLOWED)
