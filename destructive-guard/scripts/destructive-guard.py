@@ -321,18 +321,20 @@ def drop_redirects(text, bash=False):
     def bare(m):
         out = redirection.sub(" ", m[0])
         rest = [re.sub(r"['\"\\]", "", t).partition("doppler") for t in (out, m[0])]
-        run = rest[0][1] and any(may_be_run(w) for r in rest for w in re.split(r"[\s<>]+", r[2]))
+        run = rest[0][1] and ("xargs" in rest[0][0]  # it may add the `run`
+                              or any(may_be_run(w) for r in rest for w in re.split(r"[\s<>]+", r[2])))
         return out if run else m[0]
     return simple.sub(bare, text)
 
 
 def doppler_words(argv):
     """Read argv (doppler first) as doppler does, its options anywhere before `--`: (words, starts, scripts, idle,
-    unknown). words is the subcommand and what follows it, without doppler's options; starts, the index in argv of
+    unknown, split). words is the subcommand and what follows it, without doppler's options; starts, the index in argv of
     each word that may begin a command; scripts, the --command values. idle: doppler surely starts no command
     (another subcommand, or --help that no expansion could cancel). unknown: an option the guard does not know, or an
-    option value that may_split."""
-    words, starts, scripts, helped, loose, unknown, i = [], [], [], False, False, False, 1
+    option value that may_split into more than plain words. split: the index of each value that may_split into plain
+    words, no option and no `run` among them; unquoted, the command could begin inside it, and nowhere else new."""
+    words, starts, scripts, split, helped, loose, unknown, i = [], [], [], [], False, False, False, 1
     while i < len(argv):
         w = argv[i]
         name, eq, val = w.partition("=")
@@ -345,7 +347,7 @@ def doppler_words(argv):
             words.append(w)
             starts.append(i - 1)
             if len(words) == 1 and not (loose or unknown or may_be_run(w)):
-                return words, starts, scripts, True, False
+                return words, starts, scripts, True, False, []
         elif name in ("-h", "--help"):  # the last one counts, and --help=false starts the command after all
             helped = not eq or val in ("1", "t", "T", "true", "TRUE", "True")
         elif w in DOPPLER_VALUES:
@@ -355,8 +357,9 @@ def doppler_words(argv):
             if not re.search(r"\s", val):  # unquoted, a glob may hold `run` like an expansion
                 loose = loose or bool(GLOB.search(val))
                 if may_split(val):
-                    unknown = True
-                    starts.append(i)
+                    split.append(i)
+                    unknown = unknown or any(not x or x[0] == "-" or GLOB.search(x) or expands(x) or may_be_run(x)
+                                             for x in brace_words(val))
             i += 1
         elif eq and name in DOPPLER_VALUES:
             if name == "--command":
@@ -365,7 +368,7 @@ def doppler_words(argv):
             unknown = True
         loose = loose or expands(w) or expands(val)  # unquoted, it may hold `run` or an option
     loose = loose or any(BRACE.search(w) for w in argv[:i])  # `{--help=false,--silent}` holds an option
-    return words, starts, scripts, helped and not loose, unknown
+    return words, starts, scripts, helped and not loose, unknown, split
 
 
 def doppler_child(argv):
@@ -374,13 +377,13 @@ def doppler_child(argv):
     reading, as for npx: each word as the command, with the words after it."""
     if not any(may_be_run(w) for w in argv[1:]):
         return None
-    words, starts, scripts, idle, unknown = doppler_words(argv)
+    words, starts, scripts, idle, unknown, split = doppler_words(argv)
     if scripts and not idle and os.environ.get("SHELL", "").endswith(FOREIGN_SHELLS):
         raise ValueError("`doppler run --command` under a SHELL that is not sh-like (fish, csh); "
                          "use `doppler run -- <command>`")
     if unknown:
         lines = []
-        for w, *rest in [argv[k:] for k in starts if may_run(argv[k])] + readings(words, may_run):
+        for w, *rest in [argv[k:] for k in starts + split if may_run(argv[k])] + readings(words, may_run):
             made = brace_words(w)  # unquoted, `x{a,/git} status` is `xa x/git status`
             if len(made) > 1 and any(GLOB.search(x) or expands(x) for x in made) or made == ["*"] != [w]:
                 raise ValueError(f"cannot tell which command `{w}` runs")
@@ -392,7 +395,11 @@ def doppler_child(argv):
     command = words[1:] if words[:1] == ["run"] else words  # not run: an expansion in front may hold it
     if scripts and command:  # of several --command values, doppler keeps the last
         raise ValueError("`doppler run`: a --command and a command; run one at a time")
-    return ["sh", "-c", scripts[-1]] if scripts else command
+    command = ["sh", "-c", scripts[-1]] if scripts else command
+    # unquoted, the first word of `x{a,/git}` is the option's value and a later one may be the command
+    lines = [made[k:] + argv[j + 1:] for j in split for made in [brace_words(argv[j])]
+             for k in range(1, len(made)) if may_name(made[k], RUNNERS)]
+    return ["sh", "-c", "\n".join(shlex.join(x) for x in [command] + lines)] if lines else command
 
 
 def unwrap(argv, doppler=True):
@@ -1191,8 +1198,8 @@ def xargs_unsafe(name, rargv, reps=(), spread=()):
     that cannot recurse (no -r before a `--`, after which appended words are only paths), git subcommands no rule
     decides, and doppler when it surely starts no command."""
     if name == "doppler":
-        words, starts, _, _, unknown = doppler_words(rargv)
-        if unknown or all(may_be_run(w) for w in words[:1]):  # `run` with no command yet, or no sure subcommand
+        words, starts, _, _, unknown, split = doppler_words(rargv)
+        if unknown or split or all(may_be_run(w) for w in words[:1]):  # `run` with no command yet, or no sure subcommand
             return True
         # input inside the subcommand, or inside an option's name before it (`--conf{} secrets run`), may make it `run`
         # and so may the second of several words put in place of an option's value (`-J% doppler -p % secrets`)
@@ -1259,7 +1266,7 @@ def without_scripts(raw):
                           if before != "--command" and not w.startswith("--command=")]
 
 
-def unresolved_blocks(raw, rargv, spec):
+def unresolved_blocks(raw, rargv, spec, doppler=True):
     """A block when a command word, or a word that decides one of the rules, is an expansion the guard cannot read.
 
     raw is the segment as parsed, rargv the same words after unwrap(); spec marks a segment behind a wrapper. There
@@ -1286,7 +1293,8 @@ def unresolved_blocks(raw, rargv, spec):
     # a replace string in any other word before the command (a wrapper, its options, env -S): xargs may rewrite it
     wrapped = any(r and r in w for j, w in enumerate(after) if j not in sources for r in reps)
     # a replace string inside the command word: input words choose the command, so nothing about it is known
-    if any(xargs) and (xargs_unsafe(name, rargv, reps, xargs_replstrs(after, "J")) or wrapped or replace and (
+    unsafe = (doppler or name != "doppler") and xargs_unsafe(name, rargv, reps, xargs_replstrs(after, "J"))
+    if any(xargs) and (unsafe or wrapped or replace and (
             not reps or any(not r or r in rargv[0].translate(_unhide) for r in reps))):
         return (f"`xargs {name}`: xargs appends arguments the guard cannot see, so it cannot check the command; "
                 "use `find ... -exec` or name the arguments")
@@ -1559,7 +1567,7 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None):
             if not rargv:
                 continue
             wd = cwd if here else None
-            why = unresolved_blocks(raw, rargv, spec)
+            why = unresolved_blocks(raw, rargv, spec, doppler)
             if why:
                 return why
             argv = [w.translate(_unhide) for w in rargv]

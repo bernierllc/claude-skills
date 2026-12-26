@@ -372,6 +372,10 @@ def test_every_redirection_operator_in_every_place(cmd, op, script, code):
     ("doppler run -- xargs sh", 2),
     ("'>x' git reset --hard", 2), ("doppler run -- git > out reset --hard", 2),
     ("> doppler", 0), ("env > doppler", 0), ("doppler run -- echo '>' out", 0),
+    # as written, the target is no command yet: only the reading without it decides what xargs may add to
+    ("xargs doppler run -- echo hello > out", 0), ("xargs > out doppler run -- echo hello", 0),
+    ("xargs doppler run -- git reset > out", 2), ("xargs doppler run > out", 2), ("xargs doppler > out", 2),
+    ("xargs doppler secrets get > out", 0),
 ])
 def test_redirection_around_a_command(tmp_path, cmd, code):
     assert G.decide(cmd, str(tmp_path))[0] == code  # a real directory: git looks up aliases there
@@ -398,3 +402,18 @@ def test_hook_reads_the_setting(tmp_path):
                             capture_output=True, text=True).returncode
              for cmd in (CONFIGURED[0], CONFIGURED[0] + "; id", RUN + "git reset --hard")]
     assert codes == [0, 2, 2]
+
+
+@pytest.mark.parametrize("cmd, code", [
+    # quoted, the value is one file name; unquoted, a word after the first may be the command, and no later word may
+    ("doppler run --fallback 'git{,s}' -- echo '*'", 0), ("doppler run --fallback='git{,s}' -- echo '*'", 0),
+    ("doppler run --fallback 'git{,s}' --command 'echo \"*\"'", 0), ("doppler run --fallback git{,s} -- npm test", 0),
+    ("doppler run --fallback y{a,/git} reset --hard", 2), ("doppler run --fallback 'git{,s}' -- git reset --hard", 2),
+    ("doppler run --fallback y{a,/env} git reset --hard", 2), ("doppler run -p a{b,/git} -c c{d,e} reset --hard", 2),
+    ("doppler run --fallback y{a,/git} -p a{b,/rm} -rf /", 2),
+    # an option, `run` or nothing among the words moves the command further: every word may be it
+    ("doppler run --fallback y{a,/git}{,x} -- npm test", 0), ("doppler --fallback {x,run} git reset --hard", 2),
+    ("doppler run --fallback {x,--fallback} -- y git reset --hard", 2), ("doppler run --fallback {,git} -- reset --hard", 2),
+])
+def test_brace_value_of_plain_words(tmp_path, cmd, code):
+    assert G.decide(cmd, str(tmp_path))[0] == code
