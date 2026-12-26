@@ -237,8 +237,10 @@ DOPPLER_BOOLS = {"--fallback-only", "--fallback-readonly", "--forward-signals", 
                  "--print-config", "--silent", "--silent-exit"}
 # commands that run what their arguments say: behind an unknown doppler option, a glob that may name one is read too
 RUNNERS = (*SHELLS, *WRAPPERS, "npm", "eval", "curl", "doppler", "find")
-# doppler runs a --command value with $SHELL, and the guard cannot read these shells; a value it cannot see counts
-FOREIGN_SHELL = re.compile(r"\bSHELL=[^\s;&|()]*(?:fish|csh|[$`*?{])")
+# doppler runs a --command value with $SHELL, and the guard cannot read fish or csh: every assignment to SHELL in the
+# command must be a plain path to another shell
+SHELL_SET = re.compile(r"\bSHELL\+?=")
+SHELL_PLAIN = re.compile(r"""\bSHELL=(["']?)[\w./-]*(?<!/fish)(?<!/csh)(?<!/tcsh)\1(?=[\s;&|)]|$)""")
 _foreign_shell = False  # set by check() at depth 0, from the environment and the whole command
 
 
@@ -249,13 +251,18 @@ def may_be_run(w):
         "run", re.sub(r"\{.*\}|\[.*\]", "*", lit))
 
 
+def brace_glob(w):
+    """w with its braces as `*`, and with a slash inside them also what is in front: `c{a,/git}` may name any command."""
+    return re.sub(r"^.*\{.*/.*\}|\{.*\}", "*", w)
+
+
 def may_split(val):
     """True for a brace value that, unquoted, could put `run`, an option or a guarded command after itself. Not for
     `cache{old,new}.json`: quoted or not, reading it as one value misses nothing."""
     if not BRACE.search(val):
         return False
-    pat = re.sub(r"\{.*\}", "*", val)
-    return (pat[0] in "-*?[" or bool(re.search(r"\{.*/.*\}", val)) or expands(val) or may_be_run(pat)
+    pat = brace_glob(val)
+    return (bool(re.match(r"(?:\{.*[{,}])?[-*?\[]", val)) or expands(val) or may_be_run(pat)
             or may_name_strict(pat, RUNNERS))
 
 
@@ -312,9 +319,9 @@ def doppler_child(argv):
         raise ValueError("`doppler run --command` under a SHELL that is not sh-like (fish, csh); "
                          "use `doppler run -- <command>`")
     if unknown:
-        lines = [argv[k:] for k in starts if may_name_strict(re.sub(r"\{.*\}", "*", argv[k]), RUNNERS)]
+        lines = [argv[k:] for k in starts if may_name_strict(brace_glob(argv[k]), RUNNERS)]
         lines += readings(words, RUNNERS)
-        return ["sh", "-c", "\n".join([shlex.join(x) for x in lines] + scripts)]
+        return ["sh", "-c", "\n".join([*dict.fromkeys(shlex.join(x) for x in lines), *scripts])]
     if idle:
         return None
     command = words[1:] if words[:1] == ["run"] else words  # not run: an expansion in front may hold it
@@ -1413,10 +1420,10 @@ def check(cmd, cwd, depth=0, waived=None):
         # quotes and backslashes removed too: `git con"fig"` is `git config` once the shell has read it
         # and continuations joined: nested commands are checked before any segment, so this text check must see
         # every spelling the shell would run as git config
-        texts = [t for c in (cmd, join_continuations(cmd)) for t in (c, re.sub(r"\$(?=')|['\"\\]", "", c))]
-        _config_written = any(CONFIG_WRITE.search(t) for t in texts)
-        _foreign_shell = (os.environ.get("SHELL", "").endswith(("fish", "csh"))
-                          or any(FOREIGN_SHELL.search(t) for t in texts))
+        texts = [(c, re.sub(r"\$(?=')|['\"\\]", "", c)) for c in (cmd, join_continuations(cmd))]
+        _config_written = any(CONFIG_WRITE.search(t) for pair in texts for t in pair)
+        _foreign_shell = (os.environ.get("SHELL", "").endswith(("/fish", "/csh", "/tcsh"))
+                          or any(len(SHELL_SET.findall(bare)) != len(SHELL_PLAIN.findall(c)) for c, bare in texts))
     # A comment ending in a backslash: where the quoting can't be followed (a quoted heredoc fed to a shell,
     # `bash -c '...'`), whether that backslash joins the next line is unknown, so check both readings.
     unjoined = re.sub(r"(#[^\n]*)\\\n", r"\1\n", cmd)

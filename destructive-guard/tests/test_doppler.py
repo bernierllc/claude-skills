@@ -105,6 +105,9 @@ BLOCKED = [
     # doppler runs --command with $SHELL, and these are not sh
     "SHELL=/usr/bin/fish doppler run --command 'npm test'", "export SHELL=$(which fish); doppler run --command 'npm test'",
     "env \"SHELL\"=/bin/tcsh doppler run --unknown --command 'npm test'",
+    "SHELL='/opt/my tools/bin/fish' doppler run --command 'npm test'", "SHELL=/bin/zsh; SHELL=$X doppler run --command 'npm test'",
+    "env \"SHELL\"='/opt/my tools/bin/fish' doppler run --command 'npm test'", "SHELL=/bin/'fish' doppler run --command 'npm test'",
+    "doppler run -p {x,}--help=false --help -- git reset --hard", "doppler run -p r{/x,un} -- git reset --hard",
     "SHELL=/bin/csh bash -c \"doppler run --command 'npm test'\"",
 ]
 # not configured forms: the inner rules decide, exactly as for the bare command
@@ -131,6 +134,8 @@ ALLOWED = [
     "doppler run -p $P -c $C -- npm test", "doppler -c $ENV secrets get $NAME",
     "doppler run --help=false -- echo '[status]'", "env echo doppler run --write 'src/[ab].ts'", "doppler run --u -- echo '*.ts'",
     "doppler run --fallback 'cache[1].json' -- echo '$NAME'", "doppler run --fallback 'cache{old,new}.json' -- echo '$NAME'",
+    "doppler run --fallback 'cache{old/a,new/b}.json' -- echo '$NAME'", "doppler run --fallback '{old,new}/c.json' -- echo '$NAME'",
+    "SHELL=/opt/fish-tools/bin/bash doppler run --command 'npm test'", "SHELL='/bin/bash' doppler run --command 'npm test'",
     "SHELL=/bin/zsh doppler run --command 'npm test'", "SHELL=/usr/bin/fish doppler run -- npm test",
     "doppler run --command 'git reset --hard' --command 'echo ok'",  # doppler keeps the last one
     # xargs input that is only an argument of another subcommand
