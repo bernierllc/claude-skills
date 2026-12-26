@@ -1,7 +1,7 @@
 ---
 name: pr-merge-flow
 description: Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's traffic cop (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.
-version: 1.11.5
+version: 1.11.6
 author: Bernier LLC
 ---
 
@@ -24,7 +24,8 @@ rebuild. This skill stops that.
    - A base change to CI config or `.gitignore` is **not** a reason to sync: the PR picks
      up the new workflow on its next push anyway.
 2. **Hand the merge to the traffic cop.** When the review loop is done, the repo's
-   `Traffic Cop · <repo>` thread merges after a live recheck of reviews and threads:
+   `Project Manager · <repo>` thread (an older thread may still be titled
+   `Traffic Cop · <repo>`; search both) merges after a live recheck of reviews and threads:
    `gh pr merge <n> --squash --match-head-commit <sha>` (`--merge` for long-lived-branch promotions, e.g.
    staging → main). Never `--auto` or `--admin`: Review Gate does not re-run on late
    review or thread events, so auto-merge can land a PR a late P2 should have stopped.
