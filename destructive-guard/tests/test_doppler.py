@@ -401,7 +401,8 @@ def test_block_message_never_shows_a_doppler_token(tmp_path, cmd):
     "doppler run --token={0}>out -- '{0}'$X", "doppler run --token>out {0} -- '{0}'$X",
     "doppler run -t>out {0} -- '{0}'$X", "doppler run --token 2>&1 {0} -- '{0}'$X",
     "doppler run --token &>out {0} -- '{0}'$X", "doppler run --token \\\n>out {0} -- '{0}'$X",
-    "DOPPLER_TOKEN={0}>out doppler run -- '{0}'$X", "doppler run '--token' >'a b' '{0}' -- '{0}'$X",
+    "DOPPLER_TOKEN={0}>out doppler run -- '{0}'$X",
+    "doppler run --token >! out {0} -- '{0}'$X", "doppler run --token &>| out {0} -- '{0}'$X", "doppler run '--token' >'a b' '{0}' -- '{0}'$X",
 ])
 def test_a_token_next_to_a_redirection_is_redacted(words, token):
     code, why, _ = G.decide(words.format(token), WT)
@@ -508,7 +509,9 @@ def test_redirection_is_told_from_a_quoted_argument(cmd, script, code):
 
 
 @pytest.mark.parametrize("script, code", [("npm test", 0), ("git reset --hard", 2)])
-@pytest.mark.parametrize("op", [">", ">>", "2>", "&>", "&>>", ">|", "2>|", ">&", "<", "<>", "<<<", "{fd}>"])
+@pytest.mark.parametrize("op", [">", ">>", "2>", "&>", "&>>", ">|", "2>|", ">&", "<", "<>", "<<<", "{fd}>",
+                                # zsh only
+                                "&>|", "&>>|", ">&|", ">>&", ">>&|", ">!", ">>!", "&>!", "&>>!", ">&!", ">>&!"])
 @pytest.mark.parametrize("cmd", [
     "OP doppler run --command '%s'", "doppler OP run --command '%s'", "doppler run --command OP '%s'",
     "doppler run --command '%s' OP", "doppler run OP -- %s", "doppler run -- %s OP", "doppler run -p OP a -- %s",
@@ -516,6 +519,8 @@ def test_redirection_is_told_from_a_quoted_argument(cmd, script, code):
 ])
 def test_every_redirection_operator_in_every_place(cmd, op, script, code):
     for target in ("out", " 'a > b'", " doppler", " run"):
+        if op.endswith("!") and target[0] == " " and not code:
+            continue  # outside zsh the file is `!` and the target a word too many, which may block
         assert G.decide(cmd.replace("OP", op + target) % script, WT)[0] == code, target
 
 
@@ -545,6 +550,10 @@ def test_every_redirection_operator_in_every_place(cmd, op, script, code):
     # a file the command writes may be git's config, whichever command follows
     ("doppler run -- cat x &> .git/config; git reviewalias", 2), ("doppler run -- cat x &> out; git reviewalias", 0),
     ("doppler run -- cat x &> .git/config; doppler run -- git reviewalias", 2),
+    # a config command that only a redirection's target puts next to the word doppler counts as without the word
+    ("git &>doppler.log config --get user.name; git reviewalias", 0),
+    ("git &>other.log config --get user.name; git reviewalias", 0),
+    ("doppler run -- git &>x config --get user.name; git reviewalias", 2),
     # doppler as an argument: the redirection hides from the guard what it hides without the word, no more
     ("git >out clean -fd -- doppler run", 0), ("git >out reset --hard doppler run", 0),
     ("git clean -fd -- doppler run", 2), ("doppler run -- git >out clean -fd", 2),
@@ -560,6 +569,7 @@ def test_redirection_around_a_command(tmp_path, cmd, code):
 
 
 @pytest.mark.parametrize("cmd, code", [
+    ("env watch --exec --no-linewrap true doppler run --command 'echo \"unterminated' > out", 0),
     # only printed: a script the guard cannot read is no block
     ("npm exec -- echo doppler run --command 'bash -c'", 0), ("env echo doppler run --command 'bash -c' > out", 0),
     ("npm exec -- echo doppler run --command='$X'", 0), ("npx -y echo doppler run --command='$X'", 0),

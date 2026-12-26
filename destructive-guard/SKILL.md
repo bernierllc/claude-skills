@@ -34,7 +34,7 @@ Some commands are safe only because of the Doppler config they run under: `railw
 ]
 ```
 
-The first two entries allow plan and apply; the third allows the `bash -c` spelling of plan only. Apply needs `--yes` because Railway refuses to apply without it when there is no terminal, as in an agent's shell. Railway then still refuses changes that remove resources unless `--confirm-destructive` is given too; leave that flag out of an entry.
+The first two entries allow plan and apply; the third allows the `bash -c` spelling of plan only. This apply form needs `--yes`: without it and without `--json`, Railway refuses to apply when there is no terminal, as in an agent's shell. Railway then still refuses changes that remove resources unless `--confirm-destructive` is given too; leave that flag out of an entry.
 
 - An entry matches the whole command, word for word. Another config or one more flag does not match, nor does a chained command, a pipe, a redirect, an expansion (in zsh, so is an unquoted `=` at the start of a word or right after `=` or `:`), a comment or any backslash outside single quotes; then the normal rules decide.
 - A quoted word is compared as text. In a `bash -c` entry the script is one such word: the entry allows exactly that script, whatever it does, so list only a script you would allow as a whole.

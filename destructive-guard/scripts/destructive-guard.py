@@ -329,17 +329,18 @@ def may_split(val):
 _FD = r"(?:(?<![^\s;&|()<>])(?:\d+|\{\w+\}))?"
 _DUP = r"(?<![^\s;&|()])\d*[<>]&(?:\d+-?|-)(?=[\s;&|()]|$)"
 _TARGET = r"""[ \t]*(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s;&|()<>'"\\])*"""
-_REDIRECT = rf"{_DUP}|(?:{_FD}(?:<<<|<<-?|<>|>>?\||[<>]&|>>|[<>])%s){_TARGET}"
-# (one simple command, one redirection in it), in sh, where `&>` ends the command, and in bash, where it does not
+_REDIRECT = rf"{_DUP}|{_FD}(?:%s<<<|<<-?|<>|>>?\||[<>]&|>>|[<>]){_TARGET}"
+# (one simple command, one redirection in it): in sh, where `&>` ends the command; with bash's `&>` and zsh's `&>|` and
+# `>>&`, which bash refuses; and with zsh's `>!`, which is a file named `!` in the others
 REDIRECTIONS = [(re.compile(rf"(?:{r}|[^;&|()\n])+", re.S), re.compile(r, re.S))
-                for r in (_REDIRECT % "", _REDIRECT % r"|(?<![&|])&>>?")]
+                for r in (_REDIRECT % "", _REDIRECT % r"(?<![&|])&>>?\|?|>>?&\|?|", _REDIRECT % r"(?<![&|])&>>?[|!]?|>>?&?[|!]?|")]
 
 
-def drop_redirects(text, bash=False):
+def drop_redirects(text, shell=0):
     """text, as the parser strips it (quoted operators hidden), without the redirections of each simple command that
     names doppler: one of them would hide where the command behind doppler begins. Other commands stay as they are.
-    bash: `&>` is a redirection too, instead of ending the command."""
-    simple, redirection = REDIRECTIONS[bash]
+    shell: which of REDIRECTIONS reads it."""
+    simple, redirection = REDIRECTIONS[shell]
     return simple.sub(lambda m: redirection.sub(" ", m[0]) if may_start_doppler(m[0]) else m[0], text)
 
 
@@ -1578,8 +1579,7 @@ FLAGS = {"env": ("i0v", "--ignore-environment", "--null", "--debug", "--list-sig
          "setsid": ("cfhVw", "--ctty", "--fork", "--wait", "--help", "--version"),
          "ionice": ("htV", "--ignore", "--help", "--version"), "caffeinate": ("dimsu",), "doas": ("Lns",),
          "command": ("pVv",), "exec": ("cl",),
-         "watch": ("bCcdeghprtvwx", "--beep", "--color", "--no-color", "--differences", "--errexit", "--chgexit", "--precise",
-                   "--no-rerun", "--no-title", "--no-wrap", "--exec", "--help", "--version")}
+         "watch": ("bCcdeghprtvwx", "--no-rerun", *WATCH_LONG)}
 
 
 def names_command(words):
@@ -1642,8 +1642,7 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None, anew=False):
         return why
     if doppler is None:
         text = _strip(cmd) if _strip else cmd
-        # `&>` is a redirection in bash and ends the command in sh: both readings
-        readings = {drop_redirects(text), drop_redirects(text, bash=True)} - {text}
+        readings = {drop_redirects(text, shell) for shell in range(len(REDIRECTIONS))} - {text}
         for t in readings:  # stripped text has no heredoc bodies left, so their `<<EOF` goes too
             why = check(re.sub(rf"(?<!<)<<-?(?!<){_TARGET}", " ", t).translate(_unhide), cwd, depth, waived, True, anew)
             if why:
@@ -1702,10 +1701,10 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None, anew=False):
             wd = cwd if here else None
             argv = [w.translate(_unhide) for w in rargv]
             name = tool_name(argv[0])
-            if CONFIG_WRITE.search(" ".join(argv)):  # the parsed words, for spellings the text check above misses
-                _config_written = True
             if behind and (rargv, here) in others and name not in ("doppler", "cd", "pushd", "popd"):
                 continue
+            if CONFIG_WRITE.search(" ".join(argv)):  # the parsed words, for spellings the text check above misses
+                _config_written = True
             why = unresolved_blocks(raw, rargv, spec, doppler) or (None if guess else glob_blocks(argv, wd))
             if why and not printed:
                 return Unreadable(why)
@@ -1756,7 +1755,7 @@ def redact(text, cmd):
     """text without the doppler tokens in cmd: a block reason may quote words of the command."""
     if not names_doppler(cmd):
         return text
-    texts = [t for c in (cmd, join_continuations(cmd)) for t in (c, REDIRECTIONS[1][1].sub(" ", c))]  # `--token >x T`
+    texts = [t for c in (cmd, join_continuations(cmd)) for t in (c, *(r.sub(" ", c) for _, r in REDIRECTIONS[1:]))]  # `--token >x T`
     found = {v for c in texts for t in (c, re.sub(r"['\"\\]", "", c)) for v in TOKEN.findall(t)}
     found |= {v for c in texts for v in re.findall(r"dp\.[a-z]+\.[\w.-]+", c)}  # the shape of one, wherever it is
     found |= {f(v) for v in found for f in (lambda v: re.sub(r"['\"\\]", "", v), lambda v: v.strip("'\""))}
