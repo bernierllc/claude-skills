@@ -357,7 +357,7 @@ def test_every_redirection_operator_in_every_place(cmd, op, script, code):
     # sh ends the command at `&>`: the words after the target are a command of their own there
     ("doppler run -- echo &> out git status", 0), ("doppler run -- echo &> out; git reset --hard", 2),
     # an output file is not the command, whatever its name
-    ("git >doppler reset --hard", 0), ("git > doppler status", 0), ("echo > doppler run", 0),
+    ("git >doppler reset --hard", 0), ("git > doppler status", 0), ("echo > doppler run", 0), ("echo 2>| doppler -x < \"$F x\"", 0),
     # a target may hold a command, and an expansion there is refused only where main refuses it
     ("doppler run -- npm test > >(git reset --hard)", 2), ("doppler run -- npm test > $(git reset --hard)", 2),
     ("doppler run -- npm test > $OUT", 0), ("doppler run --command 'npm test' &> $OUT", 0),
@@ -376,6 +376,18 @@ def test_every_redirection_operator_in_every_place(cmd, op, script, code):
     ("xargs doppler run -- echo hello > out", 0), ("xargs > out doppler run -- echo hello", 0),
     ("xargs doppler run -- git reset > out", 2), ("xargs doppler run > out", 2), ("xargs doppler > out", 2),
     ("xargs doppler secrets get > out", 0),
+    # a file the command writes may be git's config, whichever command follows
+    ("doppler run -- cat x &> .git/config; git reviewalias", 2), ("doppler run -- cat x &> out; git reviewalias", 0),
+    ("doppler run -- cat x &> .git/config; doppler run -- git reviewalias", 2),
+    # doppler as an argument: the redirection hides from the guard what it hides without the word, no more
+    ("git >out clean -fd -- doppler run", 0), ("git >out reset --hard doppler run", 0),
+    ("git clean -fd -- doppler run", 2), ("doppler run -- git >out clean -fd", 2),
+    ("cd >out /tmp && doppler run -- rm -rf x >out", 2),
+    # find starts doppler
+    ("find . -exec doppler run --command 'npm test' > out \\;", 0),
+    ("find . -exec doppler run --command 'git reset --hard' > out \\;", 2),
+    ("find . -exec doppler run -- git reset --hard > out \\;", 2),
+    ("find . > out -exec doppler run -- git reset --hard \\;", 2),
 ])
 def test_redirection_around_a_command(tmp_path, cmd, code):
     assert G.decide(cmd, str(tmp_path))[0] == code  # a real directory: git looks up aliases there
@@ -387,6 +399,11 @@ def test_redirection_around_a_command(tmp_path, cmd, code):
 ])
 def test_text_before_doppler_counts_for_a_wrapper_behind_it(tmp_path, before, cmd, code):
     assert G.decide(before + cmd, str(tmp_path))[0] == G.decide(before + "doppler run -- " + cmd, str(tmp_path))[0] == code
+
+
+@pytest.mark.parametrize("cmd, code", [("doppler -- -x", 0), ("xargs doppler -- -x", 0), ("xargs doppler --", 2)])
+def test_doppler_without_a_word_that_may_start_a_command(cmd, code):
+    assert G.decide(cmd, WT)[0] == code
 
 
 def test_setting_never_allows_a_bare_command(configured):
@@ -411,6 +428,9 @@ def test_hook_reads_the_setting(tmp_path):
     ("doppler run --fallback y{a,/git} reset --hard", 2), ("doppler run --fallback 'git{,s}' -- git reset --hard", 2),
     ("doppler run --fallback y{a,/env} git reset --hard", 2), ("doppler run -p a{b,/git} -c c{d,e} reset --hard", 2),
     ("doppler run --fallback y{a,/git} -p a{b,/rm} -rf /", 2),
+    # quoted, the value leaves only options behind it; unquoted, they belong to its last word
+    ("doppler run --fallback b{x,ash} -- -c 'npm test'", 0), ("doppler run --fallback b{x,ash} -- -c 'git reset --hard'", 2),
+    ("doppler run --fallback y{a,/git} -p a -- reset --hard", 2), ("doppler run --fallback y{a,/git} -p a -- status", 0),
     # an option, `run` or nothing among the words moves the command further: every word may be it
     ("doppler run --fallback y{a,/git}{,x} -- npm test", 0), ("doppler --fallback {x,run} git reset --hard", 2),
     ("doppler run --fallback {x,--fallback} -- y git reset --hard", 2), ("doppler run --fallback {,git} -- reset --hard", 2),

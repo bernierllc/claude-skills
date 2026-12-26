@@ -314,17 +314,11 @@ REDIRECTIONS = [(re.compile(rf"(?:{r}|[^;&|()\n])+", re.S), re.compile(r, re.S))
 
 def drop_redirects(text, bash=False):
     """text, as the parser strips it (quoted operators hidden), without the redirections of each simple command that
-    may run `doppler ... run`: one of them would hide where the command behind doppler begins. Other commands stay as
-    they are. bash: `&>` is a redirection too, instead of ending the command."""
+    names doppler: one of them would hide where the command behind doppler begins. Other commands stay as they are.
+    bash: `&>` is a redirection too, instead of ending the command."""
     simple, redirection = REDIRECTIONS[bash]
 
-    def bare(m):
-        out = redirection.sub(" ", m[0])
-        rest = [re.sub(r"['\"\\]", "", t).partition("doppler") for t in (out, m[0])]
-        run = rest[0][1] and ("xargs" in rest[0][0]  # it may add the `run`
-                              or any(may_be_run(w) for r in rest for w in re.split(r"[\s<>]+", r[2])))
-        return out if run else m[0]
-    return simple.sub(bare, text)
+    return simple.sub(lambda m: redirection.sub(" ", m[0]) if "doppler" in re.sub(r"['\"\\]", "", m[0]) else m[0], text)
 
 
 def doppler_words(argv):
@@ -397,9 +391,15 @@ def doppler_child(argv):
         raise ValueError("`doppler run`: a --command and a command; run one at a time")
     command = ["sh", "-c", scripts[-1]] if scripts else command
     # unquoted, the first word of `x{a,/git}` is the option's value and a later one may be the command
-    lines = [made[k:] + argv[j + 1:] for j in split for made in [brace_words(argv[j])]
-             for k in range(1, len(made)) if may_name(made[k], RUNNERS)]
-    return ["sh", "-c", "\n".join(shlex.join(x) for x in [command] + lines)] if lines else command
+    # (with every word after it, and as doppler passes them on, without its own options)
+    lines = [made[k:] + rest for j in split for made in [brace_words(argv[j])]
+             for k in range(1, len(made)) if may_name(made[k], RUNNERS)
+             for rest in (argv[j + 1:], doppler_words(["doppler", "run"] + argv[j + 1:])[0][1:])]
+    if not lines:
+        return command
+    if not command[:1] or command[0].startswith("-"):  # quoted, the value leaves no command, only options for one
+        command = []
+    return ["sh", "-c", "\n".join(shlex.join(x) for x in [command] + lines if x)]
 
 
 def unwrap(argv, doppler=True):
@@ -1203,7 +1203,7 @@ def xargs_unsafe(name, rargv, reps=(), spread=()):
             return True
         # input inside the subcommand, or inside an option's name before it (`--conf{} secrets run`), may make it `run`
         # and so may the second of several words put in place of an option's value (`-J% doppler -p % secrets`)
-        front = [w.translate(_unhide) for w in rargv[1:starts[0] + 1]]
+        front = [w.translate(_unhide) for w in rargv[1:starts[0] + 1]] if starts else []
         return any(w in spread for w in front) or any(
             r in w and w.index(r) <= (w + "=").index("=") for r in reps
             for k, w in enumerate(front, 1) if k == starts[0] or w[0:1] == "-")
@@ -1456,13 +1456,14 @@ PREDICATES = ("glob_blocks", "rm_blocks", "git_reset_blocks", "git_push_blocks",
 FIND_ACTIONS = ("-exec", "-execdir", "-ok", "-okdir")
 
 
-def find_actions(rargv):
+def find_actions(rargv, doppler):
     """(argv, cwd known) for each command a segment runs: the segment itself, or for `find`, every -exec/-ok action
-    (each ends at `;` or `+`), or for `railway run`, also the child it runs here (whatever the environment)."""
+    (each ends at `;` or `+`), or for `railway run`, also the child it runs here (whatever the environment).
+    doppler: as for unwrap()."""
     if rargv and tool_name(rargv[0]) == "railway" and (inner := railway_inner(rargv[1:])):
         head = rargv[1:len(rargv) - len(inner)]
         if "run" in head or "local" in head:  # `ssh` runs its child remotely; run (alias local) runs it here
-            return [(rargv, True)] + find_actions(unwrap(inner))
+            return [(rargv, True)] + find_actions(unwrap(inner, doppler), doppler)
     if not rargv or os.path.basename(rargv[0]) != "find" or not any(a in FIND_ACTIONS for a in rargv):
         return [(rargv, True)]
     roots, words = [], rargv[1:]  # the start paths: `{}` is a path under one of them, not under the cwd
@@ -1487,7 +1488,7 @@ def find_actions(rargv):
     # -execdir/-okdir run in each match's directory, which the guard cannot know: their cwd is unknown (None).
     # No root found means either GNU's implicit `.` or an option the guard doesn't know (BSD `-s`, `-x`, `-f path`)
     # hiding the real roots, so the cwd is unknown then too: fail closed rather than guess `.`.
-    return [(unwrap([w.replace("{}", r.rstrip("/") + "/{}") for w in a]), bool(roots) and not indir)
+    return [(unwrap([w.replace("{}", r.rstrip("/") + "/{}") for w in a], doppler), bool(roots) and not indir)
             for a, indir in acts for r in roots or ["."]]
 
 
@@ -1495,13 +1496,15 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None):
     """The shared dispatcher: return a block reason, or None to allow.
 
     With a `waived` list (data-ok given), DataBlock reasons are appended to it instead of returned.
-    doppler: whether to look behind `doppler run`. None, for every caller but check() itself: also read the command
-    without the redirections of its doppler commands, and then as written, where doppler is a command like any other.
+    doppler: None for every caller but check() itself, which passes True to read the command once more without the
+    redirections of its doppler commands: only what doppler starts is checked then. The command as written is checked
+    after that, and there doppler is a command like any other.
     """
     global _config_written
     if depth > MAX_DEPTH:
         return "command nests shells/substitutions too deeply to check"
-    if depth == 0:  # shortcut: one flag per top-level command; nested checks see the outer command's text
+    behind = doppler  # check only what doppler starts
+    if depth == 0 and not behind:  # shortcut: one flag per top-level command; nested checks see the outer command's text
         # quotes and backslashes removed too: `git con"fig"` is `git config` once the shell has read it
         # and continuations joined: nested commands are checked before any segment, so this text check must see
         # every spelling the shell would run as git config
@@ -1548,11 +1551,11 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None):
             raw, guess = [raw[0][1:]] + raw[1:], True
         try:
             try:
-                actions = find_actions(unwrap(raw, doppler))
+                actions = find_actions(unwrap(raw, doppler), doppler)
             except ValueError:  # `env echo doppler ...` only prints: a guess the guard cannot read is no block
                 if not guess:
                     raise
-                actions = find_actions(unwrap(raw, doppler=False))
+                actions = find_actions(unwrap(raw, False), False)
             else:  # a wrapper behind doppler: the parser knows its directory (`env -C`, sudo), unwrap() does not
                 child = raw
                 while doppler and child and tool_name(child[0].translate(_unhide)) == "doppler":  # doppler may start doppler
@@ -1563,20 +1566,20 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None):
                         return why
         except ValueError as e:
             return f"cannot read the wrapper options ({e}); spell each option as its own word"
+        others = find_actions(unwrap(raw, False), False) if behind else []
         for rargv, here in actions:
             if not rargv:
                 continue
             wd = cwd if here else None
-            why = unresolved_blocks(raw, rargv, spec, doppler)
-            if why:
-                return why
             argv = [w.translate(_unhide) for w in rargv]
+            name = tool_name(argv[0])
             if CONFIG_WRITE.search(" ".join(argv)):  # the parsed words, for spellings the text check above misses
                 _config_written = True
-            why = None if guess else glob_blocks(argv, wd)
+            if (rargv, here) in others and name not in ("doppler", "cd", "pushd", "popd"):
+                continue
+            why = unresolved_blocks(raw, rargv, spec, doppler) or (None if guess else glob_blocks(argv, wd))
             if why:
                 return why
-            name = tool_name(argv[0])
             if name == "cd":
                 cwd, oldcwd = cd_target(argv, cwd, oldcwd) if plain else (None, cwd)
                 continue
