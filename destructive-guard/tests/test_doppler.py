@@ -148,6 +148,8 @@ BLOCKED = [
     "doppler run --unknown --command 'echo ok #' --command 'git reset --hard'",
     # a package runner's own command, or what may be it, is no guess; a guess the guard can read still counts
     "npx --package=my-package doppler run --command 'echo \"unterminated'",
+    "env -i doppler run --command 'echo \"unterminated'", "sudo -u me doppler run --command 'echo \"unterminated'",
+    "bash -c 'echo hi # x\nSHELL=/bin/fish doppler run --command id'", "OTHER='SHELL'=/x SHELL=/bin/fish doppler run --command id",
     "npx doppler run --command 'echo \"unterminated'", "npx --cache x doppler run --command 'echo \"unterminated'",
     "npm exec -- echo doppler run --command 'git reset --hard'", "npx -y echo doppler run --unknown -- git reset --hard",
     # behind a wrapper: the real command, and a guess the guard can read
@@ -200,6 +202,8 @@ ALLOWED = [
     "SHELL= doppler run --command 'npm test'", "MY_SHELL=/bin/fish doppler run --command 'npm test'",
     "doppler run --command 'echo OTHER=SHELL=/bin/fish'", "OTHER=SHELL=/bin/fish doppler run --command 'npm test'",
     "env 'A=B=SHELL=/bin/fish' doppler run --command 'npm test'", "OTHER='SHELL=/bin/fish' doppler run --command 'echo hi'",
+    "doppler run --command 'echo hi # SHELL=/bin/fish'", "OTHER='SHELL'=/bin/fish doppler run --command 'echo hi'",
+    "env -i python3 doppler run --command 'echo \"unterminated'", "sudo -n python3 doppler run --command 'echo \"unterminated'",
     'OTHER="SHELL=/bin/fish" doppler run --command "echo hi"', "OTHER=SHELL=/bin/fish doppler run --command 'echo hi' # $NOTE",
     "SHELL=/bin/fish doppler run -- npm test", "SHELL=/bin/fish doppler run --help --command 'npm test'",
     "SHELL=/bin/fish npm test", "SHELL=/bin/fish npx cowsay doppler run --command 'npm test'",

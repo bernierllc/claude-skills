@@ -396,7 +396,7 @@ def doppler_words(argv):
 _shell_set = False  # the command being checked sets SHELL to a shell that is not sh-like, or that the guard cannot read
 
 
-SHELL_IN_VALUE = re.compile(r"((?:^|[\s;&|(])['\"]?(?:(?!SHELL=)\w+=['\"]?)+)SHELL=")  # `OTHER='SHELL=/bin/fish'` sets OTHER
+SHELL_IN_VALUE = re.compile(r"((?:^|[\s;&|(])['\"]?(?:(?!SHELL=)\w+=['\"]?)+)SHELL(?=['\"]?=)")  # `OTHER='SHELL=/bin/fish'` sets OTHER
 RAW_WORD = re.compile(r"""(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s;&|()<>'"\\])+""", re.S)  # quotes and all
 
 
@@ -406,7 +406,7 @@ def sets_foreign_shell(text):
     (`a=SHELL=/bin/fish; env $a ...`). shortcut: a word that only gets printed counts too."""
     text = _strip(text) if _strip else text
     if not re.search(r"[$`]", text.translate(_unhide)):
-        text = SHELL_IN_VALUE.sub(r"\1_=", text)  # the quotes stay
+        text = SHELL_IN_VALUE.sub(r"\1_", text)  # the quotes stay
     for raw in RAW_WORD.findall(text):
         word = re.sub(r"['\"\\]", "", raw)
         if "SHELL" not in word:
@@ -421,8 +421,8 @@ def sets_foreign_shell(text):
             continue
         name, _, written = raw.partition("=")
         val, script = m[2], re.search(r"[\s;&|()]", word)
-        if m[1] or val.endswith(FOREIGN_SHELLS) or val in ("fish", "csh", "tcsh"):
-            return True
+        if not (script and m.start()) and (m[1] or val.endswith(FOREIGN_SHELLS) or val in ("fish", "csh", "tcsh")):
+            return True  # what stands before SHELL in a script may be a comment: the next line reads that
         if script and word != raw and sets_foreign_shell(word):
             return True
         if script and (m.start() or name.count("'") % 2 or name.count('"') % 2):  # a script, not `SHELL='/a b/sh'`
@@ -1562,17 +1562,24 @@ def find_actions(rargv, doppler):
             for a, indir in acts for r in roots or ["."]]
 
 
+# the common wrapper options that take no value; the word after another option may be its value
+FLAGS = {"env": ("-", "-i", "-0", "-v", "--ignore-environment", "--null"), "sudo": ("-n", "-E", "-H", "-S", "-b", "-i"),
+         "xargs": ("-0", "-r", "-t"), "time": ("-p",)}
+
+
 def names_command(words):
     """Whether one of these words, which stand between a wrapper and a guessed command, surely is a command itself:
     the guess is then an argument (`env python3 x.py doppler ...`). A word behind an option may be its value.
     shortcut: a value named like a read-only command (`sudo -u cat doppler ...`) counts as that command."""
-    value = False
+    value, wrapper = False, "env"  # the parser drops env and leaves its options
     for w in words:
         w = os.path.basename(w.translate(_unhide))
+        if w in WRAPPERS and not value:
+            wrapper = w
         if w in READONLY_CMDS:
             return True
         if w.startswith("-"):
-            value = "=" not in w and w != "--"
+            value = "=" not in w and w != "--" and w not in FLAGS.get(wrapper, ())
         elif value or w in WRAPPERS or expands(w) or re.match(r"\w+\+?=|[\d.]+[a-z]?$", w):
             value = False
         else:
