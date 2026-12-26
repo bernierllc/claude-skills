@@ -761,7 +761,7 @@ def _only_readers(cmds, subs, cmd):
     """True only when the whole line is plain static reader commands: no substitution, grouping, function definition,
     heredoc or here-string, and every command is a reader spelled exactly. Anything mixed keeps the strict check on the
     whole flattened text, so a redefined reader name or a quoted indirect word can never ride on the exemption."""
-    if subs or re.search(r"[<>#(){}`]", cmd):  # redirects and comments carry text that is not reader argv (Codex round 3 P2)
+    if subs or re.search(r"[<>#(){}`\r]", cmd):  # a CR stays in bash's command name but the lexer drops it (round 4 P2)  # redirects and comments carry text that is not reader argv (Codex round 3 P2)
         return False
     return bool(cmds) and all(
         (ws := words_of(c)) and not any(w.dynamic for w in ws) and str(ws[0]) in READ_ONLY_EXES for c in cmds)
@@ -1037,8 +1037,9 @@ def check_command(command, depth, single, readers_only=False):
         found.append("gh repo edit --default-branch (the default branch is an administrator's to change)")
     # A plain reader (grep, cat, ...) never runs its arguments either; a quoted pattern naming `api` is data.
     is_reader = readers_only and head < len(words) and not words[head].dynamic and str(words[head]) in READ_ONLY_EXES
-    for w in ([] if is_gh or is_reader else words):  # nested shell body, e.g. sh -c '...' or doppler run -- bash -c '...'
-        if ("api" in _flat(w) or re.search(r"\b(curl|wget)\b|\brepo\s+edit\b", w)) and re.search(r"\s", w):
+    for w in ([] if is_gh else words):  # nested shell body, e.g. sh -c '...' or doppler run -- bash -c '...'
+        # a verified reader skips only the bare `api` trigger; curl/wget and `repo edit` words still recurse (round 4 P2)
+        if (("api" in _flat(w) and not is_reader) or re.search(r"\b(curl|wget)\b|\brepo\s+edit\b", w)) and re.search(r"\s", w):
             if POSITIONAL.search(w) and PROTECTED_HINT.search(text):  # bash -c 'gh api "$@"' _ <protected args>
                 found.append("a nested shell reading its arguments near a protected path cannot be inspected")
             found += violations(w, depth + 1)
