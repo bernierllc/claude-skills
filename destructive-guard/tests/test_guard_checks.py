@@ -38,15 +38,19 @@ def test_flat_case_totals():
 
 # bash starts a comment only at an unquoted `#`, and ends it at the newline even after a backslash
 QUOTED_HASH = [
-    "gh issue create --title t \\\n  --body 'see #479 for context' \\\n  --label x",
-    'gh issue comment 1 --body "line one #479\nline two" \\\n  -R o/r',
+    ("gh issue create --title t \\\n  --body 'see #479 for context' \\\n  --label x",
+     ["gh", "issue", "create", "--title", "t", "--body", "see #479 for context", "--label", "x"]),
+    ('gh issue comment 1 --body "line one #479\nline two" \\\n  -R o/r',
+     ["gh", "issue", "comment", "1", "--body", "line one #479\nline two", "-R", "o/r"]),
 ]
 REAL_COMMENT = ["echo hi # note \\\ngit reset --hard", 'echo "a" # c \\\ngit reset --hard']
 
 
-@pytest.mark.parametrize("cmd", QUOTED_HASH)
-def test_quoted_hash_is_not_a_comment(cmd):
+@pytest.mark.parametrize("cmd, words", QUOTED_HASH)
+def test_quoted_hash_is_not_a_comment(cmd, words):
     assert G.check(cmd, WT) is None
+    # the body and what follows it are still there
+    assert [w.translate(G._unhide) for w in next(iter(G.segments(G.resolve(G.join_continuations(cmd)), raw=True)))] == words
 
 
 @pytest.mark.parametrize("cmd", REAL_COMMENT)

@@ -10,7 +10,8 @@ Exit 2 blocks the call; stderr is what the agent sees. Blocks, per simple comman
   word or a deciding argument is an expansion it cannot read (`$x`, `"$@"`, `$(...)`, `$'...'`), is
   blocked too. A directory it cannot follow (`cd "$d"`, a wrapper) makes relative paths unknown.
 There is no override: nothing written into a command approves it. The block message tells the
-agent to ask the user to run the command themselves (`! <command>` in Claude Code).
+agent to ask the user to run the command themselves (`! <command>` in Claude Code); it does not repeat a
+command that names doppler, which may hold a token.
 The one waiver is `data-ok: <where the data went or why it is disposable>`, which clears only the
 check on removing a worktree that holds >10 MB of git-ignored data; the waiver is logged.
 Read-only `railway run -- <curl GET/jq/grep/...>` probes are allowed outright.
@@ -25,6 +26,7 @@ text counts), never under-blocks.
 Self-test: python3 destructive-guard.py --selftest
 """
 import datetime
+import errno
 import fnmatch
 import functools
 import glob
@@ -318,7 +320,11 @@ def drop_redirects(text, bash=False):
     bash: `&>` is a redirection too, instead of ending the command."""
     simple, redirection = REDIRECTIONS[bash]
 
-    return simple.sub(lambda m: redirection.sub(" ", m[0]) if "doppler" in re.sub(r"['\"\\]", "", m[0]) else m[0], text)
+    def drop(m):
+        # `> doppler.log` alone names no doppler, but in `>| doppler` the parser takes the target for a command
+        named = redirection.sub(lambda r: r[0] if re.search("[|&]", r[0]) else " ", m[0])
+        return redirection.sub(" ", m[0]) if "doppler" in re.sub(r"['\"\\]", "", named) else m[0]
+    return simple.sub(drop, text)
 
 
 def doppler_words(argv):
@@ -331,6 +337,8 @@ def doppler_words(argv):
     words, starts, scripts, split, helped, loose, unknown, i = [], [], [], [], False, False, False, 1
     while i < len(argv):
         w = argv[i]
+        while re.match(r"-h[^=]", w):  # `-hp x` is `-h -p x`
+            w, helped = "-" + w[2:], True
         name, eq, val = w.partition("=")
         i += 1
         if w == "--":
@@ -365,6 +373,17 @@ def doppler_words(argv):
     return words, starts, scripts, helped and not loose, unknown, split
 
 
+_shell_set = False  # the command being checked sets SHELL to a shell that is not sh-like, or that the guard cannot read
+
+
+def sets_foreign_shell(raw, unquoted):
+    """Whether a command (as written, and without its quotes) sets SHELL anywhere to something doppler may run a
+    --command with that is not sh-like. shortcut: read from the text, so it counts for every doppler in the command."""
+    return any(plus or os.path.basename(v) in ("fish", "csh", "tcsh")
+               or re.search(r"[$`*?{\[]", v) and v.strip("'\"") not in ("$SHELL", "${SHELL}")
+               for text in (raw, unquoted) for plus, v in re.findall(r"\bSHELL(\+?)=([^\s;&|()<>]*)", text))
+
+
 def doppler_child(argv):
     """The command `doppler [opts] run [opts] [--] <command>` starts (`--command <text>` as `sh -c <text>`), or
     None when doppler starts none. When an unknown option hides where the command begins, it is a script of every
@@ -372,7 +391,7 @@ def doppler_child(argv):
     if not any(may_be_run(w) for w in argv[1:]):
         return None
     words, starts, scripts, idle, unknown, split = doppler_words(argv)
-    if scripts and not idle and os.environ.get("SHELL", "").endswith(FOREIGN_SHELLS):
+    if scripts and not idle and (_shell_set or os.environ.get("SHELL", "").endswith(FOREIGN_SHELLS)):
         raise ValueError("`doppler run --command` under a SHELL that is not sh-like (fish, csh); "
                          "use `doppler run -- <command>`")
     if unknown:
@@ -1450,7 +1469,8 @@ def cd_target(argv, cwd, oldcwd):
 # (tests/mutation_check.py) can disable one and prove that rule's own test file fails.
 PREDICATES = ("glob_blocks", "rm_blocks", "git_reset_blocks", "git_push_blocks", "git_clean_blocks", "git_stash_blocks",
               "git_branch_D_blocks", "worktree_data_blocks", "supabase_blocks", "railway_blocks", "curl_writes",
-              "railway_run_readonly", "nested_blocks", "shell_string_blocks", "curl_blocks", "unresolved_blocks")
+              "railway_run_readonly", "nested_blocks", "shell_string_blocks", "curl_blocks", "unresolved_blocks",
+              "doppler_child", "is_allowed_form")
 
 
 FIND_ACTIONS = ("-exec", "-execdir", "-ok", "-okdir")
@@ -1492,15 +1512,35 @@ def find_actions(rargv, doppler):
             for a, indir in acts for r in roots or ["."]]
 
 
-def check(cmd, cwd, depth=0, waived=None, doppler=None):
+def names_command(words):
+    """Whether one of these words, which stand between a wrapper and a guessed command, surely is a command itself:
+    the guess is then an argument (`env python3 x.py doppler ...`). A word behind an option may be its value.
+    shortcut: a value named like a read-only command (`sudo -u cat doppler ...`) counts as that command."""
+    value = False
+    for w in words:
+        w = os.path.basename(w.translate(_unhide))
+        if w in READONLY_CMDS:
+            return True
+        if w.startswith("-"):
+            value = "=" not in w and w != "--"
+        elif value or w in WRAPPERS or expands(w) or re.match(r"\w+\+?=|[\d.]+[a-z]?$", w):
+            value = False
+        else:
+            return True
+    return False
+
+
+def check(cmd, cwd, depth=0, waived=None, doppler=None, anew=False):
     """The shared dispatcher: return a block reason, or None to allow.
 
     With a `waived` list (data-ok given), DataBlock reasons are appended to it instead of returned.
     doppler: None for every caller but check() itself, which passes True to read the command once more without the
     redirections of its doppler commands: only what doppler starts is checked then. The command as written is checked
     after that, and there doppler is a command like any other.
+    anew: cmd is a wrapper that doppler starts; an absolute directory in it (`env -C /tmp`) is followed although cwd
+    is unknown. Elsewhere join_dir() fails on one and the command is blocked, as before doppler was read.
     """
-    global _config_written
+    global _config_written, _shell_set
     if depth > MAX_DEPTH:
         return "command nests shells/substitutions too deeply to check"
     behind = doppler  # check only what doppler starts
@@ -1510,11 +1550,12 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None):
         # every spelling the shell would run as git config
         texts = [(c, re.sub(r"\$(?=')|['\"\\]", "", c)) for c in (cmd, join_continuations(cmd))]
         _config_written = any(CONFIG_WRITE.search(t) for pair in texts for t in pair)
+        _shell_set = any(sets_foreign_shell(*pair) for pair in texts)
     # A comment ending in a backslash: where the quoting can't be followed (a quoted heredoc fed to a shell,
     # `bash -c '...'`), whether that backslash joins the next line is unknown, so check both readings.
     unjoined = re.sub(r"(#[^\n]*)\\\n", r"\1\n", cmd)
     if unjoined != cmd:
-        why = check(unjoined, cwd, depth, waived)
+        why = check(unjoined, cwd, depth, waived, anew=anew)
         if why:
             return why
     cmd = join_continuations(cmd)
@@ -1529,11 +1570,11 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None):
         # `&>` is a redirection in bash and ends the command in sh: both readings
         readings = {drop_redirects(text), drop_redirects(text, bash=True)} - {text}
         for t in readings:  # stripped text has no heredoc bodies left, so their `<<EOF` goes too
-            why = check(re.sub(rf"(?<!<)<<-?(?!<){_TARGET}", " ", t).translate(_unhide), cwd, depth, waived, True)
+            why = check(re.sub(rf"(?<!<)<<-?(?!<){_TARGET}", " ", t).translate(_unhide), cwd, depth, waived, True, anew)
             if why:
                 return why
         doppler = not readings
-    stack, oldcwd, spec = [], None, False
+    stack, oldcwd, spec, chain, at = [], None, False, [], 0
     resolved = resolve(cmd)
     plain = cds_plain(resolved)
     for raw in segments(resolved, raw=True):
@@ -1547,13 +1588,18 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None):
             cwd, spec = None, True
             continue
         guess = spec and os.path.basename(raw[0].translate(_unhide)) not in WRAPPERS  # see unresolved_blocks
+        # argument: a guess that surely is no command. Behind a wrapper the parser yields each tail of the same
+        # words in turn; chain is the first one, at where in it this one starts
+        k = len(chain) - len(raw)
+        chain, at = (chain, k) if spec and k > at and chain[k + 1:] == raw[1:] else (raw, 0)
+        argument = guess and names_command(chain[:at])
         if raw[0].startswith(GUESS):
-            raw, guess = [raw[0][1:]] + raw[1:], True
+            raw, guess, argument = [raw[0][1:]] + raw[1:], True, True
         try:
             try:
                 actions = find_actions(unwrap(raw, doppler), doppler)
-            except ValueError:  # `env echo doppler ...` only prints: a guess the guard cannot read is no block
-                if not guess:
+            except ValueError:  # `env echo doppler ...` only prints: an argument the guard cannot read is no block
+                if not argument:
                     raise
                 actions = find_actions(unwrap(raw, False), False)
             else:  # a wrapper behind doppler: the parser knows its directory (`env -C`, sudo), unwrap() does not
@@ -1561,8 +1607,8 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None):
                 while doppler and child and tool_name(child[0].translate(_unhide)) == "doppler":  # doppler may start doppler
                     child = doppler_child(child)
                 if child and child is not raw and os.path.basename(child[0].translate(_unhide)) in WRAPPERS:
-                    why = check(shlex.join(w.translate(_unhide) for w in child), cwd, depth + 1, waived)
-                    if why and not (guess and why.startswith(UNREADABLE)):
+                    why = check(shlex.join(w.translate(_unhide) for w in child), cwd, depth + 1, waived, anew=True)
+                    if why and not (argument and why.startswith(UNREADABLE)):
                         return why
         except ValueError as e:
             return f"cannot read the wrapper options ({e}); spell each option as its own word"
@@ -1581,7 +1627,8 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None):
             if why:
                 return why
             if name == "cd":
-                cwd, oldcwd = cd_target(argv, cwd, oldcwd) if plain else (None, cwd)
+                known = "/" if anew and cwd is None and os.path.isabs(argv[-1]) else cwd
+                cwd, oldcwd = cd_target(argv, known, oldcwd)[0] if plain else None, cwd
                 continue
             if name in ("pushd", "popd"):  # shortcut: the directory stack (and CDPATH) is not modeled
                 cwd = None
@@ -1590,8 +1637,8 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None):
                 why = curl_blocks(argv[1:])
             elif name in SHELLS or name == "eval":
                 why = shell_string_blocks(name, argv, wd, depth, waived)
-                if guess and why and why.startswith(UNREADABLE) and tool_name(raw[0].translate(_unhide)) == "doppler":
-                    why = None  # as above: a guess, and a script the guard cannot read
+                if argument and why and why.startswith(UNREADABLE) and tool_name(raw[0].translate(_unhide)) == "doppler":
+                    why = None  # as above
             elif name == "rm":
                 why = rm_blocks(argv[1:], wd) or rm_worktree_data(argv[1:], wd)
             elif name == "git":
@@ -1611,6 +1658,27 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None):
     return None
 
 
+# a value that may be a doppler token: --token, -t (also at the end of a cluster, or with the value attached), or in
+# DOPPLER_TOKEN; quotes may be anywhere in it
+TOKEN = re.compile(r"""(?:--token['"]?(?:=|\s+)|(?<![\w-])-[A-Za-z]*t['"]?(?:=|\s+)|(?<![\w-])-t|DOPPLER_TOKEN\w*=)"""
+                   r"""((?:'[^']*'|"[^"]*"|\\.|[^\s'"\\;|&])+)""")
+
+
+def names_doppler(cmd):
+    """Whether cmd names doppler or a DOPPLER_ variable, so that it may hold a token."""
+    return "doppler" in re.sub(r"['\"\\\n]", "", cmd).lower()
+
+
+def redact(text, cmd):
+    """text without the doppler tokens in cmd: a block reason may quote words of the command."""
+    if not names_doppler(cmd):
+        return text
+    found = {v for c in (cmd, join_continuations(cmd)) for t in (c, re.sub(r"['\"\\]", "", c)) for v in TOKEN.findall(t)}
+    found |= {f(v) for v in found for f in (lambda v: re.sub(r"['\"\\]", "", v), lambda v: v.strip("'\""))}
+    found = sorted(found - {""}, key=len, reverse=True)
+    return re.sub("|".join(map(re.escape, found)), "[redacted]", text) if found else text
+
+
 def log_event(entry, cmd, cwd):
     """Append a guard event (a data-ok waiver) to $DESTRUCTIVE_GUARD_LOG, else ~/.claude/state/destructive-guard.jsonl."""
     try:
@@ -1619,7 +1687,8 @@ def log_event(entry, cmd, cwd):
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         with open(path, "a") as f:
             f.write(json.dumps({"ts": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
-                                "command": cmd[:500], "cwd": cwd, **entry}) + "\n")
+                                "command": "(names doppler: not stored)" if names_doppler(cmd) else cmd[:500],
+                                "cwd": cwd, **entry}) + "\n")
     except OSError as e:  # a failed log never changes the decision; it is reported
         print(f"destructive-guard: could not log the {entry.get('event')} event: {e}", file=sys.stderr)
 
@@ -1630,19 +1699,30 @@ def log_event(entry, cmd, cwd):
 PLAIN_WORD = r"""(?![#=])(?:[A-Za-z0-9_./:@%+,#-]|(?<![=:])=|[^\x00-\x7f]|'[^']*'|"[^"$`\\]*")+"""
 
 
+def has_acl(fd):
+    """Whether an open file has a macOS ACL, which its mode does not show (a Linux one does, as the group bits)."""
+    if sys.platform != "darwin":
+        return False
+    import ctypes  # only needed when there is a setting to check
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.acl_get_fd_np.restype = ctypes.c_void_p
+    ctypes.set_errno(0)
+    # 0x100 is ACL_TYPE_EXTENDED; no ACL is NULL with ENOENT, and any other failure counts as having one
+    return bool(libc.acl_get_fd_np(fd, 0x100)) or ctypes.get_errno() != errno.ENOENT
+
+
 def allowed_forms():
     """The exact argv lists in ALLOWED_FORMS, `[["doppler", "run", ...], ...]`; none when the file is missing. A
     file that is malformed, holds anything but `doppler run` commands, or that someone other than the guard's own
     owner could write allows nothing, and says so."""
     try:
-        st = os.lstat(ALLOWED_FORMS)
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.stat(__file__).st_uid or st.st_mode & 0o022:
-            raise ValueError("it must be a regular file with the guard's owner and no group or world write")
-        # a macOS ACL does not show in the mode (a Linux one does, as the group bits)
-        if sys.platform == "darwin" and len(subprocess.run(["/bin/ls", "-lde", ALLOWED_FORMS], capture_output=True,
-                                                           check=True, timeout=5).stdout.splitlines()) != 1:
-            raise ValueError("it must not have an ACL")
-        with open(ALLOWED_FORMS) as f:
+        # one descriptor, so the file checked is the file read; O_NONBLOCK: opening a FIFO must not hang the hook
+        with open(os.open(ALLOWED_FORMS, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.stat(__file__).st_uid or st.st_mode & 0o022:
+                raise ValueError("it must be a regular file with the guard's owner and no group or world write")
+            if has_acl(f.fileno()):
+                raise ValueError("it must not have an ACL")
             forms = json.load(f)
         if not isinstance(forms, list) or not all(isinstance(a, list) and all(isinstance(w, str) for w in a)
                                                   and a[:2] == ["doppler", "run"] for a in forms):
@@ -1650,7 +1730,7 @@ def allowed_forms():
         return forms
     except FileNotFoundError:  # the default: nothing is allowed
         return []
-    except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         print(f"destructive-guard: ignoring {ALLOWED_FORMS}: {e}", file=sys.stderr)
         return []
 
@@ -1671,14 +1751,15 @@ def decide(cmd, cwd):
         why = None if is_allowed_form(cmd) else check(cmd, cwd, waived=waived)
     except Exception as e:  # never let a parser bug wave a command through
         why = f"the guard could not parse this command ({type(e).__name__}: {e})"
-    logs = [{"event": "worktree_data_ok", "reason": data_ok.group(1).strip()}] if waived else []
+    logs = [{"event": "worktree_data_ok", "reason": redact(data_ok.group(1).strip(), cmd)}] if waived else []
     if not why:
         return 0, "", logs
     note = "" if segments is not _crude_segments else (
         " (vendored parser missing, so quoted/heredoc text was checked too: "
         "vendored_pr_guard.py is missing beside the guard: reinstall the destructive-guard release)")
-    return 2, (f"Blocked by destructive-guard (release {RELEASE}): {why}.{note} "
-               f"Ask the user to run it themselves: `! {cmd}`."), logs
+    ask = ("Ask the user to run it themselves. The command is not repeated here: it names doppler, so it may hold a token."
+           if names_doppler(cmd) else f"Ask the user to run it themselves: `! {cmd}`.")
+    return 2, f"Blocked by destructive-guard (release {RELEASE}): {redact(why, cmd)}.{note} {ask}", logs
 
 
 def main():

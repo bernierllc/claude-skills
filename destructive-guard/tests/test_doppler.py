@@ -102,10 +102,27 @@ BLOCKED = [
     # a brace value that, unquoted, puts a command, an option or `run` after itself
     "doppler run -p b{x,ash} -c 'git reset --hard'", "doppler run -p b{x{a,b},ash} -c 'git reset --hard'",
     "doppler -p -{x,-config} secrets run -- git reset --hard", "doppler -p r{x,un} secrets run -- git reset --hard",
-    # SHELL set inside the command is not followed: the text is still read, as sh
+    # SHELL set inside the command to a shell that is not sh-like, or that the guard cannot read, whatever the text
+    "SHELL=/bin/fish doppler run --command 'npm test'", "SHELL=fish doppler run --command 'git status'",
+    "SHELL='/bin/fish' doppler run --command 'npm test'", "SHELL=/bin/f\"ish\" doppler run --command 'npm test'",
+    "SHELL=$(which fish) doppler run --command 'npm test'", "SHELL=$OTHER doppler run --command 'npm test'",
+    "export SHELL+=/fish; doppler run --command 'npm test'", "export SHELL=/bin/tcsh; doppler run --command 'npm test'",
+    "env SHELL=/bin/csh doppler run --command 'npm test'", "SHELL=/bin/fish bash -c \"doppler run --command 'npm test'\"",
+    "bash -c \"SHELL=/bin/fish doppler run --command 'npm test'\"", "SHELL=/bin/fish npx doppler run --command 'npm test'",
+    "SHELL=/bin/fish doppler run --help --command 'npm test'; doppler run --command 'npm test'",
     "SHELL=/usr/bin/fish doppler run --command 'begin; git reset --hard; end'",
     "env -S 'SHELL=/bin/fish doppler run' --command 'if true; git reset --hard; end'",
     "export SHELL=/bin/fish; doppler run --command 'echo (git reset --hard)'",
+    # a script the guard cannot read, behind any spelling of a wrapper
+    "doppler run --command \"echo 'x\"", "bash -c 'doppler run --command \"echo \\\"x\"'",
+    "command -- doppler run --command \"echo 'x\"", "command -p doppler run --command \"echo 'x\"",
+    "env -P /usr/bin doppler run --command \"echo 'x\"", "sudo -T 5 doppler run --command \"echo 'x\"",
+    "sudo -D /tmp doppler run --command \"echo 'x\"", "sudo --user bob doppler run --command \"echo 'x\"",
+    "/usr/bin/time -o f doppler run --command \"echo 'x\"", "xargs --max-args 1 doppler run --command \"echo 'x\"",
+    # a directory the guard does not know, behind doppler: only an absolute one is followed
+    "xargs doppler run -- env -C /tmp rm -rf src", "xargs doppler run -- env -C $X rm -rf src",
+    # -h in a cluster, cancelled again
+    "doppler run -hh=false --command 'git reset --hard'", "doppler run -hp x -h=false -- git reset --hard",
     # a redirection does not hide the command, and a --command text may start with one
     "doppler > out run -- git reset --hard", "doppler run > out -- git reset --hard", "doppler run -- > out git reset --hard",
     "doppler run 2>&1 git reset --hard", "doppler run -p > out my-project -- git reset --hard",
@@ -156,9 +173,16 @@ ALLOWED = [
     "doppler run --fallback 'cache{old/a,new/b}.json' -- echo '$NAME'", "doppler run --fallback '{old,new}/c.json' -- echo '$NAME'",
     "doppler run --fallback '{old.json,new/old.json}' -- echo '$NAME'", "doppler run --fallback '{a,b/{c,d}}.json' -- echo '$NAME'",
     "doppler run --unknown -- echo '{old.json,new/old.json}'",
-    # SHELL set inside the command
-    "SHELL=/bin/fish doppler run --command 'npm test'", "env SHELL=/bin/zsh doppler run --command 'npm test'",
-    "SHELL=/bin/fish doppler run --help --command 'npm test'; doppler run --command 'npm test'",
+    # SHELL set inside the command to an sh-like shell, to itself, for another variable, or where doppler runs no text
+    "SHELL=/bin/bash doppler run --command 'npm test'", "env SHELL=/bin/zsh doppler run --command 'npm test'",
+    "SHELL=$SHELL doppler run --command 'npm test'", "export SHELL=\"${SHELL}\"; doppler run --command 'npm test'",
+    "SHELL= doppler run --command 'npm test'", "MY_SHELL=/bin/fish doppler run --command 'npm test'",
+    "SHELL=/bin/fish doppler run -- npm test", "SHELL=/bin/fish doppler run --help --command 'npm test'",
+    "SHELL=/bin/fish npm test", "SHELL=/bin/fish npx cowsay doppler run --command 'npm test'",
+    # -h in a cluster is still help
+    "doppler run -hp my-project --command 'git reset --hard'", "doppler run -hpmy-project -- git reset --hard",
+    # an output file named doppler does not make it a doppler command
+    "xargs >doppler.log -0P 2 echo hi", "xargs doppler run -- env -C /tmp echo hi",
     # a redirection is no command
     "doppler run --command 'npm test' 2>&1", "doppler run --command 'npm test' > out.txt", "doppler run --command 'npm test' >out.txt",
     "doppler run --command 'npm test' < in", "doppler run --command 'npm test' &> out", "doppler run > out --command 'npm test' 2>&1",
@@ -168,6 +192,8 @@ ALLOWED = [
     # only printed: a guess behind a wrapper that the guard cannot read is no block
     "env echo doppler run --command 'echo \"unterminated'", "env echo doppler run --command npm test", "sudo echo doppler run --unknown y{a,/git} status",
     "npm exec -- echo doppler run --command 'echo \"unterminated'", "npx -y echo doppler run --command 'echo \"unterminated'",
+    "env python3 x.py doppler run --command \"echo 'x\"", "sudo -u bob echo doppler run --command \"echo 'x\"",
+    "sudo grep doppler run --command \"echo 'x\"",
     "npx echo doppler run --command npm test", "npx --package=my-package echo doppler run --command 'echo \"unterminated'",
     "doppler run --unknown --command 'npm test' --command 'cat <<EOF\nhi\nEOF'",
     "doppler run --command 'git reset --hard' --command 'echo ok'",  # doppler keeps the last one
@@ -188,6 +214,14 @@ def install(root, text=json.dumps(FORMS)):
     setting.write_text(text)
     setting.chmod(0o644)
     return load_guard(str(release / "destructive-guard.py")), setting
+
+
+def hook(root, cmd):
+    """The real hook process of the guard installed in root, started the way managed settings start it."""
+    return subprocess.run([sys.executable, "-I", "-S", str(root / "releases/x/destructive-guard.py")],
+                          input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(root)}),
+                          env={**os.environ, "DESTRUCTIVE_GUARD_LOG": str(root / "log.jsonl")},
+                          capture_output=True, text=True, timeout=30)
 
 
 @pytest.fixture(autouse=True)
@@ -265,11 +299,67 @@ def test_setting_with_an_acl_allows_nothing(tmp_path, capsys):
     assert "must not have an ACL" in capsys.readouterr().err
 
 
-def test_symlinked_setting_allows_nothing(tmp_path):
+def test_symlinked_setting_allows_nothing(tmp_path, capsys):
     guard, setting = install(tmp_path)
     setting.rename(tmp_path / "real.json")
     setting.symlink_to(tmp_path / "real.json")
     assert guard.decide(CONFIGURED[0], WT)[0] == 2
+    assert f"ignoring {setting}" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root owns the test's files too")
+def test_setting_of_another_owner_allows_nothing(monkeypatch, tmp_path, capsys):
+    guard, _ = install(tmp_path)
+    monkeypatch.setattr(guard, "ALLOWED_FORMS", os.path.realpath("/etc/hosts"))  # root's, a regular file, 0644
+    assert guard.decide(CONFIGURED[0], WT)[0] == 2
+    assert "guard's owner" in capsys.readouterr().err
+
+
+def test_fifo_setting_allows_nothing_and_does_not_hang(tmp_path):
+    _, setting = install(tmp_path)
+    setting.unlink()
+    os.mkfifo(setting, 0o644)
+    done = hook(tmp_path, CONFIGURED[0])
+    assert done.returncode == 2 and "regular file" in done.stderr
+
+
+def test_configured_form_with_more_behind_it_is_not_allowed(configured):
+    assert configured.is_allowed_form(CONFIGURED[0]) and not configured.is_allowed_form(CONFIGURED[0] + " --json")
+    assert configured.decide(CONFIGURED[0] + " --json", WT)[0] == 2
+
+
+SENTINEL = "dp.st.S3NTINEL"
+
+
+@pytest.mark.parametrize("cmd", [
+    f"doppler run --token {SENTINEL} -- git reset --hard", f"doppler run --token={SENTINEL} -- git reset --hard",
+    f"doppler run -t {SENTINEL} -- git reset --hard", f"doppler run -t{SENTINEL} -- git reset --hard",
+    f"DOPPLER_TOKEN={SENTINEL} doppler run -- git reset --hard", f"export DOPPLER_TOKEN='{SENTINEL}'; git reset --hard",
+    f"doppler run --token '{SENTINEL}' -- git reset --hard", f"doppler run '--token={SENTINEL}' -- git reset --hard",
+    f"d\\oppler run --token \"{SENTINEL}\" -- git reset --hard", f"dop\\\npler run --token {SENTINEL} -- git reset --hard",
+    f"doppler run --token 'x{{a,{SENTINEL}/git}}' reset --hard",  # words a reason may quote
+    f"doppler run --token {SENTINEL} -- $CMD", f"doppler run --command \"DOPPLER_TOKEN={SENTINEL} echo 'x\"",
+    f"doppler --token {SENTINEL} run -- $(echo {SENTINEL})", f"doppler run --token {SENTINEL} -- git push --force origin {SENTINEL}",
+    f"doppler run -t {SENTINEL} -- bash -c \"echo 'x {SENTINEL}\"",
+])
+def test_block_message_never_shows_a_doppler_token(tmp_path, cmd):
+    install(tmp_path)
+    done = hook(tmp_path, cmd)
+    assert done.returncode == 2 and "Ask the user to run it themselves" in done.stderr
+    assert SENTINEL not in done.stderr + done.stdout and SENTINEL.split(".")[-1] not in done.stderr
+
+
+def test_a_reason_that_quotes_a_token_is_redacted():
+    cmd = f"doppler run --token {SENTINEL} -- x"
+    assert G.redact(f"cannot read `{SENTINEL}`", cmd) == "cannot read `[redacted]`"
+    assert G.redact(f"cannot read `{SENTINEL}`", f"x --token {SENTINEL}") == f"cannot read `{SENTINEL}`"  # not doppler's
+
+
+def test_log_does_not_store_a_doppler_command(tmp_path, monkeypatch):
+    monkeypatch.setenv("DESTRUCTIVE_GUARD_LOG", str(tmp_path / "log.jsonl"))
+    G.log_event({"event": "worktree_data_ok"}, f"doppler run --token {SENTINEL} -- git worktree remove x", str(tmp_path))
+    text = (tmp_path / "log.jsonl").read_text()
+    assert SENTINEL not in text and json.loads(text)["event"] == "worktree_data_ok"
 
 
 def test_hash_inside_a_word_is_text_and_at_its_start_a_comment(tmp_path):
@@ -411,14 +501,8 @@ def test_setting_never_allows_a_bare_command(configured):
 
 
 def test_hook_reads_the_setting(tmp_path):
-    """The real hook process, started the way managed settings start it."""
     install(tmp_path)
-    codes = [subprocess.run([sys.executable, "-I", "-S", str(tmp_path / "releases/x/destructive-guard.py")],
-                            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(tmp_path)}),
-                            env={**os.environ, "DESTRUCTIVE_GUARD_LOG": str(tmp_path / "log.jsonl")},
-                            capture_output=True, text=True).returncode
-             for cmd in (CONFIGURED[0], CONFIGURED[0] + "; id", RUN + "git reset --hard")]
-    assert codes == [0, 2, 2]
+    assert [hook(tmp_path, cmd).returncode for cmd in (CONFIGURED[0], CONFIGURED[0] + "; id", RUN + "git reset --hard")] == [0, 2, 2]
 
 
 @pytest.mark.parametrize("cmd, code", [
