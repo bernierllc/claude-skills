@@ -51,7 +51,7 @@ import sys
 import time
 from urllib.parse import unquote
 
-HOOK_VERSION = "1.0.0"
+HOOK_VERSION = "1.0.1"
 
 VALUE_FLAGS = {"-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "--input",
                "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"}
@@ -757,19 +757,14 @@ def _flat(s):
     return re.sub(r"[\"'\\]", "", s.replace("\\\n", ""))
 
 
-def _non_reader_text(cmds, subs):
-    """The argv of every command (substitution bodies included) except a plain reader's, joined for INDIRECT_ALWAYS.
-    Quotes are already gone: the lexer returns the words bash would pass."""
-    every = list(cmds)
-    for body in subs:
-        every += commands(body)
-    parts = []
-    for c in every:
-        ws = words_of(c)
-        if ws and not ws[0].dynamic and str(ws[0]) in READ_ONLY_EXES:
-            continue
-        parts.append(" ".join(str(w) for w in ws))
-    return " ; ".join(parts)
+def _only_readers(cmds, subs, cmd):
+    """True only when the whole line is plain static reader commands: no substitution, grouping, function definition,
+    heredoc or here-string, and every command is a reader spelled exactly. Anything mixed keeps the strict check on the
+    whole flattened text, so a redefined reader name or a quoted indirect word can never ride on the exemption."""
+    if subs or re.search(r"<<|[(){}`]", cmd):
+        return False
+    return bool(cmds) and all(
+        (ws := words_of(c)) and not any(w.dynamic for w in ws) and str(ws[0]) in READ_ONLY_EXES for c in cmds)
 
 
 def violations(cmd, depth=0):
@@ -791,7 +786,7 @@ def violations(cmd, depth=0):
             return [f"a gh api or curl/wget call near a protected path cannot be parsed ({e}); run the literal command alone"]
         return []
     cmds = commands(items)
-    if re.search(r"\bapi\b", flat) and INDIRECT_ALWAYS.search(_non_reader_text(cmds, subs)):
+    if re.search(r"\bapi\b", flat) and INDIRECT_ALWAYS.search(flat) and not _only_readers(cmds, subs, cmd):
         return ["gh api fed by xargs/eval/exec/source cannot be inspected"]
     single = len(cmds) == 1 and not subs  # allowance: the gh api call is the whole line
     found = []
