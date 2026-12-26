@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mutation check: disable each rule predicate in turn and prove that rule's own test file fails.
+"""Mutation check: disable each rule predicate in turn (guardlib.mutant) and prove that rule's own test file fails.
 
 Usage:
   python3 mutation_check.py           run it; exit 1 if any predicate's own file still passes
@@ -29,13 +29,14 @@ OWN_FILE = {
     "railway_run_readonly": "test_readonly_exemptions.py", "nested_blocks": "test_rule_recursion.py",
     "shell_string_blocks": "test_rule_recursion.py", "curl_blocks": "test_rule_curl_writes.py",
     "unresolved_blocks": "test_rule_recursion.py", "glob_blocks": "test_rule_rm.py",
+    "doppler_child": "test_doppler.py", "is_allowed_form": "test_doppler.py",
 }
 
 
 def failed_count(predicate):
     """Run only the predicate's own test file with the predicate disabled; return (failed count, error or None).
 
-    Only the own file is run: the requirement is that it fails, and running the whole suite 16 times
+    Only the own file is run: the requirement is that it fails, and running the whole suite once per predicate
     outgrew the CI job's time budget. Only pytest exit 1 (tests ran, some failed) is a completed run;
     any other exit, or a run over TIMEOUT seconds, is an error so a crash can never pass."""
     env = dict(os.environ, GUARD_MUTATE=predicate)
@@ -52,7 +53,8 @@ def failed_count(predicate):
 
 def table(rows):
     lines = ["# Mutation check", "",
-             "Each rule's predicate is disabled in turn (replaced by one that returns None) and its own test file is run.",
+             "Each rule's predicate is disabled in turn (replaced by one that returns None) and its own test file is run. "
+             "`is_allowed_form` allows, so it is broadened instead: a configured command with anything behind it is allowed.",
              "Every predicate's own test file must fail. Regenerate with "
              "`python3 destructive-guard/tests/mutation_check.py --write`.", "",
              "| predicate | own test file | failing tests |", "|---|---|---|"]

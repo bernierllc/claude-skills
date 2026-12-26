@@ -1,6 +1,6 @@
 # Mutation check
 
-Each rule's predicate is disabled in turn (replaced by one that returns None) and its own test file is run.
+Each rule's predicate is disabled in turn (replaced by one that returns None) and its own test file is run. `is_allowed_form` allows, so it is broadened instead: a configured command with anything behind it is allowed.
 Every predicate's own test file must fail. Regenerate with `python3 destructive-guard/tests/mutation_check.py --write`.
 
 | predicate | own test file | failing tests |
@@ -21,3 +21,5 @@ Every predicate's own test file must fail. Regenerate with `python3 destructive-
 | `shell_string_blocks` | `test_rule_recursion.py` | 41 |
 | `curl_blocks` | `test_rule_curl_writes.py` | 11 |
 | `unresolved_blocks` | `test_rule_recursion.py` | 19 |
+| `doppler_child` | `test_doppler.py` | 528 |
+| `is_allowed_form` | `test_doppler.py` | 27 |
