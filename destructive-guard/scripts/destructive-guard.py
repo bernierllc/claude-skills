@@ -1563,14 +1563,23 @@ def find_actions(rargv, doppler):
             for a, indir in acts for r in roots or ["."]]
 
 
-# the wrapper options that take no value, the letters first; the word after another option may be its value
-FLAGS = {"env": ("i0v", "--ignore-environment", "--null", "--debug"),
-         "sudo": ("nEHSbiABkPs", "--non-interactive", "--preserve-env", "--set-home", "--stdin", "--background", "--login",
-                  "--askpass", "--bell", "--reset-timestamp", "--preserve-groups", "--shell"),
-         "xargs": ("0rtpxo", "--null", "--no-run-if-empty", "--verbose", "--interactive", "--exit", "--open-tty"),
-         "time": ("pvaqlh", "--portability", "--verbose", "--append", "--quiet"),
-         "timeout": ("v", "--verbose", "--foreground", "--preserve-status"), "caffeinate": ("dimsu",),
-         "command": ("p",), "exec": ("cl",), "setsid": ("cfw", "--ctty", "--fork", "--wait")}
+# every wrapper option that takes no value of its own (GNU, BSD and util-linux manuals), the letters first; the word
+# after any other option may be its value
+FLAGS = {"env": ("i0v", "--ignore-environment", "--null", "--debug", "--list-signal-handling", "--default-signal",
+                 "--ignore-signal", "--block-signal", "--help", "--version"),
+         "sudo": ("ABbEeHiKklNnPSsVv", "--askpass", "--bell", "--background", "--preserve-env", "--edit", "--set-home", "--help",
+                  "--login", "--remove-timestamp", "--reset-timestamp", "--list", "--no-update", "--non-interactive",
+                  "--preserve-groups", "--stdin", "--shell", "--version", "--validate"),
+         "xargs": ("0eiloprtx", "--null", "--eof", "--replace", "--max-lines", "--open-tty", "--interactive",
+                   "--no-run-if-empty", "--verbose", "--exit", "--show-limits", "--help", "--version"),
+         "time": ("ahlpqVv", "--append", "--portability", "--quiet", "--verbose", "--help", "--version"),
+         "timeout": ("fpv", "--foreground", "--preserve-status", "--verbose", "--help", "--version"),
+         "nice": ("", "--help", "--version"), "nohup": ("", "--help", "--version"), "stdbuf": ("", "--help", "--version"),
+         "setsid": ("cfhVw", "--ctty", "--fork", "--wait", "--help", "--version"),
+         "ionice": ("htV", "--ignore", "--help", "--version"), "caffeinate": ("dimsu",), "doas": ("Lns",),
+         "command": ("pVv",), "exec": ("cl",),
+         "watch": ("bCcdeghprtvwx", "--beep", "--color", "--no-color", "--differences", "--errexit", "--chgexit", "--precise",
+                   "--no-rerun", "--no-title", "--no-wrap", "--exec", "--help", "--version")}
 
 
 def names_command(words):
@@ -1586,7 +1595,8 @@ def names_command(words):
             return True
         if w.startswith("-"):
             letters, *names = FLAGS.get(wrapper, ("",))
-            value = "=" not in w and w != "--" and w not in names and bool(w[1:].strip(letters))  # `-nE` is two
+            rest = w[1:].lstrip(letters)  # `-nE` is two options, `-n1` holds its value, `-nu` wants one
+            value = w not in ("--", *names) and "=" not in w if w.startswith("--") else len(rest) == 1 and rest.isalpha()
         elif value or w in WRAPPERS or expands(w) or re.match(r"\w+\+?=|[\d.]+[a-z]?$", w):
             value = False
         else:

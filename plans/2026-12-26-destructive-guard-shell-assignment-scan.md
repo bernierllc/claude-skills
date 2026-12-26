@@ -18,7 +18,7 @@ Refused although harmless (the safe direction):
 2. Another variable's value that holds `SHELL=/bin/fish`, when the command has a `$` or a backtick outside comments, even if nothing uses the variable.
 3. `SHELL=fish` with no slash. Doppler then uses `sh`; the guard treats it as fish.
 4. A `SHELL=` for one command counts for every `doppler --command` in the same line.
-5. A script that starts with a harmless `SHELL=` and ends in a comment naming fish: `bash -c 'SHELL=/bin/bash; id # /bin/fish'` next to a `doppler --command`.
+5. A script that starts with a harmless `SHELL=` and ends in a comment naming fish, csh or tcsh: `bash -c 'SHELL=/bin/bash; id # /bin/fish'` next to a `doppler --command`.
 6. Under a fish or csh `SHELL`, `doppler run --help --command '<text>'` when the text or another option's value holds a brace or a `$`, or is a word with a glob character that could match an option (`'*'`, `'a*'`, `'ls?'`). Unquoted, these could cancel `--help`.
 
 Not noticed (allowed, as before 0.5.0):
