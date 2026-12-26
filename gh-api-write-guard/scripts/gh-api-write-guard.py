@@ -71,7 +71,10 @@ INDIRECT_ALWAYS = re.compile(r"(^|[\s;&|(])(\S*/)?(xargs|parallel|eval|exec|sour
 PROTECTED_HINT = re.compile(r"(?i)rulesets|environments|/protection|\borgs\b|graphql|default_branch|default-branch")
 # Programs that only read: an indirect-exec word among their own arguments is data (a grep pattern, a file name), not a
 # command to run. Nothing else gets this allowance, so every other command keeps the strict check.
-READ_ONLY_EXES = frozenset({"grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "ls"})
+READ_ONLY_EXES = frozenset(
+    {n for n in ("grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "ls")}
+    | {d + "/" + n for d in ("/bin", "/usr/bin") for n in ("grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "ls")}
+)  # exact spellings only: a project-local ./tools/grep is not a reader
 HEREDOC = re.compile(r"<<(?!<)")  # << or <<-, not the <<< here-string
 POSITIONAL = re.compile(r"\$\{?[@*0-9#]")
 GH_HINT = re.compile(r"(?i)\bapi\b|\bgh\b|rulesets|environments|/protection|\borgs/|graphql")
@@ -763,7 +766,7 @@ def _non_reader_text(cmds, subs):
     parts = []
     for c in every:
         ws = words_of(c)
-        if ws and not ws[0].dynamic and os.path.basename(ws[0]) in READ_ONLY_EXES:
+        if ws and not ws[0].dynamic and str(ws[0]) in READ_ONLY_EXES:
             continue
         parts.append(" ".join(str(w) for w in ws))
     return " ; ".join(parts)
@@ -1037,7 +1040,7 @@ def check_command(command, depth, single):
     if repo_edit_default_branch(words):
         found.append("gh repo edit --default-branch (the default branch is an administrator's to change)")
     # A plain reader (grep, cat, ...) never runs its arguments either; a quoted pattern naming `api` is data.
-    is_reader = head < len(words) and not words[head].dynamic and os.path.basename(words[head]) in READ_ONLY_EXES
+    is_reader = head < len(words) and not words[head].dynamic and str(words[head]) in READ_ONLY_EXES
     for w in ([] if is_gh or is_reader else words):  # nested shell body, e.g. sh -c '...' or doppler run -- bash -c '...'
         if ("api" in _flat(w) or re.search(r"\b(curl|wget)\b|\brepo\s+edit\b", w)) and re.search(r"\s", w):
             if POSITIONAL.search(w) and PROTECTED_HINT.search(text):  # bash -c 'gh api "$@"' _ <protected args>

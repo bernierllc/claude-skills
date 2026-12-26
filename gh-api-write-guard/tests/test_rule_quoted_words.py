@@ -8,6 +8,7 @@ MSG = "fed by xargs/eval/exec/source"
 
 # False positives reported by EEA (FRICTION work:gh-api-write-guard-false-positive): read-only greps.
 ALLOWED = [
+    "/usr/bin/grep -n 'api eval' notes.md",
     "grep -il 'issues api' plans/*.md | head",
     "grep -il 'webhook' plans/a.md; grep -il 'source of truth' plans/a.md",
     "grep -n 'xargs\\|eval\\|exec' hooks/gh-api-write-guard.py",
@@ -33,6 +34,8 @@ BLOCKED = [
     "gh api repos/a/b $(xargs echo)",
     "grep x $(xargs gh api repos/a/b)",
     "grep x `eval gh api repos/a/b`",
+    "./tools/grep -F 'api eval' notes.md",
+    "tools/ls -l 'api xargs'",
     "echo x | grep y; xargs gh api repos/a/b",
     "$READER xargs gh api repos/a/b",
     "bash -c 'xargs gh api repos/a/b'",
@@ -45,7 +48,7 @@ BLOCKED = [
 
 @pytest.mark.parametrize("cmd", ALLOWED)
 def test_reader_with_indirect_words_is_allowed(cmd):
-    assert not [v for v in check(cmd) if MSG in v], cmd
+    assert not check(cmd), cmd
 
 
 @pytest.mark.parametrize("cmd", BLOCKED)
