@@ -1164,7 +1164,7 @@ def shell_string_blocks(name, argv, cwd, depth, waived):
     c_flag, script = shell_script(argv) if name in SHELLS else (None, None)
     if c_flag is not None:
         if script is None:
-            return f"`{name} -c`: cannot tell which argument is the script: put it right after `-c`"
+            return Unreadable(f"`{name} -c`: cannot tell which argument is the script: put it right after `-c`")
         return check(argv[script], cwd, depth + 1, waived)
     if name == "eval":
         return check(" ".join(argv[1:]), cwd, depth + 1, waived)
@@ -1310,6 +1310,7 @@ def without_scripts(raw):
 
 def unresolved_blocks(raw, rargv, spec, doppler=True):
     """A block when a command word, or a word that decides one of the rules, is an expansion the guard cannot read.
+    doppler: rargv is what doppler starts; False reads doppler as a command like any other.
 
     raw is the segment as parsed, rargv the same words after unwrap(); spec marks a segment behind a wrapper. There
     the parser also yields every later word as a possible command (`sudo a b` gives `a b` and `b`); those guesses
@@ -1324,7 +1325,7 @@ def unresolved_blocks(raw, rargv, spec, doppler=True):
     # unwrap() rebuilt the words (`env -S '...'`) when they are not a suffix of raw: then every raw word, split
     # the way -S splits it, counts as context, so an xargs or GIT_CONFIG in front is never lost
     behind = raw[:len(raw) - len(rargv)] if raw[len(raw) - len(rargv):] == rargv \
-        else [p for w in without_scripts(raw) for p in w.split()]
+        else [p for w in (without_scripts(raw) if doppler else raw) for p in w.split()]
     if name == "git" and any(re.match(r"GIT_CONFIG\w*=", w.translate(_unhide)) for w in behind):
         return "`git` with `GIT_CONFIG*` set on the command: config from the environment can change what git runs"
     xargs = [os.path.basename(w.translate(_unhide)) == "xargs" for w in behind]
@@ -1422,13 +1423,14 @@ def glob_blocks(argv, cwd):
     return None
 
 
-UNREADABLE = ("cannot ", "the command has unbalanced quotes")  # how a reason starts when no rule found anything
+class Unreadable(str):
+    """A block because the guard cannot read the command, not because a rule found something in it."""
 
 
 def parse_failure(cmd):
     """A block reason when the shell parser cannot tokenize cmd (unbalanced quotes)."""
     if _shell_tokens and _strip and _shell_tokens(_strip(cmd)) is None:
-        return "the command has unbalanced quotes, so the guard cannot tell what it runs"
+        return Unreadable("the command has unbalanced quotes, so the guard cannot tell what it runs")
     return None
 
 
@@ -1586,7 +1588,7 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None, anew=False):
     try:
         why = parse_failure(cmd) or (nested_blocks(cmd, cwd, depth, waived) if doppler is None else None)
     except ValueError as e:  # an unclosed `$(`: the guard cannot tell what runs
-        return f"cannot parse the command ({e})"
+        return Unreadable(f"cannot parse the command ({e})")
     if why:
         return why
     if doppler is None:
@@ -1632,13 +1634,19 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None, anew=False):
                     child = doppler_child(child)
                 if child and child is not raw and os.path.basename(child[0].translate(_unhide)) in WRAPPERS:
                     why = check(shlex.join(w.translate(_unhide) for w in child), cwd, depth + 1, waived, anew=True)
-                    if why and not (argument and why.startswith(UNREADABLE)):
+                    if why and not (argument and isinstance(why, Unreadable)):
                         return why
         except ValueError as e:
             if behind and not may_start_doppler(" ".join(raw)):  # only a redirection named it (`xargs >| doppler.log -0P 2`)
                 continue
-            return f"cannot read the wrapper options ({e}); spell each option as its own word"
-        others = find_actions(unwrap(raw, False), False) if behind else []
+            return Unreadable(f"cannot read the wrapper options ({e}); spell each option as its own word")
+        others = find_actions(unwrap(raw, False), False) if behind or doppler and may_start_doppler(" ".join(raw)) else []
+        if not behind:  # doppler read as any other command first: `npx foo doppler run --command xargs` hands xargs to foo
+            for rargv, _ in others:
+                why = unresolved_blocks(raw, rargv, spec, False)
+                if why:
+                    return Unreadable(why)
+        printed = argument and tool_name(raw[0].translate(_unhide)) == "doppler"  # what doppler would start, too
         for rargv, here in actions:
             if not rargv:
                 continue
@@ -1647,11 +1655,11 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None, anew=False):
             name = tool_name(argv[0])
             if CONFIG_WRITE.search(" ".join(argv)):  # the parsed words, for spellings the text check above misses
                 _config_written = True
-            if (rargv, here) in others and name not in ("doppler", "cd", "pushd", "popd"):
+            if behind and (rargv, here) in others and name not in ("doppler", "cd", "pushd", "popd"):
                 continue
             why = unresolved_blocks(raw, rargv, spec, doppler) or (None if guess else glob_blocks(argv, wd))
-            if why:
-                return why
+            if why and not printed:
+                return Unreadable(why)
             if name == "cd":
                 known = "/" if anew and cwd is None and os.path.isabs(argv[-1]) else cwd
                 cwd, oldcwd = cd_target(argv, known, oldcwd)[0] if plain else None, cwd
@@ -1663,8 +1671,8 @@ def check(cmd, cwd, depth=0, waived=None, doppler=None, anew=False):
                 why = curl_blocks(argv[1:])
             elif name in SHELLS or name == "eval":
                 why = shell_string_blocks(name, argv, wd, depth, waived)
-                if argument and why and why.startswith(UNREADABLE) and tool_name(raw[0].translate(_unhide)) == "doppler":
-                    why = None  # as above
+                if printed and isinstance(why, Unreadable):
+                    why = None
             elif name == "rm":
                 why = rm_blocks(argv[1:], wd) or rm_worktree_data(argv[1:], wd)
             elif name == "git":
@@ -1699,7 +1707,9 @@ def redact(text, cmd):
     """text without the doppler tokens in cmd: a block reason may quote words of the command."""
     if not names_doppler(cmd):
         return text
-    found = {v for c in (cmd, join_continuations(cmd)) for t in (c, re.sub(r"['\"\\]", "", c)) for v in TOKEN.findall(t)}
+    texts = [t for c in (cmd, join_continuations(cmd)) for t in (c, REDIRECTIONS[1][1].sub(" ", c))]  # `--token >x T`
+    found = {v for c in texts for t in (c, re.sub(r"['\"\\]", "", c)) for v in TOKEN.findall(t)}
+    found |= {v for c in texts for v in re.findall(r"dp\.[a-z]+\.[\w.-]+", c)}  # the shape of one, wherever it is
     found |= {f(v) for v in found for f in (lambda v: re.sub(r"['\"\\]", "", v), lambda v: v.strip("'\""))}
     found = sorted(found - {""}, key=len, reverse=True)
     return re.sub("|".join(map(re.escape, found)), "[redacted]", text) if found else text

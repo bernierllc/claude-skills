@@ -363,6 +363,24 @@ def test_block_message_never_shows_a_doppler_token(tmp_path, cmd):
     assert SENTINEL not in done.stderr + done.stdout and SENTINEL.split(".")[-1] not in done.stderr
 
 
+@pytest.mark.parametrize("token", [SENTINEL, "S3NTINEL"])  # with and without the usual shape of a token
+@pytest.mark.parametrize("words", [
+    "doppler run --token >out {0} -- '{0}'$X", "doppler run --token {0}>out -- '{0}'$X",
+    "doppler run --token={0}>out -- '{0}'$X", "doppler run --token>out {0} -- '{0}'$X",
+    "doppler run -t>out {0} -- '{0}'$X", "doppler run --token 2>&1 {0} -- '{0}'$X",
+    "doppler run --token &>out {0} -- '{0}'$X", "doppler run --token \\\n>out {0} -- '{0}'$X",
+    "DOPPLER_TOKEN={0}>out doppler run -- '{0}'$X", "doppler run '--token' >'a b' '{0}' -- '{0}'$X",
+])
+def test_a_token_next_to_a_redirection_is_redacted(words, token):
+    code, why, _ = G.decide(words.format(token), WT)
+    assert code == 2 and "[redacted]" in why and token not in why
+
+
+def test_a_token_away_from_its_option_is_redacted():
+    code, why, _ = G.decide(f"T={SENTINEL}; doppler run -- {SENTINEL}$X", WT)
+    assert code == 2 and "[redacted]" in why and SENTINEL not in why
+
+
 def test_a_reason_that_quotes_a_token_is_redacted():
     cmd = f"doppler run --token {SENTINEL} -- x"
     assert G.redact(f"cannot read `{SENTINEL}`", cmd) == "cannot read `[redacted]`"
@@ -495,6 +513,27 @@ def test_every_redirection_operator_in_every_place(cmd, op, script, code):
 ])
 def test_redirection_around_a_command(tmp_path, cmd, code):
     assert G.decide(cmd, str(tmp_path))[0] == code  # a real directory: git looks up aliases there
+
+
+@pytest.mark.parametrize("cmd, code", [
+    # only printed: a script the guard cannot read is no block
+    ("npm exec -- echo doppler run --command 'bash -c'", 0), ("env echo doppler run --command 'bash -c' > out", 0),
+    ("npm exec -- echo doppler run --command='$X'", 0), ("npx -y echo doppler run --command='$X'", 0),
+    ("env echo doppler run --command 'npm test' > out", 0),
+    # started
+    ("npm exec -- doppler run --command 'bash -c'", 2), ("env doppler run --command 'bash -c' > out", 2),
+    ("npm exec -- doppler run --command='$X'", 2), ("env doppler run --command='$X' > out", 2),
+    ("npm exec -- foo doppler run --command 'git reset --hard'", 2),
+    ("env foo doppler run --command 'git reset --hard' > out", 2),
+    # the word after --command may be one of the other command's own, as it was before doppler was read
+    ("npm exec -- echo doppler run --command xargs", 2), ("npx foo doppler run --command xargs", 2),
+    ("npx foo doppler run --command 'xargs -I{} x'", 2), ("watch echo doppler run --command xargs", 2),
+    ("env -S 'npx foo' doppler run --command xargs", 2), ("find . -exec npx foo doppler run --command xargs \\;", 2),
+    ("find . -exec git status doppler --command 'xargs -I{} x' \\;", 2),
+    ("npx foo doppler run --command echo", 0), ("find . -exec npx foo doppler run --command echo \\;", 0),
+])
+def test_doppler_behind_another_command(cmd, code):
+    assert G.decide(cmd, WT)[0] == code
 
 
 @pytest.mark.parametrize("before, cmd, code", [

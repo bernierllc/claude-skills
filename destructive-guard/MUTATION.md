@@ -21,5 +21,5 @@ Every predicate's own test file must fail. Regenerate with `python3 destructive-
 | `shell_string_blocks` | `test_rule_recursion.py` | 41 |
 | `curl_blocks` | `test_rule_curl_writes.py` | 11 |
 | `unresolved_blocks` | `test_rule_recursion.py` | 19 |
-| `doppler_child` | `test_doppler.py` | 368 |
+| `doppler_child` | `test_doppler.py` | 394 |
 | `is_allowed_form` | `test_doppler.py` | 27 |
