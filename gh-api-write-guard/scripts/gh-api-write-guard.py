@@ -761,7 +761,7 @@ def _only_readers(cmds, subs, cmd):
     """True only when the whole line is plain static reader commands: no substitution, grouping, function definition,
     heredoc or here-string, and every command is a reader spelled exactly. Anything mixed keeps the strict check on the
     whole flattened text, so a redefined reader name or a quoted indirect word can never ride on the exemption."""
-    if subs or re.search(r"<<|[(){}`]", cmd):
+    if subs or re.search(r"[<>#(){}`]", cmd):  # redirects and comments carry text that is not reader argv (Codex round 3 P2)
         return False
     return bool(cmds) and all(
         (ws := words_of(c)) and not any(w.dynamic for w in ws) and str(ws[0]) in READ_ONLY_EXES for c in cmds)
@@ -786,12 +786,13 @@ def violations(cmd, depth=0):
             return [f"a gh api or curl/wget call near a protected path cannot be parsed ({e}); run the literal command alone"]
         return []
     cmds = commands(items)
-    if re.search(r"\bapi\b", flat) and INDIRECT_ALWAYS.search(flat) and not _only_readers(cmds, subs, cmd):
+    readers_only = _only_readers(cmds, subs, cmd)
+    if re.search(r"\bapi\b", flat) and INDIRECT_ALWAYS.search(flat) and not readers_only:
         return ["gh api fed by xargs/eval/exec/source cannot be inspected"]
     single = len(cmds) == 1 and not subs  # allowance: the gh api call is the whole line
     found = []
     for c in cmds:
-        found += check_command(c, depth, single)
+        found += check_command(c, depth, single, readers_only)
     for body in subs:  # a substitution runs too; its output only ever reaches the line as a dynamic word
         for c in commands(body):
             found += check_command(c, depth + 1, False)
@@ -1016,7 +1017,7 @@ def repo_root_refusal(method, body):
     return None
 
 
-def check_command(command, depth, single):
+def check_command(command, depth, single, readers_only=False):
     words = words_of(command)
     if not words:
         return []
@@ -1035,7 +1036,7 @@ def check_command(command, depth, single):
     if repo_edit_default_branch(words):
         found.append("gh repo edit --default-branch (the default branch is an administrator's to change)")
     # A plain reader (grep, cat, ...) never runs its arguments either; a quoted pattern naming `api` is data.
-    is_reader = head < len(words) and not words[head].dynamic and str(words[head]) in READ_ONLY_EXES
+    is_reader = readers_only and head < len(words) and not words[head].dynamic and str(words[head]) in READ_ONLY_EXES
     for w in ([] if is_gh or is_reader else words):  # nested shell body, e.g. sh -c '...' or doppler run -- bash -c '...'
         if ("api" in _flat(w) or re.search(r"\b(curl|wget)\b|\brepo\s+edit\b", w)) and re.search(r"\s", w):
             if POSITIONAL.search(w) and PROTECTED_HINT.search(text):  # bash -c 'gh api "$@"' _ <protected args>
