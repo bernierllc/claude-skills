@@ -138,6 +138,10 @@ jobs:
           python3 -m pip install --quiet pillow==11.0.0
           python3 -B -m unittest discover -s archviz-toolkit/tests -p 'test_*.py'
 
+      - name: backup-guard tests
+        # Runs the hook's built-in cases on temp dirs and a fake CLI; -B keeps bytecode out of the skill.
+        run: python3 -B -m unittest discover -s railway-backup-guard/tests -p 'test_*.py'
+
       - name: adversarial-review tests
         # Runs the reviewer env line from SKILL.md; probes touch only temp dirs and a stub gh.
         run: python3 -B -m unittest discover -s adversarial-review/tests -p 'test_*.py'
