@@ -34,6 +34,8 @@ Copy `scripts/railway-backup-guard.py` to a stable path and add this to the sett
 
 Run the interpreter on the script directly, with no wrapper: a missing script then makes `python3` exit 2, which blocks the call. `onFailure` makes a crash, startup failure or timeout block too; it needs a Claude Code version that supports it (see the hooks reference, "block the action when a hook fails"). The script itself fails closed: every error it can catch exits 2.
 
+The guard covers the `Bash` tool and the Railway MCP delete tools only. Shell commands run through any other tool (for example `PowerShell` on Windows) are not guarded; do not rely on this hook there, and verify the shell path and the MCP path separately when you use both.
+
 Verify in the session you will rely on before trusting the guard. Settings can be ignored (for example when managed policy sets `allowManagedHooksOnly`, which skips user and project hooks), and `/hooks` shows what is loaded. Then run `python3 /absolute/path/railway-backup-guard.py --selftest`, and in that session ask the agent to run a harmless Railway delete against a project that does not exist: the call must be refused with a railway-backup-guard message. A delete that runs, or no message, means the guard is not wired.
 
 Replacing a hook already installed outside a repository (for example `~/.claude/hooks/railway-backup-guard.py`) is a decision for the person who owns the machine: show them the diff against the installed file first.
