@@ -319,7 +319,8 @@ def check_bash(cmd):
     # `railway api` takes the same GraphQL as a direct backboard call: only an inline read query is let through
     if (cli_delete(cmd) or cli_not_read_only(cmd) or GQL_DELETE.search(cmd)
             or (BACKBOARD.search(cmd) and (FILE_BODY.search(cmd) or MUTATION.search(cmd)))
-            or (RAILWAY_API.search(cmd) and (MUTATION.search(cmd) or API_INPUT.search(cmd)))):
+            # single-quoted text is literal to the shell, so `$id` there is a GraphQL variable, not an expansion
+            or (RAILWAY_API.search(cmd) and (MUTATION.search(cmd) or API_INPUT.search(re.sub(r"'[^']*'", "''", cmd))))):
         return ["Railway deletes from Bash are not checked, so they are blocked. Use mcp__railway__delete-service "
                 "/ delete-volume / delete-bucket, which name their target and are checked for a backup "
                 "(for a whole project: delete its data stores that way first, then the project in the dashboard)"]
@@ -439,6 +440,11 @@ def selftest():
         run("railway api query from a file blocks", bash("railway api -f q.graphql"), 2)
         run("railway api query from stdin blocks", bash("railway api < q.graphql"), 2)
         run("railway api inline read passes", bash("railway api 'query{me{id}}'"), 0)
+        run("railway api read with a graphql variable passes",
+            bash("railway api --variables '{\"id\":\"1\"}' 'query($id:String!){project(id:$id){name}}'"), 0)
+        run("railway api double-quoted shell variable blocks", bash('railway api "query{x(id:$ID)}"'), 2)
+        run("railway api command substitution in single quotes then outside blocks",
+            bash("railway api 'query{x}' $(cat q)"), 2)
         for c in ("railway delete -y", "cd x && railway volume delete -v pg", "FOO=1 npx railway delete",
                   "true; /usr/local/bin/railway delete", "railway service delete s", "env railway delete",
                   "env FOO=1 railway volume delete", "if true; then railway volume delete; fi",
