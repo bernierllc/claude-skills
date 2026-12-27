@@ -4,12 +4,15 @@
 The guard (railway-backup-guard.py) never inspects what is inside a backup; it trusts the record this script
 writes next to the file, because this script is the one place that knows what it dumped. Usage:
 
-  railway-backup.py postgres --project P --env E --store NAME --service-id ID [--volume-id ID ...] --url-env VAR
-  railway-backup.py redis    --project P --env E --store NAME --service-id ID [--volume-id ID ...] --url-env VAR
-  railway-backup.py postgres|redis --project P --env E --for-volume-id VID --url-env VAR   (backs up volume VID, for delete-volume)
-  railway-backup.py volume   --project P --env E --volume-id ID --source DIR
-  railway-backup.py volume   --project P --env E --store NAME --service-id ID --volume-id ID ... --source DIR   (for delete-service)
-  railway-backup.py bucket   --project P --env E --bucket-id ID --source DIR
+  railway-backup.py postgres --project P --env E --env-id EID --store NAME --service-id ID [--volume-id ID ...] --url-env VAR
+  railway-backup.py redis    --project P --env E --env-id EID --store NAME --service-id ID [--volume-id ID ...] --url-env VAR
+  railway-backup.py postgres|redis --project P --env E --env-id EID --for-volume-id VID --url-env VAR   (for delete-volume)
+  railway-backup.py volume   --project P --env E --env-id EID --volume-id ID --source DIR
+  railway-backup.py volume   --project P --env E --env-id EID --store NAME --service-id ID --volume-id ID ... --source DIR   (for delete-service)
+  railway-backup.py bucket   --project P --env E --env-id EID --bucket-id ID --source DIR
+
+--env-id is the environment's id: resource ids span environments and a name can be reused or swapped, so the
+guard matches the id recorded here against the one in the delete call.
 
 --url-env names an environment variable holding the connection URL (its value is never printed). `volume` and
 `bucket` archive a directory you already downloaded or mounted. Files land under
@@ -143,6 +146,7 @@ def main(argv):
     ap.add_argument("kind", choices=sorted(SUFFIX))
     ap.add_argument("--project", required=True)
     ap.add_argument("--env", required=True)
+    ap.add_argument("--env-id", required=True, help="the environment's id (the name can be reused or swapped)")
     ap.add_argument("--store")
     ap.add_argument("--service-id")
     ap.add_argument("--volume-id", action="append", default=[])
@@ -179,6 +183,7 @@ def main(argv):
             if not a.bucket_id:
                 ap.error("bucket needs --bucket-id")
             store, ids = f"bucket-{a.bucket_id}", {"bucket_id": a.bucket_id}
+    ids["environment_id"] = a.env_id  # resource ids span environments; the guard matches this id, not the name
     path, rec = take(a.kind, ROOT, a.project, a.env, store, ids, url, source)
     print(f"backup: {path} ({rec['count']} {'empty, proof recorded' if rec['empty'] else 'counted'})")
     return 0
@@ -261,22 +266,25 @@ def selftest():
         ROOT = os.path.join(root, "fresh", "railway")
         os.environ["RBG_TEST_URL"] = "postgres://x"
         try:
-            main(["postgres", "--project", "p", "--env", "e", "--for-volume-id", "v9", "--url-env", "RBG_TEST_URL"])
+            main(["postgres", "--project", "p", "--env", "e", "--env-id", "e1", "--for-volume-id", "v9",
+                  "--url-env", "RBG_TEST_URL"])
         finally:
             ROOT = old_root
             os.umask(old_umask)
         ROOT = os.path.join(root, "svc")
-        main(["volume", "--project", "p", "--env", "e", "--store", "Files", "--service-id", "s5",
+        main(["volume", "--project", "p", "--env", "e", "--env-id", "e1", "--store", "Files", "--service-id", "s5",
               "--volume-id", "v5", "--source", src])
         sdir = os.path.join(root, "svc", "p", "e", "Files", datetime.date.today().isoformat())
         sr = [n for n in os.listdir(sdir) if n.endswith(".json")]
-        if len(sr) != 1 or json.load(open(os.path.join(sdir, sr[0])))["ids"] != {"service_id": "s5", "volume_ids": ["v5"]}:
-            fails.append("a service-scoped volume backup must carry {service_id, volume_ids}")
+        if len(sr) != 1 or json.load(open(os.path.join(sdir, sr[0])))["ids"] != {
+                "service_id": "s5", "volume_ids": ["v5"], "environment_id": "e1"}:
+            fails.append("a service-scoped volume backup must carry {service_id, volume_ids, environment_id}")
         ROOT = os.path.join(root, "fresh", "railway")
         day = os.path.join(root, "fresh", "railway", "p", "e", "volume-v9", datetime.date.today().isoformat())
         recs = [n for n in os.listdir(day) if n.endswith(".json")]
-        if len(recs) != 1 or json.load(open(os.path.join(day, recs[0])))["ids"] != {"volume_id": "v9"}:
-            fails.append("--for-volume-id must file the dump under volume-<id> with ids {volume_id}")
+        if len(recs) != 1 or json.load(open(os.path.join(day, recs[0])))["ids"] != {
+                "volume_id": "v9", "environment_id": "e1"}:
+            fails.append("--for-volume-id must file the dump under volume-<id> with ids {volume_id, environment_id}")
         if oct(os.stat(os.path.join(root, "fresh", "railway")).st_mode & 0o777) != "0o700":
             fails.append("a fresh backup root must be mode 700 whatever the umask")
     finally:

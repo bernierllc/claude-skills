@@ -271,7 +271,7 @@ def check_targets(p, targets, now, root, deadline):
         svc, env = p["services"].get(sid, sid), p["envs"].get(eid, eid)
         vids = sorted(v for v, insts in p["volumes"].items() if (sid, eid) in insts)
         ok, detail = backup_ok(root, [p["name"], env, svc], now, deadline,
-                               ids={"service_id": sid, "volume_ids": vids})
+                               ids={"service_id": sid, "volume_ids": vids, "environment_id": eid})
         if not ok:
             problems.append(f"{p['name']}/{env}/{svc} holds data; {detail}")
     return problems
@@ -288,12 +288,13 @@ def check_mcp(tool, inp, now, read, root, deadline):
             raise Unreadable("no bucketId in the call")
         # a bucket is per environment: the backup must cover the environment being deleted, or every one
         env = inp.get("environmentId")
-        envs = [p["envs"].get(env, env)] if env else sorted(p["envs"].values())
+        envs = [(env, p["envs"].get(env, env))] if env else sorted(p["envs"].items(), key=lambda kv: kv[1])
         if not envs:
             raise Unreadable("the project has no environments to check the bucket against")
         out = []
-        for name in envs:
-            ok, detail = backup_ok(root, [p["name"], name, f"bucket-{b}"], now, deadline, ids={"bucket_id": b})
+        for eid, name in envs:  # the record carries the environment id: a reused or swapped name never matches
+            ok, detail = backup_ok(root, [p["name"], name, f"bucket-{b}"], now, deadline,
+                                   ids={"bucket_id": b, "environment_id": eid})
             if not ok:
                 out.append(f"bucket {b} in {p['name']}/{name}: {detail}")
         return out
@@ -304,13 +305,13 @@ def check_mcp(tool, inp, now, read, root, deadline):
         env = inp.get("environmentId")
         # keyed by the volume id, never the service name: a replacement volume on the same service must not
         # inherit the old one's backup, and a detached instance (serviceId null) has no service name
-        insts = {(p["envs"].get(eid, eid), p["services"].get(sid)) for sid, eid in p["volumes"].get(v, [])
+        insts = {(eid, p["envs"].get(eid, eid), p["services"].get(sid)) for sid, eid in p["volumes"].get(v, [])
                  if not env or eid == env}
         out = []
-        for name, svc in sorted(insts, key=str) or [(p["envs"].get(env, env) if env else "unattached", None)]:
+        for eid, name, svc in sorted(insts, key=str) or [(env, p["envs"].get(env, env) if env else "unattached", None)]:
             # the format is the attached service's (a Redis export must not clear a Postgres volume)
             ok, detail = backup_ok(root, [p["name"], name, f"volume-{v}"], now, deadline,
-                                   formats(svc) if svc else None, ids={"volume_id": v})
+                                   formats(svc) if svc else None, ids={"volume_id": v, "environment_id": eid})
             if not ok:
                 out.append(f"volume {v} in {p['name']}/{name} holds data; {detail}")
         return out
@@ -505,6 +506,7 @@ def selftest():
         def back(d, fn, k, ids, count=1, data=b"data", **change):
             """A backup file plus the record the writer script makes, then `change` applied to the record."""
             path = put(os.path.join(d, fn), data)
+            ids = {"environment_id": E, **ids}  # fixtures live in the one environment E unless a case names another
             extra = None
             if k == "postgres":
                 extra = {"globals_sha256": rb.sha256_of(put(path + ".globals.sql", b"create role app;"))}
@@ -607,6 +609,9 @@ def selftest():
         run("tampered bucket tarball blocks", mcp("delete-bucket", bucketId="b1"), 2)
         tgz = back(b_day, "b1.tgz", "bucket", {"bucket_id": "other"})
         run("record for another bucket blocks", mcp("delete-bucket", bucketId="b1"), 2)
+        back(b_day, "b1.tgz", "bucket", B1)
+        back(b_day, "b1.tgz", "bucket", {"bucket_id": "b1", "environment_id": "99999999-1111-1111-1111-111111111111"})
+        run("record for another environment id (same name) blocks", mcp("delete-bucket", bucketId="b1"), 2)
         back(b_day, "b1.tgz", "bucket", B1)
         run("bucket id with a path separator blocks", mcp("delete-bucket", bucketId="../staging"), 2)
         run("bucket delete in an environment with no backup blocks",
