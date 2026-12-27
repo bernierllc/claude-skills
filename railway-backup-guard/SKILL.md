@@ -22,7 +22,17 @@ Version 1.0.0 fixes the first release's bug: it read only `user.accessToken` and
 
 ## Installing
 
-`hooks.json` declares the hook (`pre_tool_use`, `blocking: true`, a 600 s timeout) and runs `scripts/railway-backup-guard.py` through `aec run-script`. `aec install skill railway-backup-guard` writes the hook entry into the agent's settings, but aec's `pre_tool_use` translation has no per-hook `matcher` or `onFailure` yet. The entry therefore runs on every tool (the script ignores tools it does not guard), and a crash, startup failure or timeout of the hook process lets the call proceed. After installing, edit the written entry in `~/.claude/settings.json` to add `"matcher": "Bash|mcp__railway__.*"` and `"onFailure": "block"` to the hook. Until aec supports both fields, treat an install without that edit as unguarded against hook-process failures. The script itself fails closed: every error it can catch exits 2.
+Wire the hook by hand until aec can express it. `hooks.json` is the declaration aec reads, but aec's `pre_tool_use` translation has no per-hook `matcher` or `onFailure`, and its generated command wrapper exits 0 with a warning when the script is missing. An `aec install` alone is therefore not a guard: do not rely on it.
+
+Copy `scripts/railway-backup-guard.py` to a stable path and add this to the settings file of the scope you want guarded (`~/.claude/settings.json` for every project; aec itself writes `<repo>/.claude/settings.json`, which does not cover other repos):
+
+```json
+{"hooks": {"PreToolUse": [{"matcher": "Bash|mcp__railway__.*",
+  "hooks": [{"type": "command", "timeout": 600, "onFailure": "block",
+    "command": "python3 /absolute/path/railway-backup-guard.py"}]}]}}
+```
+
+Run the interpreter on the script directly, with no wrapper: a missing script then makes `python3` exit 2, which blocks the call. `onFailure` makes a crash, startup failure or timeout block too; it needs a Claude Code version that supports it (see the hooks reference, "block the action when a hook fails"). The script itself fails closed: every error it can catch exits 2.
 
 Replacing a hook already installed outside a repository (for example `~/.claude/hooks/railway-backup-guard.py`) is a decision for the person who owns the machine: show them the diff against the installed file first.
 
