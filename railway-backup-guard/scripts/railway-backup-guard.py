@@ -20,7 +20,9 @@ A target is a data store when Railway reports a volume mounted on it (the API's 
 needs a verified backup at
   ~/backups/railway/<project name>/<environment name>/<service name>/<YYYY-MM-DD>/<file>
 An unattached volume uses <service name> = volume-<volumeId>; a bucket uses
-  ~/backups/railway/<project name>/bucket-<bucketId>/<YYYY-MM-DD>/<file>.tar[.gz] or .tgz
+  ~/backups/railway/<project name>/<environment name>/bucket-<bucketId>/<YYYY-MM-DD>/<file>.tar[.gz] or .tgz
+(a bucket is per environment: a delete naming no environment needs one for every environment)
+The project is read with `railway api`, so the hook holds no token and uses whatever login the CLI has.
 The file must be a regular file and every directory from ~/backups/railway down a real directory (no
 symlinks), dirs mode 700, file mode 600, under 24 h old, of the store's format (a service named
 *postgres* or *pg* needs .dump, *redis* needs .rdb), and read back whole: .dump lists at least one
@@ -42,9 +44,7 @@ import stat
 import subprocess
 import sys
 import time
-import urllib.request
 
-API = "https://backboard.railway.com/graphql/v2"
 ROOT = os.path.expanduser("~/backups/railway")
 MAX_AGE = 24 * 3600
 MCP_TOOLS = {"mcp__railway__delete-service", "mcp__railway__delete-volume", "mcp__railway__delete-bucket"}
@@ -53,7 +53,8 @@ GQL_DELETE = re.compile(r"\b(serviceDelete|volumeDelete|projectDelete|environmen
 BACKBOARD = re.compile(r"backboard\.railway\.(com|app)")
 FILE_BODY = re.compile(r"(?:-d|--data(?:-binary|-raw|-urlencode)?|--json|-T|--upload-file)[\s=]*['\"]?@")
 # both words anywhere in the line, once quoting is gone: `rail"way" de\\lete` is still caught
-CLI_WORDS = (re.compile(r"\brailway\b"), re.compile(r"\bdelete\b"))
+# (`railway volume` also accepts remove and rm)
+CLI_WORDS = (re.compile(r"\brailway\b"), re.compile(r"\b(delete|remove|rm)\b"))
 HOOK_BUDGET = 540  # seconds; the hook is registered with "timeout": 600
 
 
@@ -84,36 +85,17 @@ class Unreadable(Exception):
     pass
 
 
-def railway_token(environ=None, config_path="~/.railway/config.json"):
-    """The user token, in the Railway CLI's own order: RAILWAY_API_TOKEN, user.accessToken, legacy user.token.
-
-    Empty or null values are skipped, as the CLI does. Raises Unreadable (never TypeError) when none is found."""
-    environ = os.environ if environ is None else environ
-    token = environ.get("RAILWAY_API_TOKEN")
-    if not token:
-        try:
-            with open(os.path.expanduser(config_path)) as f:
-                user = json.load(f)["user"]
-            token = user.get("accessToken") or user.get("token")
-        except (OSError, KeyError, TypeError, ValueError, AttributeError) as e:
-            raise Unreadable(f"no Railway CLI login to read the project ({e.__class__.__name__}); run `railway whoami`")
-    if not isinstance(token, str) or not token:
-        raise Unreadable("no Railway user token: RAILWAY_API_TOKEN is unset and config.json user.accessToken and user.token are empty; run `railway login`")
-    return token
-
-
-def gql(query, variables):
-    token = railway_token()
-    req = urllib.request.Request(API, data=json.dumps({"query": query, "variables": variables}).encode(),
-                                 headers={"Authorization": "Bearer " + token, "Content-Type": "application/json",
-                                          "User-Agent": "railway-backup-guard"})
+def gql(query, variables, cli="railway"):
+    """Read through `railway api`: the CLI holds the login (env token, config file, or a wrapper on PATH),
+    so the hook never sees, stores or sends a token. Any failure blocks the delete: fail closed."""
     try:
-        with urllib.request.urlopen(req, timeout=6) as r:
-            body = json.loads(r.read())
-    except Exception as e:  # any transport/HTTP/JSON failure blocks the delete: fail closed
-        raise Unreadable(f"Railway API read failed ({e.__class__.__name__}: {e})")
-    if not isinstance(body, dict) or body.get("errors") or not body.get("data"):
-        raise Unreadable("Railway API returned errors or no data")
+        r = subprocess.run([cli, "api", "--compact", "--variables", json.dumps(variables), query],
+                           capture_output=True, text=True, timeout=30)
+        body = json.loads(r.stdout)
+    except Exception as e:  # not installed, timeout, not JSON; class name only, never the text
+        raise Unreadable(f"`railway api` failed to run ({e.__class__.__name__}); check `railway whoami`")
+    if r.returncode != 0 or not isinstance(body, dict) or body.get("errors") or not body.get("data"):
+        raise Unreadable("`railway api` returned an error or no data; check `railway whoami`")
     return body["data"]
 
 
@@ -270,8 +252,17 @@ def check_mcp(tool, inp, now, read, root, deadline):
         b = inp.get("bucketId")
         if not b:
             raise Unreadable("no bucketId in the call")
-        ok, detail = backup_ok(root, [p["name"], f"bucket-{b}"], now, deadline)
-        return [] if ok else [f"bucket {b} in {p['name']}: {detail}"]
+        # a bucket is per environment: the backup must cover the environment being deleted, or every one
+        env = inp.get("environmentId")
+        envs = [p["envs"].get(env, env)] if env else sorted(p["envs"].values())
+        if not envs:
+            raise Unreadable("the project has no environments to check the bucket against")
+        out = []
+        for name in envs:
+            ok, detail = backup_ok(root, [p["name"], name, f"bucket-{b}"], now, deadline)
+            if not ok:
+                out.append(f"bucket {b} in {p['name']}/{name}: {detail}")
+        return out
     if tool.endswith("delete-volume"):
         v = inp.get("volumeId")
         if not v:
@@ -474,7 +465,7 @@ def selftest():
         os.symlink(os.path.join(root, "demo", "staging", "Redis"), os.path.join(root, "demo", "staging", "Postgres"))
         run("symlinked store directory blocks", mcp("delete-service", serviceId=S_PG), 2)
 
-        b_day = mkdirs("demo", "bucket-b1", today)
+        b_day = mkdirs("demo", "staging", "bucket-b1", today)
         put(os.path.join(b_day, "dump.rdb"), good_rdb)
         run("bucket with a non-tarball blocks", mcp("delete-bucket", bucketId="b1"), 2)
         os.remove(os.path.join(b_day, "dump.rdb"))
@@ -484,33 +475,39 @@ def selftest():
         os.chmod(tgz, 0o600)
         run("bucket with a verified tarball passes", mcp("delete-bucket", bucketId="b1"), 0)
         run("bucket id with a path separator blocks", mcp("delete-bucket", bucketId="../staging"), 2)
-        # credential lookup: the real source, not a fake read function
-        cfg_dir = os.path.join(root, "cfg")
-        os.makedirs(cfg_dir)
+        run("bucket delete in an environment with no backup blocks",
+            mcp("delete-bucket", bucketId="b1", environmentId="99999999-1111-1111-1111-111111111111"), 2)
+        run("bucket delete scoped to the backed-up environment passes", mcp("delete-bucket", bucketId="b1", environmentId=E), 0)
+        run("volume rm alias blocks", bash("railway volume rm -v pg"), 2)
+        run("volume remove alias blocks", bash("railway volume remove -v pg"), 2)
+        # the real gql path against a fake `railway` CLI: success, and every failure blocks with no output echoed
+        fake = os.path.join(root, "fake-railway")
 
-        def token_case(name, environ, user, want):
-            cfg = os.path.join(cfg_dir, name.replace(" ", "_") + ".json")
-            if user is not None:
-                with open(cfg, "w") as f:
-                    json.dump({"user": user}, f)
+        def gql_case(name, script, want):
+            with open(fake, "w") as f:
+                f.write("#!/bin/sh\n" + script + "\n")
+            os.chmod(fake, 0o700)
             try:
-                got = railway_token(environ, cfg)
-            except Unreadable:
-                got = None
-            except Exception as e:  # a TypeError here is the bug this case pins
-                got = f"{e.__class__.__name__}"
+                got = gql("query{x}", {"id": "1"}, cli=fake)
+            except Unreadable as e:
+                got = "unreadable"
+                if "SECRET" in str(e):
+                    fails.append(f"gql {name}: CLI output leaked into the error text")
+            except Exception as e:  # anything but Unreadable is the bug this pins
+                got = e.__class__.__name__
             if got != want:
-                fails.append(f"token {name}: got {got!r} want {want!r}")
+                fails.append(f"gql {name}: got {got!r} want {want!r}")
 
-        token_case("null accessToken and token is unreadable", {}, {"accessToken": None, "token": None}, None)
-        token_case("missing accessToken key is unreadable", {}, {}, None)
-        token_case("empty strings are unreadable", {}, {"accessToken": "", "token": ""}, None)
-        token_case("missing config file is unreadable", {}, None, None)
-        token_case("user not an object is unreadable", {}, "oops", None)
-        token_case("accessToken is used", {}, {"accessToken": "a", "token": "t"}, "a")
-        token_case("legacy token is the fallback", {}, {"accessToken": None, "token": "t"}, "t")
-        token_case("env token wins over config", {"RAILWAY_API_TOKEN": "e"}, {"accessToken": "a"}, "e")
-        token_case("env token works without a config file", {"RAILWAY_API_TOKEN": "e"}, None, "e")
+        gql_case("data is returned", "echo '{\"data\":{\"project\":1}}'", {"project": 1})
+        gql_case("not logged in (non-zero exit) is unreadable", "echo SECRET >&2; exit 1", "unreadable")
+        gql_case("non-JSON output is unreadable", "echo SECRET", "unreadable")
+        gql_case("errors array is unreadable", "echo '{\"errors\":[{\"message\":\"SECRET\"}]}'", "unreadable")
+        gql_case("empty data is unreadable", "echo '{\"data\":null}'", "unreadable")
+        try:
+            gql("query{x}", {}, cli=os.path.join(root, "no-such-cli"))
+            fails.append("gql with a missing CLI did not raise")
+        except Unreadable:
+            pass
     finally:
         shutil.rmtree(root)
     for f in fails:
