@@ -194,6 +194,12 @@ def verify_file(path, now, allowed, deadline, ids=None):
         return "record is not readable JSON"
     if not isinstance(rec, dict):
         return "record is not a JSON object"
+    try:  # a copied or restored file keeps its old record time while its mtime is new
+        made = datetime.datetime.fromisoformat(str(rec.get("created")))
+        if made.tzinfo is None or now - made.timestamp() > MAX_AGE:
+            return "record created time is older than 24 h (or has no timezone)"
+    except ValueError:
+        return "record created time is not readable"
     suffix = next(s for s in KINDS if name.endswith(s))
     if rec.get("kind") not in KINDS[suffix]:
         return "record kind does not match the file type"
@@ -558,6 +564,10 @@ def selftest():
         run("schema-only dump (zero rows, no proof) blocks", mcp("delete-service", serviceId=S_PG), 2)
         back(pg_day, "db.dump", "postgres", {"service_id": S_PG, "volume_ids": [V_PG]}, count=12)
         run("postgres dump with a counted record passes", mcp("delete-service", serviceId=S_PG), 0)
+        back(pg_day, "db.dump", "postgres", {"service_id": S_PG, "volume_ids": [V_PG]}, count=12,
+             created="2020-01-01T00:00:00+00:00")
+        run("old record time blocks even when the file mtime is fresh", mcp("delete-service", serviceId=S_PG), 2)
+        back(pg_day, "db.dump", "postgres", {"service_id": S_PG, "volume_ids": [V_PG]}, count=12)
         gfile = os.path.join(pg_day, "db.dump.globals.sql")
         put(gfile, b"create role other;")
         run("postgres globals that no longer match the record block", mcp("delete-service", serviceId=S_PG), 2)

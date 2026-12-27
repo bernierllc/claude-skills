@@ -36,7 +36,7 @@ ROOT = os.path.expanduser("~/backups/railway")
 PG_COUNT = ("select coalesce(sum((xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', "
             "schemaname, tablename), false, true, '')))[1]::text::bigint), 0) from pg_tables "
             "where schemaname not in ('pg_catalog', 'information_schema')")
-PG_OTHER_DBS = "select datname from pg_database where not datistemplate and datallowconn and datname <> current_database()"
+PG_OTHER_DBS = "select datname from pg_database where not datistemplate and datname <> current_database()"
 # relations, routines, extra schemas or extensions in a database the dump does not cover
 PG_OBJECTS = ("select (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname "
               "not in ('pg_catalog', 'information_schema', 'pg_toast')) + (select count(*) from pg_proc p join "
@@ -108,7 +108,7 @@ def take(kind, root, project, env, store, ids, url=None, source=None):
         # pg_dump covers one database, but deleting the service or volume removes them all
         others = [n for n in run_out(["psql", "--no-psqlrc", "-At", "--dbname", url, "-c", PG_OTHER_DBS]).splitlines()
                   if n]  # by line: names may hold spaces
-        for name in others:
+        for name in others:  # a database with connections disabled cannot be inspected, so its psql fails: no record
             u = urllib.parse.urlsplit(url)
             other_url = urllib.parse.urlunsplit(u._replace(path="/" + urllib.parse.quote(name, safe="")))
             if int(run_out(["psql", "--no-psqlrc", "-At", "--dbname", other_url, "-c", PG_OBJECTS]).strip()) > 0:
