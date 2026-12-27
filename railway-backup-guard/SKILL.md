@@ -1,7 +1,7 @@
 ---
 name: railway-backup-guard
 description: Use when installing or changing the PreToolUse hook that blocks Railway service, volume and bucket deletes (MCP delete tools, railway CLI, GraphQL mutations) unless a verified local backup exists, or when a delete was refused with a railway-backup-guard message, including "blocked on an internal error" or "`railway api` failed". Ships the hook and its self-test.
-version: 1.0.0
+version: 1.1.0
 ---
 
 # railway-backup-guard
@@ -11,6 +11,7 @@ A Claude Code `PreToolUse` hook, in `scripts/railway-backup-guard.py`. Exit 2 bl
 ## What it does
 
 - Blocks `mcp__railway__delete-service`, `delete-volume` and `delete-bucket` unless a verified local backup of the data being deleted exists. A service delete needs `~/backups/railway/<project>/<env>/<service>/<date>/<file>`; a volume delete needs `~/backups/railway/<project>/<env>/volume-<volumeId>/<date>/<file>` (keyed by volume id, so a replacement volume on the same service never inherits an old backup); a bucket delete needs `~/backups/railway/<project>/<env>/bucket-<bucketId>/<date>/<file>.tar.gz` or `.tgz` (gzip, so the whole archive is checksum-read; a plain `.tar` carries no checksum and is not accepted), one per environment the delete covers (a bucket delete that names no environment needs every environment).
+- From Bash, allows only these `railway` subcommands: `whoami`, `status`, `logs`, `list`, `version`, `help`, `docs`, and `api` with an inline query holding no `mutation`. Any other `railway <word>` (and any flag before the subcommand) is blocked, with a pointer to the MCP delete tools; paths such as `~/backups/railway/...` are not commands. The rules below still apply on top of it.
 - Blocks Bash lines that hold both `railway` and one of `delete`, `remove`, `rm`, GraphQL delete mutations, and backboard requests with file bodies.
 - Reads the project with `railway api` to learn which services hold volumes. Any failure to read blocks the delete (fail closed). A service with no volume needs no backup, so deleting a stateless service passes.
 

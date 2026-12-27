@@ -61,11 +61,23 @@ FILE_BODY = re.compile(r"(?:-d|--data(?:-binary|-raw|-urlencode)?|--json|-T|--up
 # (`railway volume` also accepts remove and rm)
 CLI_WORDS = (re.compile(r"\brailway\b"), re.compile(r"\b(delete|remove|rm)\b"))
 HOOK_BUDGET = 540  # seconds; the hook is registered with "timeout": 600
+# Allow list: the only railway subcommands Bash may run. `api` passes here and is then held to an inline
+# read query by RAILWAY_API above. A path such as ~/backups/railway/x is not a command word.
+READ_ONLY = {"whoami", "status", "logs", "list", "version", "help", "docs", "api"}
+RAILWAY_CMD = re.compile(r"(?<![\w.-])railway(?![\w./-])((?:\s+-\S+)*)\s*(\S*)")
 
 
 def cli_delete(cmd):
     bare = re.sub(r"[\\'\"]", "", cmd)
     return all(w.search(bare) for w in CLI_WORDS)
+
+
+def cli_not_read_only(cmd):
+    """True when any `railway <word>` in the line names a subcommand outside READ_ONLY (empty is help)."""
+    bare = re.sub(r"[\\'\"]", "", cmd)
+    # a flag before the subcommand (`railway -s api redeploy`) hides it behind the flag's value: not allowed
+    return any((m.group(1).strip() and m.group(2)) or (m.group(2) and m.group(2) not in READ_ONLY)
+               for m in RAILWAY_CMD.finditer(bare))
 
 
 class Deadline:
@@ -303,7 +315,7 @@ def check_mcp(tool, inp, now, read, root, deadline):
 
 def check_bash(cmd):
     # `railway api` takes the same GraphQL as a direct backboard call: only an inline read query is let through
-    if (cli_delete(cmd) or GQL_DELETE.search(cmd)
+    if (cli_delete(cmd) or cli_not_read_only(cmd) or GQL_DELETE.search(cmd)
             or (BACKBOARD.search(cmd) and (FILE_BODY.search(cmd) or MUTATION.search(cmd)))
             or (RAILWAY_API.search(cmd) and (MUTATION.search(cmd) or API_INPUT.search(cmd)))):
         return ["Railway deletes from Bash are not checked, so they are blocked. Use mcp__railway__delete-service "
@@ -440,6 +452,12 @@ def selftest():
         run("railway without the delete word passes", bash("railway logs --deleted-only"), 0)
         run("comment mentioning projectDelete passes", bash("gh issue comment 1 --body 'then projectDelete it'"), 0)
         run("unrelated bash passes", bash("railway logs"), 0)
+        for c in ("railway up", "railway -s api redeploy", "npx railway variables set A=1", "/usr/local/bin/railway run x",
+                  "cd x && railway link", "railway environment edit"):
+            run(f"allow list blocks non-read-only: {c!r}", bash(c), 2)
+        for c in ("railway whoami", "railway status && railway logs", "ls ~/backups/railway/demo/staging",
+                  "mkdir -p ~/backups/railway/demo", "railway"):
+            run(f"allow list passes: {c!r}", bash(c), 0)
         run("other tool passes", {"tool_name": "Read", "tool_input": {}}, 0)
 
         today = datetime.date.today().isoformat()
