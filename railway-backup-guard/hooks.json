@@ -1,0 +1,14 @@
+{
+  "$schema": "https://bernierllc.com/schemas/hooks/v1.json",
+  "version": "1.0.0",
+  "hooks": [
+    {
+      "id": "rbg-delete-guard",
+      "event": "pre_tool_use",
+      "command": "aec run-script skill:railway-backup-guard railway-backup-guard.py",
+      "description": "Blocks Railway service, volume and bucket deletes (MCP delete tools, railway CLI lines with delete, remove or rm, GraphQL delete mutations) unless a verified local backup exists under ~/backups/railway. Any failure to read the project blocks the delete.",
+      "blocking": true,
+      "timeout_ms": 600000
+    }
+  ]
+}
