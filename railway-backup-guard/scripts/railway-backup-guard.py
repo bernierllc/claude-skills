@@ -53,6 +53,9 @@ GQL_DELETE = re.compile(r"\b(serviceDelete|volumeDelete|projectDelete|environmen
 BACKBOARD = re.compile(r"backboard\.railway\.(com|app)")
 # buckets and volumes can also be removed by an environment patch, so any mutation to the API is blocked
 MUTATION = re.compile(r"\bmutation\b", re.I)
+RAILWAY_API = re.compile(r"\brailway\s+api\b")
+# file, stdin, variable or command-substitution input hides the query text from this check
+API_INPUT = re.compile(r"[<@`$]|--file\b|\s-f\s")
 FILE_BODY = re.compile(r"(?:-d|--data(?:-binary|-raw|-urlencode)?|--json|-T|--upload-file)[\s=]*['\"]?@")
 # both words anywhere in the line, once quoting is gone: `rail"way" de\\lete` is still caught
 # (`railway volume` also accepts remove and rm)
@@ -132,7 +135,7 @@ def formats(store):
         return (".dump",)
     if "redis" in n:
         return (".rdb",)
-    return (".dump", ".rdb", ".tar", ".tar.gz", ".tgz")
+    return (".dump", ".rdb", ".tar.gz", ".tgz")  # a plain .tar carries no checksum, so it is not accepted
 
 
 def _crc64_table():
@@ -189,6 +192,9 @@ def verify_file(path, now, allowed, deadline):
         toc = [l for l in r.stdout.splitlines() if l.strip() and not l.startswith(";")]
         if r.returncode != 0 or not toc:
             return "pg_restore --list failed or listed nothing"
+        # pg_dump --schema-only lists tables but no TABLE DATA entries, so it holds no rows
+        if not any(" TABLE DATA " in l for l in toc):
+            return "dump has no TABLE DATA entries (schema-only, or no tables)"
         # --list reads only the TOC; a dump cut off after it still lists, so read every data block too
         r = subprocess.run(["pg_restore", "--file", os.devnull, path], capture_output=True, text=True,
                            timeout=deadline.left())
@@ -296,8 +302,10 @@ def check_mcp(tool, inp, now, read, root, deadline):
 
 
 def check_bash(cmd):
+    # `railway api` takes the same GraphQL as a direct backboard call: only an inline read query is let through
     if (cli_delete(cmd) or GQL_DELETE.search(cmd)
-            or (BACKBOARD.search(cmd) and (FILE_BODY.search(cmd) or MUTATION.search(cmd)))):
+            or (BACKBOARD.search(cmd) and (FILE_BODY.search(cmd) or MUTATION.search(cmd)))
+            or (RAILWAY_API.search(cmd) and (MUTATION.search(cmd) or API_INPUT.search(cmd)))):
         return ["Railway deletes from Bash are not checked, so they are blocked. Use mcp__railway__delete-service "
                 "/ delete-volume / delete-bucket, which name their target and are checked for a backup "
                 "(for a whole project: delete its data stores that way first, then the project in the dashboard)"]
@@ -413,6 +421,10 @@ def selftest():
         run("bash graphql body from a file blocks",
             bash("curl https://backboard.railway.com/graphql/v2 --data-binary @q.json"), 2)
         run("bash graphql read passes", bash(gq.replace("mutation{%s(id:", "query{%s(id:") % "me"), 0)
+        run("railway api mutation blocks", bash("railway api 'mutation{environmentPatchCommit(id:1)}'"), 2)
+        run("railway api query from a file blocks", bash("railway api -f q.graphql"), 2)
+        run("railway api query from stdin blocks", bash("railway api < q.graphql"), 2)
+        run("railway api inline read passes", bash("railway api 'query{me{id}}'"), 0)
         for c in ("railway delete -y", "cd x && railway volume delete -v pg", "FOO=1 npx railway delete",
                   "true; /usr/local/bin/railway delete", "railway service delete s", "env railway delete",
                   "env FOO=1 railway volume delete", "if true; then railway volume delete; fi",
