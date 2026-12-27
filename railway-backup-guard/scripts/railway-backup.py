@@ -90,7 +90,9 @@ def run_out(argv, env=None):
 def take(kind, root, project, env, store, ids, url=None, source=None):
     day = datetime.date.today().isoformat()
     d = store_dir(root, project, env, store, day)
-    path = os.path.join(d, f"{store}-{int(time.time())}{SUFFIX[kind]}")
+    # nanoseconds and pid, created exclusively, so a retry or an overlapping run never overwrites a backup
+    path = os.path.join(d, f"{store}-{time.time_ns()}-{os.getpid()}{SUFFIX[kind]}")
+    os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     if kind == "postgres":
         run_out(["pg_dump", "-Fc", "--file", path, "--dbname", url])
         count, proof = int(run_out(["psql", "--no-psqlrc", "-At", "--dbname", url, "-c", PG_COUNT]).strip()), PG_COUNT
@@ -102,8 +104,7 @@ def take(kind, root, project, env, store, ids, url=None, source=None):
             raise SystemExit(f"railway-backup: cannot read {e.filename or source} under the source ({type(e).__name__})")
         files = [os.path.join(b, n) for b, _, ns in os.walk(source, onerror=unreadable) for n in ns]
         with tarfile.open(path, "w:gz") as t:
-            for p in files:
-                t.add(p, arcname=os.path.relpath(p, source))
+            t.add(source, arcname=".")  # recursive: keeps empty directories, symlinks, modes and owners
         count, proof = len(files), f"regular files under {source}"
     return path, write_record(path, kind, project, env, store, ids, count, proof)
 
@@ -171,6 +172,16 @@ def selftest():
     _, rec = take("volume", root, "p", "e", "volume-v1", {"volume_id": "v1"}, source=empty)
     if not (rec["empty"] and rec["count"] == 0 and rec["empty_proof"]):
         fails.append(f"empty source must record empty with proof: {rec}")
+    keep = os.path.join(root, "keep")
+    os.makedirs(os.path.join(keep, "emptydir"))
+    open(os.path.join(keep, "f"), "w").close()
+    p1, _ = take("volume", root, "p", "e", "volume-v3", {"volume_id": "v3"}, source=keep)
+    p2, _ = take("volume", root, "p", "e", "volume-v3", {"volume_id": "v3"}, source=keep)
+    if p1 == p2:
+        fails.append("two backups in the same second must not share a path")
+    with tarfile.open(p1) as t:
+        if "./emptydir" not in t.getnames():
+            fails.append(f"empty directories must be archived: {t.getnames()}")
     # an unreadable directory must abort, never certify a partial archive as complete or empty
     locked = os.path.join(root, "locked")
     os.makedirs(os.path.join(locked, "sub"))
