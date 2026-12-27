@@ -26,7 +26,23 @@ The first release read the token itself and only from `user.accessToken`, buildi
 
 ## Installing
 
-The hook is installed outside any repository (`~/.claude/hooks/railway-backup-guard.py`) and wired in `~/.claude/settings.json` on `PreToolUse` for the three MCP delete tools and for `Bash`, with `"timeout": 600` and `"onFailure": "block"`. Without `onFailure: "block"` Claude Code lets the call through when the hook cannot start or is killed. `aec install skill railway-backup-guard` installs it from `hooks.json`, but aec does not yet write `onFailure`, so after an aec install add `"onFailure": "block"` to both entries by hand; the hook's own deadline (540 s, under the 600 s timeout) covers the timeout case, not a hook that cannot start. A delete must pass `staged: false` (Railway can default an omitted `staged` to true, and a staged delete applies later through `accept-deploy` with no re-check). The attached service's name sets a volume backup's format (a Redis export never clears a Postgres volume). Any Bash request carrying a GraphQL `mutation` to the Railway API is blocked, and so is a `railway api` call whose query comes from a file, stdin, a variable, a command substitution or a pipe into `railway api` (only an inline read query passes), since buckets and volumes can also be removed by an environment patch. Known limit: an unscoped bucket delete needs a backup for every environment, because the API read does not say where the bucket exists; pass `environmentId` to scope it. Replacing an installed hook is a decision for the person who owns the machine: show them the diff against the installed file first.
+Wire the hook by hand until aec can express it. `hooks.json` is the declaration aec reads, but aec's `pre_tool_use` translation has no per-hook `matcher` or `onFailure`, and its generated command wrapper exits 0 with a warning when the script is missing. An `aec install` alone is therefore not a guard: do not rely on it.
+
+Copy `scripts/railway-backup-guard.py` to a stable path (for example `~/.claude/hooks/railway-backup-guard.py`) and add this to the settings file of the scope you want guarded (`~/.claude/settings.json` for every project; aec itself writes `<repo>/.claude/settings.json`, which does not cover other repos):
+
+```json
+{"hooks": {"PreToolUse": [{"matcher": "Bash|mcp__railway__.*",
+  "hooks": [{"type": "command", "timeout": 600, "onFailure": "block",
+    "command": "python3 /absolute/path/railway-backup-guard.py"}]}]}}
+```
+
+Run the interpreter on the script directly, with no wrapper: a missing script then makes `python3` exit 2, which blocks the call. `onFailure: "block"` makes a crash, startup failure or timeout block too (without it Claude Code lets the call through when the hook cannot start or is killed); it needs a Claude Code version that supports it (see the hooks reference, "block the action when a hook fails"). The hook's own deadline (540 s, under the 600 s timeout) covers the timeout case. The script fails closed: every error it can catch exits 2.
+
+The guard covers the `Bash` tool and the Railway MCP delete tools only. Shell commands run through any other tool (for example `PowerShell` on Windows) are not guarded; do not rely on this hook there, and verify the shell path and the MCP path separately when you use both.
+
+Verify in the session you will rely on before trusting the guard. Settings can be ignored (for example when managed policy sets `allowManagedHooksOnly`, which skips user and project hooks), and `/hooks` shows what is loaded. Run `python3 /absolute/path/railway-backup-guard.py --selftest`, then in that session ask the agent to run a harmless Railway delete against a project that does not exist: the call must be refused with a railway-backup-guard message. A delete that runs, or no message, means the guard is not wired.
+
+Behavior to know: a delete must pass `staged: false` (Railway can default an omitted `staged` to true, and a staged delete applies later through `accept-deploy` with no re-check). The attached service's name sets a volume backup's format (a Redis export never clears a Postgres volume). Any Bash request carrying a GraphQL `mutation` to the Railway API is blocked, and so is a `railway api` call whose query comes from a file, stdin, a variable, a command substitution or a pipe into `railway api` (only an inline read query passes), since buckets and volumes can also be removed by an environment patch. Known limit: an unscoped bucket delete needs a backup for every environment, because the API read does not say where the bucket exists; pass `environmentId` to scope it. Replacing an installed hook is a decision for the person who owns the machine: show them the diff against the installed file first.
 
 ## Notes
 
