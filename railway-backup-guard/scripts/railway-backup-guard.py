@@ -6,7 +6,7 @@ was deleted without a pg_dump the same day because nothing enforced it; this hoo
 
 Deletes go through the Railway MCP tools, which name their target:
   mcp__railway__delete-service, mcp__railway__delete-volume, mcp__railway__delete-bucket
-  (a staged delete is refused: it applies later without another check). Those are checked.
+  (a delete must say staged: false; a staged one applies later without another check). Those are checked.
 Bash is not a checked path: any command line holding both the words `railway` and `delete` (after
 quotes and backslashes are dropped), a GraphQL serviceDelete / volumeDelete / projectDelete /
 environmentDelete mutation call, or a request to backboard.railway.* whose body comes from a file is
@@ -51,6 +51,8 @@ MCP_TOOLS = {"mcp__railway__delete-service", "mcp__railway__delete-volume", "mcp
 # a mutation call, not prose: the name followed by its argument list
 GQL_DELETE = re.compile(r"\b(serviceDelete|volumeDelete|projectDelete|environmentDelete)\s*\(")
 BACKBOARD = re.compile(r"backboard\.railway\.(com|app)")
+# buckets and volumes can also be removed by an environment patch, so any mutation to the API is blocked
+MUTATION = re.compile(r"\bmutation\b", re.I)
 FILE_BODY = re.compile(r"(?:-d|--data(?:-binary|-raw|-urlencode)?|--json|-T|--upload-file)[\s=]*['\"]?@")
 # both words anywhere in the line, once quoting is gone: `rail"way" de\\lete` is still caught
 # (`railway volume` also accepts remove and rm)
@@ -194,9 +196,14 @@ def verify_file(path, now, allowed, deadline):
     if name.endswith(".rdb"):
         return None if rdb_ok(path, deadline) else "not a complete RDB file (header, EOF opcode or CRC-64 checksum)"
     # extract to nowhere: reads every byte, so gzip's CRC-32 catches a corrupt or truncated archive
+    # `gzip -t` checks the CRC-32 and rejects a plain tar named .tgz (bsdtar accepts both)
+    r = subprocess.run(["gzip", "-t", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=deadline.left())
+    if r.returncode != 0:
+        return "not a valid gzip file (truncated, corrupt, or not gzip)"
     r = subprocess.run(["tar", "-xzOf", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        timeout=deadline.left())
-    return None if r.returncode == 0 else "tar cannot read the whole archive (truncated or corrupt)"
+    return None if r.returncode == 0 else "tar cannot read the whole archive"
 
 
 def real_dir(path):
@@ -209,7 +216,7 @@ def real_dir(path):
     return None
 
 
-def backup_ok(root, parts, now, deadline):
+def backup_ok(root, parts, now, deadline, allowed=None):
     """(ok, detail) for the newest verifiable file under root/<parts...>/<date>/."""
     for part in parts:
         if not part or part in (".", "..") or "/" in part or "\0" in part:
@@ -222,7 +229,7 @@ def backup_ok(root, parts, now, deadline):
         bad = real_dir(d)
         if bad:
             return False, f"{d}: {bad}"
-    allowed, why = formats(parts[-1]), f"{d}: no backup file"
+    allowed, why = allowed or formats(parts[-1]), f"{d}: no backup file"
     for day in sorted(os.listdir(d), reverse=True):
         sub = os.path.join(d, day)
         if real_dir(sub):
@@ -272,10 +279,13 @@ def check_mcp(tool, inp, now, read, root, deadline):
         env = inp.get("environmentId")
         # keyed by the volume id, never the service name: a replacement volume on the same service must not
         # inherit the old one's backup, and a detached instance (serviceId null) has no service name
-        envs = sorted({p["envs"].get(eid, eid) for _, eid in p["volumes"].get(v, []) if not env or eid == env})
+        insts = {(p["envs"].get(eid, eid), p["services"].get(sid)) for sid, eid in p["volumes"].get(v, [])
+                 if not env or eid == env}
         out = []
-        for name in envs or [p["envs"].get(env, env) if env else "unattached"]:
-            ok, detail = backup_ok(root, [p["name"], name, f"volume-{v}"], now, deadline)
+        for name, svc in sorted(insts, key=str) or [(p["envs"].get(env, env) if env else "unattached", None)]:
+            # the format is the attached service's (a Redis export must not clear a Postgres volume)
+            ok, detail = backup_ok(root, [p["name"], name, f"volume-{v}"], now, deadline,
+                                   formats(svc) if svc else None)
             if not ok:
                 out.append(f"volume {v} in {p['name']}/{name} holds data; {detail}")
         return out
@@ -286,7 +296,8 @@ def check_mcp(tool, inp, now, read, root, deadline):
 
 
 def check_bash(cmd):
-    if cli_delete(cmd) or GQL_DELETE.search(cmd) or (BACKBOARD.search(cmd) and FILE_BODY.search(cmd)):
+    if (cli_delete(cmd) or GQL_DELETE.search(cmd)
+            or (BACKBOARD.search(cmd) and (FILE_BODY.search(cmd) or MUTATION.search(cmd)))):
         return ["Railway deletes from Bash are not checked, so they are blocked. Use mcp__railway__delete-service "
                 "/ delete-volume / delete-bucket, which name their target and are checked for a backup "
                 "(for a whole project: delete its data stores that way first, then the project in the dashboard)"]
@@ -304,10 +315,11 @@ def decide(data, now=None, read=gql, root=ROOT, budget=HOOK_BUDGET):
             return 0, ""
         if not isinstance(inp, dict):
             raise Unreadable("tool_input is not an object")
-        if tool in MCP_TOOLS and inp.get("staged"):
+        if tool in MCP_TOOLS and inp.get("staged") is not False:
             # a staged delete is applied later (accept-deploy) with no further hook input, after the backup
             # has aged or the data changed; delete unstaged so the backup is checked when the delete runs
-            raise Unreadable("a staged delete is applied later without a re-check; call it without staged")
+            raise Unreadable("a staged delete is applied later without a re-check, and Railway may default to staged; "
+                             "call it with staged: false")
         if tool == "Bash":
             problems = check_bash(str(inp.get("command", "")))
         else:
@@ -375,7 +387,7 @@ def selftest():
             if code != want:
                 fails.append(f"{name}: got {code} want {want} {msg}")
 
-        mcp = lambda t, **k: {"tool_name": "mcp__railway__" + t, "tool_input": {"projectId": P, **k}}
+        mcp = lambda t, **k: {"tool_name": "mcp__railway__" + t, "tool_input": {"projectId": P, "staged": False, **k}}
         bash = lambda c: {"tool_name": "Bash", "tool_input": {"command": c}}
 
         run("stateless service delete passes", mcp("delete-service", serviceId=S_API, environmentId=E), 0)
@@ -383,6 +395,10 @@ def selftest():
         run("staged pg delete blocks", mcp("delete-service", serviceId=S_PG, environmentId=E, staged=True), 2)
         run("volume delete without backup blocks", mcp("delete-volume", volumeId=V_RD), 2)
         run("unattached volume without backup blocks", mcp("delete-volume", volumeId=V_FREE), 2)
+        run("delete that omits staged blocks", {"tool_name": "mcp__railway__delete-service",
+                                                "tool_input": {"projectId": P, "serviceId": S_API}}, 2)
+        patch = 'curl https://backboard.railway.com/graphql/v2 -d \'{"query":"mutation{environmentPatchCommit(id:1)}"}\''
+        run("bucket removed by a graphql environment patch blocks", bash(patch), 2)
         run("staged bucket delete blocks", mcp("delete-bucket", bucketId="b1", staged=True), 2)
         run("bucket delete without backup blocks", mcp("delete-bucket", bucketId="b1"), 2)
         run("API down blocks", mcp("delete-service", serviceId=S_API), 2, down)
@@ -396,7 +412,7 @@ def selftest():
             run(f"bash graphql {m} blocks", bash(gq % m), 2)
         run("bash graphql body from a file blocks",
             bash("curl https://backboard.railway.com/graphql/v2 --data-binary @q.json"), 2)
-        run("bash graphql read passes", bash(gq % "me"), 0)
+        run("bash graphql read passes", bash(gq.replace("mutation{%s(id:", "query{%s(id:") % "me"), 0)
         for c in ("railway delete -y", "cd x && railway volume delete -v pg", "FOO=1 npx railway delete",
                   "true; /usr/local/bin/railway delete", "railway service delete s", "env railway delete",
                   "env FOO=1 railway volume delete", "if true; then railway volume delete; fi",
@@ -497,6 +513,18 @@ def selftest():
         os.remove(tgz)
         run("truncated bucket tarball blocks", mcp("delete-bucket", bucketId="b1"), 2)
         os.remove(bad)
+        put(tgz, data)
+        plain = os.path.join(b_day, "plain.tgz")
+        with tarfile.open(plain, "w") as t:
+            t.add(rdb, arcname="obj")
+        os.chmod(plain, 0o600)
+        os.remove(tgz)
+        run("plain tar named .tgz blocks", mcp("delete-bucket", bucketId="b1"), 2)
+        os.remove(plain)
+        flipped = bytearray(data)
+        flipped[-5] ^= 0xFF  # inside the CRC-32 trailer
+        put(tgz, bytes(flipped))
+        run("gzip with a damaged CRC blocks", mcp("delete-bucket", bucketId="b1"), 2)
         put(tgz, data)
         run("bucket id with a path separator blocks", mcp("delete-bucket", bucketId="../staging"), 2)
         run("bucket delete in an environment with no backup blocks",
