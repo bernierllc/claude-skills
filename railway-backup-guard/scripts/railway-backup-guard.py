@@ -50,6 +50,7 @@ import time
 
 ROOT = os.path.expanduser("~/backups/railway")
 MAX_AGE = 24 * 3600
+SKEW = 300  # seconds a timestamp may sit in the future (clock drift)
 MCP_TOOLS = {"mcp__railway__delete-service", "mcp__railway__delete-volume", "mcp__railway__delete-bucket"}
 # a mutation call, not prose: the name followed by its argument list
 GQL_DELETE = re.compile(r"\b(serviceDelete|volumeDelete|projectDelete|environmentDelete)\s*\(")
@@ -64,12 +65,14 @@ API_INPUT = re.compile(r"[<@`$]|--file\b|\s-f\s")
 FILE_BODY = re.compile(r"(?:-d|--data(?:-binary|-raw|-urlencode)?|--json|-T|--upload-file)[\s=]*['\"]?@")
 # both words anywhere in the line, once quoting is gone: `rail"way" de\\lete` is still caught
 # (`railway volume` also accepts remove and rm)
-CLI_WORDS = (re.compile(r"(?<![\w.-])railway(?![\w./-])"),re.compile(r"\b(delete|remove|rm)\b"))
+# case-insensitive (macOS looks binaries up without case) and `@railway/cli` (npx) counts as the command
+CLI_WORDS = (re.compile(r"(?<![\w.-])(?:@railway/cli|railway)(?![\w./-])", re.I),
+             re.compile(r"\b(delete|remove|rm)\b", re.I))
 HOOK_BUDGET = 540  # seconds; the hook is registered with "timeout": 600
 # Allow list: the only railway subcommands Bash may run. `api` passes here and is then held to an inline
 # read query by RAILWAY_API above. A path such as ~/backups/railway/x is not a command word.
 READ_ONLY = {"whoami", "status", "logs", "list", "version", "help", "docs", "api"}
-RAILWAY_CMD = re.compile(r"(?<![\w.-])railway(?![\w./-])((?:\s+-\S+)*)\s*([^\s;&|()<>`]*)")
+RAILWAY_CMD = re.compile(r"(?<![\w.-])(?:@railway/cli|railway)(?![\w./-])((?:\s+-\S+)*)\s*([^\s;&|()<>`]*)", re.I)
 
 
 def cli_delete(cmd):
@@ -147,12 +150,12 @@ def formats(store):
     """Backup suffixes acceptable for a store, from its name."""
     n = store.lower()
     if n.startswith("bucket-"):
-        return (".tar.gz", ".tgz")  # gzip carries a CRC-32 over the whole stream; a plain .tar checks no data
+        return (".tar.gz", ".tgz")  # the record (sha256, count) is the check, not the archive format
     if "postgres" in n or re.search(r"(^|[-_ ])pg($|[-_ ])", n):
         return (".dump",)
     if "redis" in n:
         return (".rdb",)
-    return (".dump", ".rdb", ".tar.gz", ".tgz")  # a plain .tar carries no checksum, so it is not accepted
+    return (".dump", ".rdb", ".tar.gz", ".tgz")  # the writer produces no plain .tar, so it is not accepted
 
 
 def digest(path, deadline):
@@ -176,8 +179,8 @@ def verify_file(path, now, allowed, deadline, ids=None, where=None):
         return "empty, a symlink, or not a regular file"
     if stat.S_IMODE(st.st_mode) & 0o077:
         return "mode is not 600"
-    if now - st.st_mtime > MAX_AGE:
-        return "older than 24 h"
+    if not -SKEW <= now - st.st_mtime <= MAX_AGE:  # a future mtime would never expire
+        return "older than 24 h (or dated in the future)"
     name = path.lower()
     if not name.endswith(allowed):
         return f"wrong backup type for this store (want {' / '.join(allowed)})"
@@ -196,7 +199,7 @@ def verify_file(path, now, allowed, deadline, ids=None, where=None):
         return "record is not a JSON object"
     try:  # a copied or restored file keeps its old record time while its mtime is new
         made = datetime.datetime.fromisoformat(str(rec.get("created")))
-        if made.tzinfo is None or now - made.timestamp() > MAX_AGE:
+        if made.tzinfo is None or not -SKEW <= now - made.timestamp() <= MAX_AGE:
             return "record created time is older than 24 h (or has no timezone)"
     except ValueError:
         return "record created time is not readable"
@@ -456,7 +459,8 @@ def selftest():
                   "x=`railway delete`", 'echo "$(railway delete)"', "sudo railway delete",
                   "railway delete 'unbalanced", "bash -lc 'railway volume delete -v postgres'",
                   "sh -ec 'railway delete -y'", "railway 2>/dev/null volume delete -v postgres",
-                  'rail"way" delete', "railway de\\lete",
+                  'rail"way" delete', "railway de\\lete", "npx @railway/cli volume delete -v x",
+                  "npx -y @railway/cli delete -y", "RAILWAY volume delete -v x", "Railway delete",
                   # crude on purpose: prose and unrelated deletes that name railway block too
                   "railway logs; git branch --delete x",
                   "gh issue comment 1 --body 'MCP deletes, railway delete and GraphQL'"):
@@ -468,7 +472,7 @@ def selftest():
         for c in ("git worktree remove .worktrees/railway-backup-guard", "rm -rf ~/backups/railway/demo/old",
                   "git push origin --delete feat/railway-backup-guard"):
             run(f"path or branch named railway passes: {c!r}", bash(c), 0)
-        for c in ("railway up", "railway -s api redeploy", "npx railway variables set A=1", "/usr/local/bin/railway run x",
+        for c in ("npx @railway/cli up", "RAILWAY up", "railway up", "railway -s api redeploy", "npx railway variables set A=1", "/usr/local/bin/railway run x",
                   "cd x && railway link", "railway environment edit"):
             run(f"allow list blocks non-read-only: {c!r}", bash(c), 2)
         for c in ("railway whoami", "railway status && railway logs", "railway status; railway logs",
@@ -554,6 +558,10 @@ def selftest():
         old = time.time() - MAX_AGE - 60
         os.utime(rdb, (old, old))
         run("stale backup blocks", mcp("delete-service", serviceId=S_RD), 2)
+        os.utime(rdb, None)
+        future = time.time() + MAX_AGE
+        os.utime(rdb, (future, future))
+        run("future-dated backup blocks", mcp("delete-service", serviceId=S_RD), 2)
         os.utime(rdb, None)
 
         # a redis backup is the wrong format for Postgres, and a symlink to another store's backup never counts
