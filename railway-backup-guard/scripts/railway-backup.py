@@ -30,11 +30,13 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.parse
 
 ROOT = os.path.expanduser("~/backups/railway")
 PG_COUNT = ("select coalesce(sum((xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', "
             "schemaname, tablename), false, true, '')))[1]::text::bigint), 0) from pg_tables "
             "where schemaname not in ('pg_catalog', 'information_schema')")
+PG_OTHER_DBS = "select datname from pg_database where not datistemplate and datallowconn and datname <> current_database()"
 SUFFIX = {"postgres": ".dump", "redis": ".rdb", "volume": ".tar.gz", "bucket": ".tar.gz"}
 
 
@@ -96,12 +98,22 @@ def take(kind, root, project, env, store, ids, url=None, source=None):
     if kind == "postgres":
         run_out(["pg_dump", "-Fc", "--file", path, "--dbname", url])
         count, proof = int(run_out(["psql", "--no-psqlrc", "-At", "--dbname", url, "-c", PG_COUNT]).strip()), PG_COUNT
+        # pg_dump covers one database, but deleting the service or volume removes them all
+        others = run_out(["psql", "--no-psqlrc", "-At", "--dbname", url, "-c", PG_OTHER_DBS]).split()
+        for name in others:
+            u = urllib.parse.urlsplit(url)
+            other_url = urllib.parse.urlunsplit(u._replace(path="/" + urllib.parse.quote(name, safe="")))
+            if int(run_out(["psql", "--no-psqlrc", "-At", "--dbname", other_url, "-c", PG_COUNT]).strip()) > 0:
+                os.remove(path)
+                raise SystemExit(f"railway-backup: database {name!r} holds rows this dump does not cover; "
+                                 "back it up separately before certifying a delete")
     elif kind == "redis":
         run_out(["redis-cli", "-u", url, "--rdb", path])
         count, proof = int(re.search(r"\d+", run_out(["redis-cli", "-u", url, "dbsize"])).group()), "redis-cli dbsize"
     else:
         def unreadable(e):  # os.walk skips an unreadable directory silently, which would certify a partial archive
             raise SystemExit(f"railway-backup: cannot read {e.filename or source} under the source ({type(e).__name__})")
+        source = os.path.realpath(source)  # tarfile would store a symlinked root as a link, not its contents
         files = [os.path.join(b, n) for b, _, ns in os.walk(source, onerror=unreadable) for n in ns]
         with tarfile.open(path, "w:gz") as t:
             t.add(source, arcname=".")  # recursive: keeps empty directories, symlinks, modes and owners
@@ -198,7 +210,7 @@ def selftest():
     bindir = os.path.join(root, "bin")
     os.makedirs(bindir)
     for name, body in (("pg_dump", 'while [ "$1" != "--file" ]; do shift; done; echo dump > "$2"'),
-                       ("psql", "echo 7"), ("redis-cli", 'case "$*" in *dbsize*) echo 3;; *) echo rdb > "$4";; esac')):
+                       ("psql", 'case "$*" in *pg_database*) echo ${RBG_OTHER_DB:-};; *) echo ${RBG_OTHER_COUNT:-7};; esac'), ("redis-cli", 'case "$*" in *dbsize*) echo 3;; *) echo rdb > "$4";; esac')):
         p = os.path.join(bindir, name)
         with open(p, "w") as f:
             f.write("#!/bin/sh\n" + body + "\n")
@@ -212,6 +224,19 @@ def selftest():
         _, rec = take("redis", root, "p", "e", "Redis", {"service_id": "s2", "volume_ids": []}, url="redis://x")
         if rec["count"] != 3:
             fails.append(f"redis record wrong: {rec}")
+        os.environ["RBG_OTHER_DB"] = "other"
+        try:
+            take("postgres", root, "p", "e", "Postgres2", {"service_id": "s3", "volume_ids": []}, url="postgres://x/main")
+            fails.append("a second database holding rows must refuse the record")
+        except SystemExit:
+            pass
+        del os.environ["RBG_OTHER_DB"]
+        link = os.path.join(root, "link")
+        os.symlink(src, link)
+        lp, lrec = take("volume", root, "p", "e", "volume-v4", {"volume_id": "v4"}, source=link)
+        with tarfile.open(lp) as t:
+            if "./a.txt" not in t.getnames():
+                fails.append(f"a symlinked source must archive its contents: {t.getnames()}")
         # a database dump filed for a volume carries the volume-target record a delete-volume call is checked against
         global ROOT
         old_root, old_umask = ROOT, os.umask(0o022)
