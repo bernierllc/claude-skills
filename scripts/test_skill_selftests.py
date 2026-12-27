@@ -22,6 +22,11 @@ class SkillSelftests(unittest.TestCase):
                             "--selftest"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_backup_writer_selftest_passes(self):
+        r = subprocess.run(["python3", "-B", str(ROOT / "railway-backup-guard/scripts/railway-backup.py"),
+                            "--selftest"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

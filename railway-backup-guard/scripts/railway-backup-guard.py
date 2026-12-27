@@ -7,14 +7,14 @@ was deleted without a pg_dump the same day because nothing enforced it; this hoo
 Deletes go through the Railway MCP tools, which name their target:
   mcp__railway__delete-service, mcp__railway__delete-volume, mcp__railway__delete-bucket
   (a delete must say staged: false; a staged one applies later without another check). Those are checked.
-Bash is not a checked path: any command line holding both the words `railway` and `delete` (after
-quotes and backslashes are dropped), a GraphQL serviceDelete / volumeDelete / projectDelete /
-environmentDelete mutation call, or a request to backboard.railway.* whose body comes from a file is
-blocked outright, with a pointer to the MCP tools. The hook does not parse shell: three review rounds
-of a parser each found a form it missed (wrappers, redirections, combined shell flags), so the rule is
-crude on purpose. It also blocks prose that names both words; put such text in a file
-(gh ... --body-file). It guards against an agent's honest mistake; a deliberately hidden request (a
-script file, an encoded body) is out of its reach.
+Bash is an allow list, not a checked path: a `railway <word>` outside READ_ONLY (whoami, status, logs, list,
+version, help, docs, api), `railway api` with a mutation, a file, stdin (`<` or a pipe) or shell expansion,
+a command with both the words `railway` and delete/remove/rm, a GraphQL *Delete mutation call, or a request
+to backboard.railway.* with a file body is blocked, with a pointer to the MCP tools. The hook does not parse
+shell: review rounds on a parser each found a form it missed, so the rule is crude on purpose. It also
+blocks prose that names `railway` next to another word; put such text in a file (gh ... --body-file). It
+guards against an agent's honest mistake; a deliberately hidden request (a script file, an encoded body)
+is out of its reach.
 
 A target is a data store when Railway reports a volume mounted on it (the API's own answer). Each one
 needs a verified backup at
@@ -25,9 +25,11 @@ a volume delete (mcp__railway__delete-volume) always uses <service name> = volum
 The project is read with `railway api`, so the hook holds no token and uses whatever login the CLI has.
 The file must be a regular file and every directory from ~/backups/railway down a real directory (no
 symlinks), dirs mode 700, file mode 600, under 24 h old, of the store's format (a service named
-*postgres* or *pg* needs .dump, *redis* needs .rdb), and read back whole: .dump lists at least one
-entry and `pg_restore --file /dev/null` reads every block, .rdb has the REDIS header, the EOF opcode and
-a matching CRC-64 checksum, a tarball is read whole (gzip CRC-32). All checks of one call share a DEADLINE below the hook's
+*postgres* or *pg* needs .dump, *redis* needs .rdb), with a record <file>.json (mode 600) written by
+railway-backup.py at dump time. The hook does not open the backup: it checks the record (kind fits the
+file type, sha256 and size match the file, count above zero or `empty: true` with its proof, and the source
+ids equal the service, volumes, volume or bucket being deleted now). A hand-made backup has no record and
+is refused. All checks of one call share a DEADLINE below the hook's
 registered timeout; running out blocks. Register it with "onFailure": "block" and "timeout": 600, so a
 hook that is killed or cannot start blocks too (Claude Code otherwise lets the call through).
 
@@ -37,6 +39,7 @@ unreadable API, an unexpected event or an internal error, blocks (exit 2; stderr
 Self-test: python3 railway-backup-guard.py --selftest
 """
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -54,6 +57,8 @@ BACKBOARD = re.compile(r"backboard\.railway\.(com|app)")
 # buckets and volumes can also be removed by an environment patch, so any mutation to the API is blocked
 MUTATION = re.compile(r"\bmutation\b", re.I)
 RAILWAY_API = re.compile(r"\brailway\s+api\b")
+# a pipe feeding `railway api` (cat q.graphql | railway api) hides the query on stdin
+PIPE_TO_API = re.compile(r"\|(?!\|)[^;&]*\brailway\s+api\b")
 # file, stdin, variable or command-substitution input hides the query text from this check
 API_INPUT = re.compile(r"[<@`$]|--file\b|\s-f\s")
 FILE_BODY = re.compile(r"(?:-d|--data(?:-binary|-raw|-urlencode)?|--json|-T|--upload-file)[\s=]*['\"]?@")
@@ -150,45 +155,22 @@ def formats(store):
     return (".dump", ".rdb", ".tar.gz", ".tgz")  # a plain .tar carries no checksum, so it is not accepted
 
 
-def _crc64_table():
-    poly, table = 0x95AC9329AC4BC9B5, []  # Redis's CRC-64/Jones, reflected
-    for i in range(256):
-        c = i
-        for _ in range(8):
-            c = (c >> 1) ^ poly if c & 1 else c >> 1
-        table.append(c)
-    return table
-
-
-CRC64 = _crc64_table()
-
-
-def crc64(data, crc=0):
-    for b in data:
-        crc = CRC64[(crc ^ b) & 0xFF] ^ (crc >> 8)
-    return crc
-
-
-def rdb_ok(path, deadline):
-    """REDISnnnn header, EOF opcode, and the trailing CRC-64 matching the whole file before it.
-
-    Redis writes the checksum last, over every byte, so a truncated or corrupted record fails it.
-    A zero checksum (rdbchecksum no) cannot be verified and is refused.
-    shortcut: a pure-Python CRC runs at a few MB/s; fine for the stores we back up, use
-    redis-check-rdb if a backup grows past a few hundred MB.
-    """
+def digest(path, deadline):
+    h = hashlib.sha256()
     with open(path, "rb") as f:
-        data = f.read()
-    if len(data) < 18 or re.fullmatch(rb"REDIS\d{4}", data[:9]) is None or data[-9:-8] != b"\xff":
-        return False
-    want, crc, body = int.from_bytes(data[-8:], "little"), 0, memoryview(data)[:-8]
-    for i in range(0, len(body), 1 << 20):
-        deadline.left()
-        crc = crc64(body[i:i + (1 << 20)], crc)
-    return want != 0 and crc == want
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            deadline.left()
+            h.update(chunk)
+    return h.hexdigest()
 
 
-def verify_file(path, now, allowed, deadline):
+# the record's kind must fit the backup file's type
+KINDS = {".dump": {"postgres"}, ".rdb": {"redis"}, ".tar.gz": {"volume", "bucket"}, ".tgz": {"volume", "bucket"}}
+
+
+def verify_file(path, now, allowed, deadline, ids=None):
+    """Reason the backup is not acceptable, or None. The file's content is judged by the record that
+    railway-backup.py wrote at dump time (counts, sha256, source ids), never by opening the file."""
     st = os.lstat(path)
     if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
         return "empty, a symlink, or not a regular file"
@@ -199,29 +181,34 @@ def verify_file(path, now, allowed, deadline):
     name = path.lower()
     if not name.endswith(allowed):
         return f"wrong backup type for this store (want {' / '.join(allowed)})"
-    if name.endswith(".dump"):
-        r = subprocess.run(["pg_restore", "--list", path], capture_output=True, text=True, timeout=deadline.left())
-        toc = [l for l in r.stdout.splitlines() if l.strip() and not l.startswith(";")]
-        if r.returncode != 0 or not toc:
-            return "pg_restore --list failed or listed nothing"
-        # pg_dump --schema-only lists tables but no TABLE DATA entries, so it holds no rows
-        if not any(" TABLE DATA " in l for l in toc):
-            return "dump has no TABLE DATA entries (schema-only, or no tables)"
-        # --list reads only the TOC; a dump cut off after it still lists, so read every data block too
-        r = subprocess.run(["pg_restore", "--file", os.devnull, path], capture_output=True, text=True,
-                           timeout=deadline.left())
-        return None if r.returncode == 0 else "pg_restore cannot read the whole archive (truncated or corrupt)"
-    if name.endswith(".rdb"):
-        return None if rdb_ok(path, deadline) else "not a complete RDB file (header, EOF opcode or CRC-64 checksum)"
-    # extract to nowhere: reads every byte, so gzip's CRC-32 catches a corrupt or truncated archive
-    # `gzip -t` checks the CRC-32 and rejects a plain tar named .tgz (bsdtar accepts both)
-    r = subprocess.run(["gzip", "-t", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       timeout=deadline.left())
-    if r.returncode != 0:
-        return "not a valid gzip file (truncated, corrupt, or not gzip)"
-    r = subprocess.run(["tar", "-xzOf", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       timeout=deadline.left())
-    return None if r.returncode == 0 else "tar cannot read the whole archive"
+    rp = path + ".json"
+    if not os.path.lexists(rp):
+        return "no backup record (<file>.json); take the backup with railway-backup.py"
+    rst = os.lstat(rp)
+    if not stat.S_ISREG(rst.st_mode) or stat.S_IMODE(rst.st_mode) & 0o077:
+        return "record is not a regular file with mode 600"
+    try:
+        with open(rp) as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        return "record is not readable JSON"
+    if not isinstance(rec, dict):
+        return "record is not a JSON object"
+    suffix = next(s for s in KINDS if name.endswith(s))
+    if rec.get("kind") not in KINDS[suffix]:
+        return "record kind does not match the file type"
+    if rec.get("bytes") != st.st_size or rec.get("sha256") != digest(path, deadline):
+        return "file does not match its record (size or sha256)"
+    count = rec.get("count")
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+        return "record count is not a number"
+    if count == 0 and not (rec.get("empty") is True and str(rec.get("empty_proof", "")).strip()):
+        return "record shows no data and no proof the source was empty"
+    if count > 0 and rec.get("empty"):
+        return "record contradicts itself (count above zero, marked empty)"
+    if ids is not None and rec.get("ids") != ids:
+        return "record is for a different service or volume (source ids differ)"
+    return None
 
 
 def real_dir(path):
@@ -234,7 +221,7 @@ def real_dir(path):
     return None
 
 
-def backup_ok(root, parts, now, deadline, allowed=None):
+def backup_ok(root, parts, now, deadline, allowed=None, ids=None):
     """(ok, detail) for the newest verifiable file under root/<parts...>/<date>/."""
     for part in parts:
         if not part or part in (".", "..") or "/" in part or "\0" in part:
@@ -253,7 +240,9 @@ def backup_ok(root, parts, now, deadline, allowed=None):
         if real_dir(sub):
             continue
         for fn in sorted(os.listdir(sub)):
-            bad = verify_file(os.path.join(sub, fn), now, allowed, deadline)
+            if fn.endswith(".json"):
+                continue  # a record, read through its backup file
+            bad = verify_file(os.path.join(sub, fn), now, allowed, deadline, ids)
             if bad is None:
                 return True, os.path.join(sub, fn)
             why = f"{os.path.join(sub, fn)}: {bad}"
@@ -264,7 +253,9 @@ def check_targets(p, targets, now, root, deadline):
     problems = []
     for sid, eid in targets:
         svc, env = p["services"].get(sid, sid), p["envs"].get(eid, eid)
-        ok, detail = backup_ok(root, [p["name"], env, svc], now, deadline)
+        vids = sorted(v for v, insts in p["volumes"].items() if (sid, eid) in insts)
+        ok, detail = backup_ok(root, [p["name"], env, svc], now, deadline,
+                               ids={"service_id": sid, "volume_ids": vids})
         if not ok:
             problems.append(f"{p['name']}/{env}/{svc} holds data; {detail}")
     return problems
@@ -286,7 +277,7 @@ def check_mcp(tool, inp, now, read, root, deadline):
             raise Unreadable("the project has no environments to check the bucket against")
         out = []
         for name in envs:
-            ok, detail = backup_ok(root, [p["name"], name, f"bucket-{b}"], now, deadline)
+            ok, detail = backup_ok(root, [p["name"], name, f"bucket-{b}"], now, deadline, ids={"bucket_id": b})
             if not ok:
                 out.append(f"bucket {b} in {p['name']}/{name}: {detail}")
         return out
@@ -303,7 +294,7 @@ def check_mcp(tool, inp, now, read, root, deadline):
         for name, svc in sorted(insts, key=str) or [(p["envs"].get(env, env) if env else "unattached", None)]:
             # the format is the attached service's (a Redis export must not clear a Postgres volume)
             ok, detail = backup_ok(root, [p["name"], name, f"volume-{v}"], now, deadline,
-                                   formats(svc) if svc else None)
+                                   formats(svc) if svc else None, ids={"volume_id": v})
             if not ok:
                 out.append(f"volume {v} in {p['name']}/{name} holds data; {detail}")
         return out
@@ -320,7 +311,8 @@ def check_bash(cmd):
     if (cli_delete(cmd) or cli_not_read_only(cmd) or GQL_DELETE.search(cmd)
             or (BACKBOARD.search(cmd) and (FILE_BODY.search(cmd) or MUTATION.search(cmd)))
             # single-quoted text is literal to the shell, so `$id` there is a GraphQL variable, not an expansion
-            or (RAILWAY_API.search(cmd) and (MUTATION.search(cmd) or API_INPUT.search(re.sub(r"'[^']*'", "''", cmd))))):
+            or (RAILWAY_API.search(cmd) and (MUTATION.search(cmd) or API_INPUT.search(re.sub(r"'[^']*'", "''", cmd))
+                                             or PIPE_TO_API.search(re.sub(r"'[^']*'", "''", cmd))))):
         return ["Railway deletes from Bash are not checked, so they are blocked. Use mcp__railway__delete-service "
                 "/ delete-volume / delete-bucket, which name their target and are checked for a backup "
                 "(for a whole project: delete its data stores that way first, then the project in the dashboard)"]
@@ -356,8 +348,8 @@ def decide(data, now=None, read=gql, root=ROOT, budget=HOOK_BUDGET):
         return 0, ""
     return 2, ("railway-backup-guard: blocked. Back up every data store before deleting it (Matt, 2026-12-02):\n- "
                + "\n- ".join(problems)
-               + "\nTake the backup (pg_dump -Fc / redis-cli --rdb / tar) into that path, "
-                 "chmod 700 the dirs and 600 the file, then retry. There is no override marker; if a "
+               + "\nTake the backup with railway-backup.py (it writes the file and its "
+                 ".json record into that path), then retry. There is no override marker; if a "
                  "backup is impossible, that is Matt's call.")
 
 
@@ -377,7 +369,6 @@ def main():
 
 def selftest():
     import shutil
-    import tarfile
     import tempfile
     fails = []
     P, S_PG, S_RD, S_API, E, V_PG, V_RD, V_FREE = ("%08d-1111-1111-1111-111111111111" % n for n in range(1, 9))
@@ -473,6 +464,11 @@ def selftest():
         run("other tool passes", {"tool_name": "Read", "tool_input": {}}, 0)
 
         today = datetime.date.today().isoformat()
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("rb", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                         "railway-backup.py"))
+        rb = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rb)  # the writer and the checker must agree on the record
 
         def mkdirs(*parts):
             d = root
@@ -488,90 +484,95 @@ def selftest():
             os.chmod(path, mode)
             return path
 
-        if crc64(b"123456789") != 0xE9C6D914C4B8D9CA:  # the check value in Redis's own crc64.c test
-            fails.append("crc64 does not match Redis's CRC-64/Jones test vector")
-        body = b"REDIS0011" + b"\xfa\x09redis-ver\x057.2.4" + b"\xff"  # header, one complete AUX field, EOF
-        good_rdb = body + crc64(body).to_bytes(8, "little")
+        def back(d, fn, k, ids, count=1, data=b"data", **change):
+            """A backup file plus the record the writer script makes, then `change` applied to the record."""
+            path = put(os.path.join(d, fn), data)
+            rec = rb.write_record(path, k, "demo", "staging", "x", ids, count, "select count")
+            if change:
+                rec.update(change)
+                put(path + ".json", json.dumps(rec).encode())
+            return path
+
+        RD = {"service_id": S_RD, "volume_ids": [V_RD]}
         rd_day = mkdirs("demo", "staging", "Redis", today)
         put(os.path.join(rd_day, "x.sql"), b"select 1;")
         run("wrong backup type blocks", mcp("delete-service", serviceId=S_RD), 2)
         os.remove(os.path.join(rd_day, "x.sql"))
-        rdb = put(os.path.join(rd_day, "dump.rdb"), b"REDIS")
-        run("truncated rdb blocks", mcp("delete-service", serviceId=S_RD), 2)
-        put(rdb, b"REDIS0011" + b"\x00" * 9)
-        run("rdb with no EOF opcode blocks", mcp("delete-service", serviceId=S_RD), 2)
-        put(rdb, body.replace(b"7.2.4", b"7.2.5") + good_rdb[-8:])
-        run("rdb whose checksum does not match blocks", mcp("delete-service", serviceId=S_RD), 2)
-        put(rdb, body + b"\x00" * 8)
-        run("rdb with checksums disabled blocks", mcp("delete-service", serviceId=S_RD), 2)
-        put(rdb, good_rdb, 0o644)
+        rdb = put(os.path.join(rd_day, "dump.rdb"), b"REDIS0011")
+        run("backup with no record blocks", mcp("delete-service", serviceId=S_RD), 2)
+        os.remove(rdb)
+        rdb = back(rd_day, "dump.rdb", "redis", RD)
+        put(rdb, b"changed after the record")
+        run("file that no longer matches its record blocks", mcp("delete-service", serviceId=S_RD), 2)
+        back(rd_day, "dump.rdb", "redis", RD, count=0, empty_proof="")
+        run("zero count without an emptiness proof blocks (schema-only dump)", mcp("delete-service", serviceId=S_RD), 2)
+        back(rd_day, "dump.rdb", "redis", RD, kind="postgres")
+        run("record kind that does not fit the file blocks", mcp("delete-service", serviceId=S_RD), 2)
+        back(rd_day, "dump.rdb", "redis", {"service_id": S_API, "volume_ids": [V_RD]})
+        run("backup of a replaced service (other service id) blocks", mcp("delete-service", serviceId=S_RD), 2)
+        back(rd_day, "dump.rdb", "redis", {"service_id": S_RD, "volume_ids": ["old-volume"]})
+        run("backup of a replaced volume blocks", mcp("delete-service", serviceId=S_RD), 2)
+        back(rd_day, "dump.rdb", "redis", RD, count=5, empty=True)
+        run("record that contradicts itself blocks", mcp("delete-service", serviceId=S_RD), 2)
+        rdb = back(rd_day, "dump.rdb", "redis", RD)
+        os.chmod(rdb, 0o644)
         run("world-readable backup blocks", mcp("delete-service", serviceId=S_RD), 2)
         os.chmod(rdb, 0o600)
+        os.chmod(rdb + ".json", 0o644)
+        run("world-readable record blocks", mcp("delete-service", serviceId=S_RD), 2)
+        os.chmod(rdb + ".json", 0o600)
         run("valid backup passes", mcp("delete-service", serviceId=S_RD, environmentId=E), 0)
+        back(rd_day, "dump.rdb", "redis", RD, count=0)
+        run("empty store with its proof passes", mcp("delete-service", serviceId=S_RD, environmentId=E), 0)
+        rdb = back(rd_day, "dump.rdb", "redis", RD)
         run("volume delete with only the service's backup blocks", mcp("delete-volume", volumeId=V_RD), 2)
         vdir = mkdirs("demo", "staging", f"volume-{V_RD}", today)
-        put(os.path.join(vdir, "dump.rdb"), good_rdb)
+        back(vdir, "dump.rdb", "redis", {"volume_id": V_RD})
         run("volume delete with its own backup passes", mcp("delete-volume", volumeId=V_RD), 0)
         run("replacement volume on the same service blocks", mcp("delete-volume", volumeId=V_PG), 2)
         code, msg = decide(mcp("delete-volume", volumeId=V_RD), read=read, root=root, budget=0)
         if code != 2 or "ran out of time" not in msg:
             fails.append(f"valid backup past the deadline blocks: got {code} {msg}")
-        fast = globals()["crc64"]
-        globals()["crc64"] = lambda data, crc=0: (time.sleep(0.2), fast(data, crc))[1]  # overruns in the last chunk
-        try:
-            code, msg = decide(mcp("delete-volume", volumeId=V_RD), read=read, root=root, budget=0.1)
-        finally:
-            globals()["crc64"] = fast
-        if code != 2 or "ran out of time" not in msg:
-            fails.append(f"deadline passing during the last CRC chunk blocks: got {code} {msg}")
         old = time.time() - MAX_AGE - 60
         os.utime(rdb, (old, old))
         run("stale backup blocks", mcp("delete-service", serviceId=S_RD), 2)
         os.utime(rdb, None)
 
-        # a valid rdb is the wrong format for Postgres, and a symlink to another store's backup never counts
+        # a redis backup is the wrong format for Postgres, and a symlink to another store's backup never counts
         pg_day = mkdirs("demo", "staging", "Postgres", today)
-        put(os.path.join(pg_day, "dump.rdb"), good_rdb)
+        back(pg_day, "dump.rdb", "redis", {"service_id": S_PG, "volume_ids": [V_PG]})
         run("rdb for a postgres store blocks", mcp("delete-service", serviceId=S_PG), 2)
         os.remove(os.path.join(pg_day, "dump.rdb"))
+        os.remove(os.path.join(pg_day, "dump.rdb.json"))
         os.symlink(rdb, os.path.join(pg_day, "db.dump"))
         run("symlinked backup file blocks", mcp("delete-service", serviceId=S_PG), 2)
+        os.remove(os.path.join(pg_day, "db.dump"))
+        back(pg_day, "db.dump", "postgres", {"service_id": S_PG, "volume_ids": [V_PG]}, count=0, empty_proof="")
+        run("schema-only dump (zero rows, no proof) blocks", mcp("delete-service", serviceId=S_PG), 2)
+        back(pg_day, "db.dump", "postgres", {"service_id": S_PG, "volume_ids": [V_PG]}, count=12)
+        run("postgres dump with a counted record passes", mcp("delete-service", serviceId=S_PG), 0)
         shutil.rmtree(os.path.join(root, "demo", "staging", "Postgres"))
         os.symlink(os.path.join(root, "demo", "staging", "Redis"), os.path.join(root, "demo", "staging", "Postgres"))
         run("symlinked store directory blocks", mcp("delete-service", serviceId=S_PG), 2)
 
         b_day = mkdirs("demo", "staging", "bucket-b1", today)
-        put(os.path.join(b_day, "dump.rdb"), good_rdb)
+        B1 = {"bucket_id": "b1"}
+        back(b_day, "dump.rdb", "redis", B1)
         run("bucket with a non-tarball blocks", mcp("delete-bucket", bucketId="b1"), 2)
         os.remove(os.path.join(b_day, "dump.rdb"))
-        tgz = os.path.join(b_day, "b1.tgz")
-        with tarfile.open(tgz, "w:gz") as t:
-            t.add(rdb, arcname="obj")
-        os.chmod(tgz, 0o600)
-        run("bucket with a verified tarball passes", mcp("delete-bucket", bucketId="b1"), 0)
-        bad = os.path.join(b_day, "bad.tgz")
-        data = open(tgz, "rb").read()
-        put(bad, data[:len(data) // 2])
-        os.remove(tgz)
-        run("truncated bucket tarball blocks", mcp("delete-bucket", bucketId="b1"), 2)
-        os.remove(bad)
-        put(tgz, data)
-        plain = os.path.join(b_day, "plain.tgz")
-        with tarfile.open(plain, "w") as t:
-            t.add(rdb, arcname="obj")
-        os.chmod(plain, 0o600)
-        os.remove(tgz)
-        run("plain tar named .tgz blocks", mcp("delete-bucket", bucketId="b1"), 2)
-        os.remove(plain)
-        flipped = bytearray(data)
-        flipped[-5] ^= 0xFF  # inside the CRC-32 trailer
-        put(tgz, bytes(flipped))
-        run("gzip with a damaged CRC blocks", mcp("delete-bucket", bucketId="b1"), 2)
-        put(tgz, data)
+        os.remove(os.path.join(b_day, "dump.rdb.json"))
+        tgz = back(b_day, "b1.tgz", "bucket", B1)
+        run("bucket with a recorded tarball passes", mcp("delete-bucket", bucketId="b1"), 0)
+        put(tgz, b"tampered")
+        run("tampered bucket tarball blocks", mcp("delete-bucket", bucketId="b1"), 2)
+        tgz = back(b_day, "b1.tgz", "bucket", {"bucket_id": "other"})
+        run("record for another bucket blocks", mcp("delete-bucket", bucketId="b1"), 2)
+        back(b_day, "b1.tgz", "bucket", B1)
         run("bucket id with a path separator blocks", mcp("delete-bucket", bucketId="../staging"), 2)
         run("bucket delete in an environment with no backup blocks",
             mcp("delete-bucket", bucketId="b1", environmentId="99999999-1111-1111-1111-111111111111"), 2)
         run("bucket delete scoped to the backed-up environment passes", mcp("delete-bucket", bucketId="b1", environmentId=E), 0)
+        run("railway api fed by a pipe blocks", bash("cat q.graphql | railway api"), 2)
         run("volume rm alias blocks", bash("railway volume rm -v pg"), 2)
         run("volume remove alias blocks", bash("railway volume remove -v pg"), 2)
         # the real gql path against a fake `railway` CLI: success, and every failure blocks with no output echoed

@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Take a backup of a Railway data store and write the record the delete guard checks.
+
+The guard (railway-backup-guard.py) never inspects what is inside a backup; it trusts the record this script
+writes next to the file, because this script is the one place that knows what it dumped. Usage:
+
+  railway-backup.py postgres --project P --env E --store NAME --service-id ID [--volume-id ID ...] --url-env VAR
+  railway-backup.py redis    --project P --env E --store NAME --service-id ID [--volume-id ID ...] --url-env VAR
+  railway-backup.py volume   --project P --env E --volume-id ID --source DIR
+  railway-backup.py bucket   --project P --env E --bucket-id ID --source DIR
+
+--url-env names an environment variable holding the connection URL (its value is never printed). `volume` and
+`bucket` archive a directory you already downloaded or mounted. Files land under
+  ~/backups/railway/<project>/<env>/<store>/<YYYY-MM-DD>/ (dirs 700, files 600)
+with <backup>.json beside each: kind, ids, row/key/object count taken at backup time, bytes, sha256, created
+time, and for an empty source `empty: true` plus the count query that proved it.
+
+Self-test: python3 railway-backup.py --selftest
+"""
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+ROOT = os.path.expanduser("~/backups/railway")
+PG_COUNT = ("select coalesce(sum((xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', "
+            "schemaname, tablename), false, true, '')))[1]::text::bigint), 0) from pg_tables "
+            "where schemaname not in ('pg_catalog', 'information_schema')")
+SUFFIX = {"postgres": ".dump", "redis": ".rdb", "volume": ".tar.gz", "bucket": ".tar.gz"}
+
+
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def safe(part):
+    if not part or part in (".", "..") or "/" in part or "\0" in part:
+        raise SystemExit(f"railway-backup: unsafe path component {part!r}")
+    return part
+
+
+def store_dir(root, project, env, store, day):
+    d = root
+    for part in (safe(project), safe(env), safe(store), day):
+        d = os.path.join(d, part)
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        os.chmod(d, 0o700)
+    return d
+
+
+def write_record(path, kind, project, env, store, ids, count, proof):
+    """Write <path>.json. The file must already exist; count is taken from the source at backup time."""
+    rec = {"version": 1, "kind": kind, "project": project, "environment": env, "store": store, "ids": ids,
+           "count": count, "empty": count == 0, "empty_proof": proof if count == 0 else "",
+           "bytes": os.path.getsize(path), "sha256": sha256_of(path),
+           "created": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+    os.chmod(path, 0o600)
+    with open(path + ".json", "w") as f:
+        json.dump(rec, f, indent=1)
+    os.chmod(path + ".json", 0o600)
+    return rec
+
+
+def run_out(argv, env=None):
+    r = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=3600)
+    if r.returncode != 0:
+        raise SystemExit(f"railway-backup: {argv[0]} failed (exit {r.returncode})")  # its output may hold the URL
+    return r.stdout
+
+
+def take(kind, root, project, env, store, ids, url=None, source=None):
+    day = datetime.date.today().isoformat()
+    d = store_dir(root, project, env, store, day)
+    path = os.path.join(d, f"{store}-{int(time.time())}{SUFFIX[kind]}")
+    if kind == "postgres":
+        run_out(["pg_dump", "-Fc", "--file", path, "--dbname", url])
+        count, proof = int(run_out(["psql", "--no-psqlrc", "-At", "--dbname", url, "-c", PG_COUNT]).strip()), PG_COUNT
+    elif kind == "redis":
+        run_out(["redis-cli", "-u", url, "--rdb", path])
+        count, proof = int(re.search(r"\d+", run_out(["redis-cli", "-u", url, "dbsize"])).group()), "redis-cli dbsize"
+    else:
+        files = [os.path.join(b, n) for b, _, ns in os.walk(source) for n in ns]
+        with tarfile.open(path, "w:gz") as t:
+            for p in files:
+                t.add(p, arcname=os.path.relpath(p, source))
+        count, proof = len(files), f"regular files under {source}"
+    return path, write_record(path, kind, project, env, store, ids, count, proof)
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("kind", choices=sorted(SUFFIX))
+    ap.add_argument("--project", required=True)
+    ap.add_argument("--env", required=True)
+    ap.add_argument("--store")
+    ap.add_argument("--service-id")
+    ap.add_argument("--volume-id", action="append", default=[])
+    ap.add_argument("--bucket-id")
+    ap.add_argument("--url-env")
+    ap.add_argument("--source")
+    a = ap.parse_args(argv)
+    url = source = None
+    if a.kind in ("postgres", "redis"):
+        if not (a.store and a.service_id and a.url_env):
+            ap.error("postgres and redis need --store, --service-id and --url-env")
+        url = os.environ.get(a.url_env)
+        if not url:
+            ap.error(f"environment variable {a.url_env} is not set")
+        store, ids = a.store, {"service_id": a.service_id, "volume_ids": sorted(a.volume_id)}
+    else:
+        if not a.source or not os.path.isdir(a.source):
+            ap.error("volume and bucket need --source DIR")
+        source = a.source
+        if a.kind == "volume":
+            if len(a.volume_id) != 1:
+                ap.error("volume needs exactly one --volume-id")
+            store, ids = f"volume-{a.volume_id[0]}", {"volume_id": a.volume_id[0]}
+        else:
+            if not a.bucket_id:
+                ap.error("bucket needs --bucket-id")
+            store, ids = f"bucket-{a.bucket_id}", {"bucket_id": a.bucket_id}
+    path, rec = take(a.kind, ROOT, a.project, a.env, store, ids, url, source)
+    print(f"backup: {path} ({rec['count']} {'empty, proof recorded' if rec['empty'] else 'counted'})")
+    return 0
+
+
+def selftest():
+    fails = []
+    root = tempfile.mkdtemp()
+    src = os.path.join(root, "src")
+    os.makedirs(src)
+    with open(os.path.join(src, "a.txt"), "w") as f:
+        f.write("x")
+    path, rec = take("bucket", root, "p", "e", "bucket-b1", {"bucket_id": "b1"}, source=src)
+    if rec["count"] != 1 or rec["empty"] or rec["sha256"] != sha256_of(path) or rec["kind"] != "bucket":
+        fails.append(f"bucket record wrong: {rec}")
+    if oct(os.stat(path + ".json").st_mode & 0o777) != "0o600" or oct(os.stat(path).st_mode & 0o777) != "0o600":
+        fails.append("record or backup is not mode 600")
+    empty = os.path.join(root, "empty")
+    os.makedirs(empty)
+    _, rec = take("volume", root, "p", "e", "volume-v1", {"volume_id": "v1"}, source=empty)
+    if not (rec["empty"] and rec["count"] == 0 and rec["empty_proof"]):
+        fails.append(f"empty source must record empty with proof: {rec}")
+    # postgres and redis through fake CLIs on PATH
+    bindir = os.path.join(root, "bin")
+    os.makedirs(bindir)
+    for name, body in (("pg_dump", 'while [ "$1" != "--file" ]; do shift; done; echo dump > "$2"'),
+                       ("psql", "echo 7"), ("redis-cli", 'case "$*" in *dbsize*) echo 3;; *) echo rdb > "$4";; esac')):
+        p = os.path.join(bindir, name)
+        with open(p, "w") as f:
+            f.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(p, 0o700)
+    old = os.environ["PATH"]
+    os.environ["PATH"] = bindir + os.pathsep + old
+    try:
+        _, rec = take("postgres", root, "p", "e", "Postgres", {"service_id": "s1", "volume_ids": ["v1"]}, url="postgres://x")
+        if rec["count"] != 7 or rec["ids"]["service_id"] != "s1":
+            fails.append(f"postgres record wrong: {rec}")
+        _, rec = take("redis", root, "p", "e", "Redis", {"service_id": "s2", "volume_ids": []}, url="redis://x")
+        if rec["count"] != 3:
+            fails.append(f"redis record wrong: {rec}")
+    finally:
+        os.environ["PATH"] = old
+    try:
+        safe("../x")
+        fails.append("path traversal accepted")
+    except SystemExit:
+        pass
+    for f in fails:
+        print("FAIL", f)
+    print("selftest:", "ok" if not fails else f"{len(fails)} failed")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(selftest() if sys.argv[1:] == ["--selftest"] else main(sys.argv[1:]))
