@@ -168,7 +168,7 @@ def digest(path, deadline):
 KINDS = {".dump": {"postgres"}, ".rdb": {"redis"}, ".tar.gz": {"volume", "bucket"}, ".tgz": {"volume", "bucket"}}
 
 
-def verify_file(path, now, allowed, deadline, ids=None):
+def verify_file(path, now, allowed, deadline, ids=None, where=None):
     """Reason the backup is not acceptable, or None. The file's content is judged by the record that
     railway-backup.py wrote at dump time (counts, sha256, source ids), never by opening the file."""
     st = os.lstat(path)
@@ -216,6 +216,9 @@ def verify_file(path, now, allowed, deadline, ids=None):
         gp = path + ".globals.sql"
         if not os.path.isfile(gp) or os.path.islink(gp) or rec.get("globals_sha256") != digest(gp, deadline):
             return "no matching globals file (<file>.globals.sql); take the backup with railway-backup.py"
+    # resource ids can repeat across environments, so the record's own place must match the directory it sits in
+    if where is not None and [rec.get("project"), rec.get("environment"), rec.get("store")] != list(where):
+        return "record is for a different project, environment or store than the directory it sits in"
     if ids is not None and rec.get("ids") != ids:
         return "record is for a different service or volume (source ids differ)"
     return None
@@ -252,7 +255,7 @@ def backup_ok(root, parts, now, deadline, allowed=None, ids=None):
         for fn in sorted(os.listdir(sub)):
             if fn.endswith((".json", ".globals.sql")):
                 continue  # a record or a postgres globals file, both read through their backup file
-            bad = verify_file(os.path.join(sub, fn), now, allowed, deadline, ids)
+            bad = verify_file(os.path.join(sub, fn), now, allowed, deadline, ids, parts)
             if bad is None:
                 return True, os.path.join(sub, fn)
             why = f"{os.path.join(sub, fn)}: {bad}"
@@ -500,7 +503,8 @@ def selftest():
             extra = None
             if k == "postgres":
                 extra = {"globals_sha256": rb.sha256_of(put(path + ".globals.sql", b"create role app;"))}
-            rec = rb.write_record(path, k, "demo", "staging", "x", ids, count, "select count", extra)
+            store = os.path.basename(os.path.dirname(d))  # <project>/<env>/<store>/<day>
+            rec = rb.write_record(path, k, "demo", "staging", store, ids, count, "select count", extra)
             if change:
                 rec.update(change)
                 put(path + ".json", json.dumps(rec).encode())
@@ -564,6 +568,10 @@ def selftest():
         run("schema-only dump (zero rows, no proof) blocks", mcp("delete-service", serviceId=S_PG), 2)
         back(pg_day, "db.dump", "postgres", {"service_id": S_PG, "volume_ids": [V_PG]}, count=12)
         run("postgres dump with a counted record passes", mcp("delete-service", serviceId=S_PG), 0)
+        back(pg_day, "db.dump", "postgres", {"service_id": S_PG, "volume_ids": [V_PG]}, count=12,
+             created="2020-01-01T00:00:00+00:00")
+        back(pg_day, "db.dump", "postgres", {"service_id": S_PG, "volume_ids": [V_PG]}, count=12, environment="production")
+        run("record from another environment blocks", mcp("delete-service", serviceId=S_PG), 2)
         back(pg_day, "db.dump", "postgres", {"service_id": S_PG, "volume_ids": [V_PG]}, count=12,
              created="2020-01-01T00:00:00+00:00")
         run("old record time blocks even when the file mtime is fresh", mcp("delete-service", serviceId=S_PG), 2)
