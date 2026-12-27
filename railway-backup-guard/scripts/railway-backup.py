@@ -106,7 +106,7 @@ def take(kind, root, project, env, store, ids, url=None, source=None):
         run_out(["pg_dump", "-Fc", "--file", path, "--dbname", url])
         count, proof = int(run_out(["psql", "--no-psqlrc", "-At", "--dbname", url, "-c", PG_COUNT]).strip()), PG_COUNT
         # pg_dump covers one database, but deleting the service or volume removes them all
-        others = run_out(["psql", "--no-psqlrc", "-At", "--dbname", url, "-c", PG_OTHER_DBS]).split()
+        others = run_out(["psql", "--no-psqlrc", "-At", "--dbname", url, "-c", PG_OTHER_DBS]).splitlines()  # names may hold spaces
         for name in others:
             u = urllib.parse.urlsplit(url)
             other_url = urllib.parse.urlunsplit(u._replace(path="/" + urllib.parse.quote(name, safe="")))

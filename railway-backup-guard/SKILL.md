@@ -31,4 +31,5 @@ The hook is installed outside any repository (`~/.claude/hooks/railway-backup-gu
 ## Notes
 
 - Never print a token while debugging; report only whether each source is set.
+- Known limit: `railway-backup.py` does not check that `--url-env` points at the store named by the resource ids; a stale connection variable yields a record for the wrong store. Confirm the variable before backing up (tracked in `plans/2026-12-27-railway-backup-guard-skill-review-followups.md`, item 7).
 - The guard stops an agent's honest mistake. A deliberately hidden request (a script file, an encoded body) is out of its reach.
