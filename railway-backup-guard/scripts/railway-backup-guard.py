@@ -59,7 +59,7 @@ API_INPUT = re.compile(r"[<@`$]|--file\b|\s-f\s")
 FILE_BODY = re.compile(r"(?:-d|--data(?:-binary|-raw|-urlencode)?|--json|-T|--upload-file)[\s=]*['\"]?@")
 # both words anywhere in the line, once quoting is gone: `rail"way" de\\lete` is still caught
 # (`railway volume` also accepts remove and rm)
-CLI_WORDS = (re.compile(r"\brailway\b"), re.compile(r"\b(delete|remove|rm)\b"))
+CLI_WORDS = (re.compile(r"(?<![\w.-])railway(?![\w./-])"),re.compile(r"\b(delete|remove|rm)\b"))
 HOOK_BUDGET = 540  # seconds; the hook is registered with "timeout": 600
 # Allow list: the only railway subcommands Bash may run. `api` passes here and is then held to an inline
 # read query by RAILWAY_API above. A path such as ~/backups/railway/x is not a command word.
@@ -310,6 +310,8 @@ def check_mcp(tool, inp, now, read, root, deadline):
     s = inp.get("serviceId")
     if not s:
         raise Unreadable("no serviceId in the call")
+    if s not in p["services"]:  # unknown here would otherwise read as "holds no volume" and pass
+        raise Unreadable(f"service {s} is not in project {pid}")
     return check_targets(p, data_targets(p, service=s, env=inp.get("environmentId")), now, root, deadline)
 
 
@@ -452,6 +454,10 @@ def selftest():
         run("railway without the delete word passes", bash("railway logs --deleted-only"), 0)
         run("comment mentioning projectDelete passes", bash("gh issue comment 1 --body 'then projectDelete it'"), 0)
         run("unrelated bash passes", bash("railway logs"), 0)
+        run("service id from another project blocks", mcp("delete-service", serviceId="no-such-service"), 2)
+        for c in ("git worktree remove .worktrees/railway-backup-guard", "rm -rf ~/backups/railway/demo/old",
+                  "git push origin --delete feat/railway-backup-guard"):
+            run(f"path or branch named railway passes: {c!r}", bash(c), 0)
         for c in ("railway up", "railway -s api redeploy", "npx railway variables set A=1", "/usr/local/bin/railway run x",
                   "cd x && railway link", "railway environment edit"):
             run(f"allow list blocks non-read-only: {c!r}", bash(c), 2)

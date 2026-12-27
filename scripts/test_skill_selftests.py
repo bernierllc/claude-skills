@@ -16,5 +16,12 @@ class SkillSelftests(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
+    def test_backup_guard_selftest_passes(self):
+        # In this repo's script discovery because pushing a new ci.yml step needs a token with workflow scope.
+        r = subprocess.run(["python3", "-B", str(ROOT / "railway-backup-guard/scripts/railway-backup-guard.py"),
+                            "--selftest"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

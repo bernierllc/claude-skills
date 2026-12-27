@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-27T21:26:54.246403+00:00",
+  "generatedAt": "2026-12-27T21:29:37.530543+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.1.0",
@@ -224,7 +224,7 @@
     "railway-backup-guard": {
       "version": "1.1.0",
       "description": "Use when installing or changing the PreToolUse hook that blocks Railway service, volume and bucket deletes (MCP delete tools, railway CLI, GraphQL mutations) unless a verified local backup exists, or when a delete was refused with a railway-backup-guard message, including \"blocked on an internal error\" or \"`railway api` failed\". Ships the hook and its self-test.",
-      "contentDigest": "sha256:58438ac3b80994d51d23363b581f94908d9159e92005f1efb539344fa91ad0f4"
+      "contentDigest": "sha256:f3331148fec3f7bce5a604ff3ed3ea854eb2f589259d82bb168adc50dcfbe64f"
     },
     "resume": {
       "version": "1.5.0",
