@@ -6,7 +6,7 @@ was deleted without a pg_dump the same day because nothing enforced it; this hoo
 
 Deletes go through the Railway MCP tools, which name their target:
   mcp__railway__delete-service, mcp__railway__delete-volume, mcp__railway__delete-bucket
-  (staged or not: a staged delete applies later without another check). Those are checked.
+  (a staged delete is refused: it applies later without another check). Those are checked.
 Bash is not a checked path: any command line holding both the words `railway` and `delete` (after
 quotes and backslashes are dropped), a GraphQL serviceDelete / volumeDelete / projectDelete /
 environmentDelete mutation call, or a request to backboard.railway.* whose body comes from a file is
@@ -19,15 +19,15 @@ script file, an encoded body) is out of its reach.
 A target is a data store when Railway reports a volume mounted on it (the API's own answer). Each one
 needs a verified backup at
   ~/backups/railway/<project name>/<environment name>/<service name>/<YYYY-MM-DD>/<file>
-An unattached volume uses <service name> = volume-<volumeId>; a bucket uses
-  ~/backups/railway/<project name>/<environment name>/bucket-<bucketId>/<YYYY-MM-DD>/<file>.tar[.gz] or .tgz
+a volume delete (mcp__railway__delete-volume) always uses <service name> = volume-<volumeId>; a bucket uses
+  ~/backups/railway/<project name>/<environment name>/bucket-<bucketId>/<YYYY-MM-DD>/<file>.tar.gz or .tgz
 (a bucket is per environment: a delete naming no environment needs one for every environment)
 The project is read with `railway api`, so the hook holds no token and uses whatever login the CLI has.
 The file must be a regular file and every directory from ~/backups/railway down a real directory (no
 symlinks), dirs mode 700, file mode 600, under 24 h old, of the store's format (a service named
 *postgres* or *pg* needs .dump, *redis* needs .rdb), and read back whole: .dump lists at least one
 entry and `pg_restore --file /dev/null` reads every block, .rdb has the REDIS header, the EOF opcode and
-a matching CRC-64 checksum, a tarball lists. All checks of one call share a DEADLINE below the hook's
+a matching CRC-64 checksum, a tarball is read whole (gzip CRC-32). All checks of one call share a DEADLINE below the hook's
 registered timeout; running out blocks. Register it with "onFailure": "block" and "timeout": 600, so a
 hook that is killed or cannot start blocks too (Claude Code otherwise lets the call through).
 
@@ -125,7 +125,7 @@ def formats(store):
     """Backup suffixes acceptable for a store, from its name."""
     n = store.lower()
     if n.startswith("bucket-"):
-        return (".tar", ".tar.gz", ".tgz")
+        return (".tar.gz", ".tgz")  # gzip carries a CRC-32 over the whole stream; a plain .tar checks no data
     if "postgres" in n or re.search(r"(^|[-_ ])pg($|[-_ ])", n):
         return (".dump",)
     if "redis" in n:
@@ -193,8 +193,10 @@ def verify_file(path, now, allowed, deadline):
         return None if r.returncode == 0 else "pg_restore cannot read the whole archive (truncated or corrupt)"
     if name.endswith(".rdb"):
         return None if rdb_ok(path, deadline) else "not a complete RDB file (header, EOF opcode or CRC-64 checksum)"
-    r = subprocess.run(["tar", "-tf", path], capture_output=True, text=True, timeout=deadline.left())
-    return None if r.returncode == 0 and r.stdout.strip() else "tar -tf failed or listed nothing"
+    # extract to nowhere: reads every byte, so gzip's CRC-32 catches a corrupt or truncated archive
+    r = subprocess.run(["tar", "-xzOf", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=deadline.left())
+    return None if r.returncode == 0 else "tar cannot read the whole archive (truncated or corrupt)"
 
 
 def real_dir(path):
@@ -268,9 +270,15 @@ def check_mcp(tool, inp, now, read, root, deadline):
         if not v:
             raise Unreadable("no volumeId in the call")
         env = inp.get("environmentId")
-        targets = data_targets(p, volume=v, env=env)
-        # a volume with no instance in scope still holds data; its backup is keyed by the volume id
-        return check_targets(p, targets or [(f"volume-{v}", env or "unattached")], now, root, deadline)
+        # keyed by the volume id, never the service name: a replacement volume on the same service must not
+        # inherit the old one's backup, and a detached instance (serviceId null) has no service name
+        envs = sorted({p["envs"].get(eid, eid) for _, eid in p["volumes"].get(v, []) if not env or eid == env})
+        out = []
+        for name in envs or [p["envs"].get(env, env) if env else "unattached"]:
+            ok, detail = backup_ok(root, [p["name"], name, f"volume-{v}"], now, deadline)
+            if not ok:
+                out.append(f"volume {v} in {p['name']}/{name} holds data; {detail}")
+        return out
     s = inp.get("serviceId")
     if not s:
         raise Unreadable("no serviceId in the call")
@@ -296,6 +304,10 @@ def decide(data, now=None, read=gql, root=ROOT, budget=HOOK_BUDGET):
             return 0, ""
         if not isinstance(inp, dict):
             raise Unreadable("tool_input is not an object")
+        if tool in MCP_TOOLS and inp.get("staged"):
+            # a staged delete is applied later (accept-deploy) with no further hook input, after the backup
+            # has aged or the data changed; delete unstaged so the backup is checked when the delete runs
+            raise Unreadable("a staged delete is applied later without a re-check; call it without staged")
         if tool == "Bash":
             problems = check_bash(str(inp.get("command", "")))
         else:
@@ -371,6 +383,7 @@ def selftest():
         run("staged pg delete blocks", mcp("delete-service", serviceId=S_PG, environmentId=E, staged=True), 2)
         run("volume delete without backup blocks", mcp("delete-volume", volumeId=V_RD), 2)
         run("unattached volume without backup blocks", mcp("delete-volume", volumeId=V_FREE), 2)
+        run("staged bucket delete blocks", mcp("delete-bucket", bucketId="b1", staged=True), 2)
         run("bucket delete without backup blocks", mcp("delete-bucket", bucketId="b1"), 2)
         run("API down blocks", mcp("delete-service", serviceId=S_API), 2, down)
         run("internal error blocks", mcp("delete-service", serviceId=S_API), 2, broken)
@@ -437,7 +450,11 @@ def selftest():
         run("world-readable backup blocks", mcp("delete-service", serviceId=S_RD), 2)
         os.chmod(rdb, 0o600)
         run("valid backup passes", mcp("delete-service", serviceId=S_RD, environmentId=E), 0)
-        run("volume delete with backup passes", mcp("delete-volume", volumeId=V_RD), 0)
+        run("volume delete with only the service's backup blocks", mcp("delete-volume", volumeId=V_RD), 2)
+        vdir = mkdirs("demo", "staging", f"volume-{V_RD}", today)
+        put(os.path.join(vdir, "dump.rdb"), good_rdb)
+        run("volume delete with its own backup passes", mcp("delete-volume", volumeId=V_RD), 0)
+        run("replacement volume on the same service blocks", mcp("delete-volume", volumeId=V_PG), 2)
         code, msg = decide(mcp("delete-volume", volumeId=V_RD), read=read, root=root, budget=0)
         if code != 2 or "ran out of time" not in msg:
             fails.append(f"valid backup past the deadline blocks: got {code} {msg}")
@@ -474,6 +491,13 @@ def selftest():
             t.add(rdb, arcname="obj")
         os.chmod(tgz, 0o600)
         run("bucket with a verified tarball passes", mcp("delete-bucket", bucketId="b1"), 0)
+        bad = os.path.join(b_day, "bad.tgz")
+        data = open(tgz, "rb").read()
+        put(bad, data[:len(data) // 2])
+        os.remove(tgz)
+        run("truncated bucket tarball blocks", mcp("delete-bucket", bucketId="b1"), 2)
+        os.remove(bad)
+        put(tgz, data)
         run("bucket id with a path separator blocks", mcp("delete-bucket", bucketId="../staging"), 2)
         run("bucket delete in an environment with no backup blocks",
             mcp("delete-bucket", bucketId="b1", environmentId="99999999-1111-1111-1111-111111111111"), 2)

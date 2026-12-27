@@ -10,7 +10,7 @@ A Claude Code `PreToolUse` hook, in `scripts/railway-backup-guard.py`. Exit 2 bl
 
 ## What it does
 
-- Blocks `mcp__railway__delete-service`, `delete-volume` and `delete-bucket` unless a verified local backup of the data being deleted exists. A service or volume delete needs `~/backups/railway/<project>/<env>/<service>/<date>/<file>`; a bucket delete needs `~/backups/railway/<project>/<env>/bucket-<bucketId>/<date>/<file>.tar[.gz]`, one per environment the delete covers (a bucket delete that names no environment needs every environment).
+- Blocks `mcp__railway__delete-service`, `delete-volume` and `delete-bucket` unless a verified local backup of the data being deleted exists. A service delete needs `~/backups/railway/<project>/<env>/<service>/<date>/<file>`; a volume delete needs `~/backups/railway/<project>/<env>/volume-<volumeId>/<date>/<file>` (keyed by volume id, so a replacement volume on the same service never inherits an old backup); a bucket delete needs `~/backups/railway/<project>/<env>/bucket-<bucketId>/<date>/<file>.tar.gz` or `.tgz` (gzip, so the whole archive is checksum-read), one per environment the delete covers (a bucket delete that names no environment needs every environment).
 - Blocks Bash lines that hold both `railway` and one of `delete`, `remove`, `rm`, GraphQL delete mutations, and backboard requests with file bodies.
 - Reads the project with `railway api` to learn which services hold volumes. Any failure to read blocks the delete (fail closed). A service with no volume needs no backup, so deleting a stateless service passes.
 
@@ -22,7 +22,7 @@ The first release read the token itself and only from `user.accessToken`, buildi
 
 ## Installing
 
-The hook is installed outside any repository (`~/.claude/hooks/railway-backup-guard.py`) and wired in `~/.claude/settings.json` on `PreToolUse` for the three MCP delete tools and for `Bash`, with `"timeout": 600` and `"onFailure": "block"`. Without `onFailure: "block"` Claude Code lets the call through when the hook cannot start or is killed. `aec install skill railway-backup-guard` installs it from `hooks.json`. Replacing an installed hook is a decision for the person who owns the machine: show them the diff against the installed file first.
+The hook is installed outside any repository (`~/.claude/hooks/railway-backup-guard.py`) and wired in `~/.claude/settings.json` on `PreToolUse` for the three MCP delete tools and for `Bash`, with `"timeout": 600` and `"onFailure": "block"`. Without `onFailure: "block"` Claude Code lets the call through when the hook cannot start or is killed. `aec install skill railway-backup-guard` installs it from `hooks.json`, but aec does not yet write `onFailure`, so after an aec install add `"onFailure": "block"` to both entries by hand; the hook's own deadline (540 s, under the 600 s timeout) covers the timeout case, not a hook that cannot start. A delete called with `staged` is refused: a staged delete applies later through `accept-deploy` with no re-check, so call it unstaged. Replacing an installed hook is a decision for the person who owns the machine: show them the diff against the installed file first.
 
 ## Notes
 
