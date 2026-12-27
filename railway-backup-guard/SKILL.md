@@ -22,7 +22,7 @@ Version 1.0.0 fixes the first release's bug: it read only `user.accessToken` and
 
 ## Installing
 
-`hooks.json` declares the hook (`pre_tool_use`, `blocking: true`, a 600 s timeout) and runs `scripts/railway-backup-guard.py` through `aec run-script`. Install with `aec install skill railway-backup-guard`; aec writes the hook entry into the agent's settings. Check the written entry afterwards: it must be a blocking `PreToolUse` hook matching the Railway MCP delete tools and Bash. An entry that is missing, or one that lets the call proceed after a crash or timeout, leaves deletes unguarded.
+`hooks.json` declares the hook (`pre_tool_use`, `blocking: true`, a 600 s timeout) and runs `scripts/railway-backup-guard.py` through `aec run-script`. `aec install skill railway-backup-guard` writes the hook entry into the agent's settings, but aec's `pre_tool_use` translation has no per-hook `matcher` or `onFailure` yet. The entry therefore runs on every tool (the script ignores tools it does not guard), and a crash, startup failure or timeout of the hook process lets the call proceed. After installing, edit the written entry in `~/.claude/settings.json` to add `"matcher": "Bash|mcp__railway__.*"` and `"onFailure": "block"` to the hook. Until aec supports both fields, treat an install without that edit as unguarded against hook-process failures. The script itself fails closed: every error it can catch exits 2.
 
 Replacing a hook already installed outside a repository (for example `~/.claude/hooks/railway-backup-guard.py`) is a decision for the person who owns the machine: show them the diff against the installed file first.
 
