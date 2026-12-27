@@ -37,6 +37,12 @@ PG_COUNT = ("select coalesce(sum((xpath('/row/c/text()', query_to_xml(format('se
             "schemaname, tablename), false, true, '')))[1]::text::bigint), 0) from pg_tables "
             "where schemaname not in ('pg_catalog', 'information_schema')")
 PG_OTHER_DBS = "select datname from pg_database where not datistemplate and datallowconn and datname <> current_database()"
+# relations, routines, extra schemas or extensions in a database the dump does not cover
+PG_OBJECTS = ("select (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname "
+              "not in ('pg_catalog', 'information_schema', 'pg_toast')) + (select count(*) from pg_proc p join "
+              "pg_namespace n on n.oid = p.pronamespace where n.nspname not in ('pg_catalog', 'information_schema')) "
+              "+ (select count(*) from pg_namespace where nspname !~ '^pg_' and nspname not in ('information_schema', "
+              "'public')) + (select count(*) from pg_extension where extname <> 'plpgsql')")
 SUFFIX = {"postgres": ".dump", "redis": ".rdb", "volume": ".tar.gz", "bucket": ".tar.gz"}
 
 
@@ -66,12 +72,12 @@ def store_dir(root, project, env, store, day):
     return d
 
 
-def write_record(path, kind, project, env, store, ids, count, proof):
+def write_record(path, kind, project, env, store, ids, count, proof, extra=None):
     """Write <path>.json. The file must already exist; count is taken from the source at backup time."""
     rec = {"version": 1, "kind": kind, "project": project, "environment": env, "store": store, "ids": ids,
            "count": count, "empty": count == 0, "empty_proof": proof if count == 0 else "",
            "bytes": os.path.getsize(path), "sha256": sha256_of(path),
-           "created": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+           "created": datetime.datetime.now(datetime.timezone.utc).isoformat(), **(extra or {})}
     os.chmod(path, 0o600)
     with open(path + ".json", "w") as f:
         json.dump(rec, f, indent=1)
@@ -95,6 +101,7 @@ def take(kind, root, project, env, store, ids, url=None, source=None):
     # nanoseconds and pid, created exclusively, so a retry or an overlapping run never overwrites a backup
     path = os.path.join(d, f"{store}-{time.time_ns()}-{os.getpid()}{SUFFIX[kind]}")
     os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    extra = None
     if kind == "postgres":
         run_out(["pg_dump", "-Fc", "--file", path, "--dbname", url])
         count, proof = int(run_out(["psql", "--no-psqlrc", "-At", "--dbname", url, "-c", PG_COUNT]).strip()), PG_COUNT
@@ -103,10 +110,16 @@ def take(kind, root, project, env, store, ids, url=None, source=None):
         for name in others:
             u = urllib.parse.urlsplit(url)
             other_url = urllib.parse.urlunsplit(u._replace(path="/" + urllib.parse.quote(name, safe="")))
-            if int(run_out(["psql", "--no-psqlrc", "-At", "--dbname", other_url, "-c", PG_COUNT]).strip()) > 0:
+            if int(run_out(["psql", "--no-psqlrc", "-At", "--dbname", other_url, "-c", PG_OBJECTS]).strip()) > 0:
                 os.remove(path)
-                raise SystemExit(f"railway-backup: database {name!r} holds rows this dump does not cover; "
+                raise SystemExit(f"railway-backup: database {name!r} holds objects this dump does not cover; "
                                  "back it up separately before certifying a delete")
+        # roles and other cluster globals are not in a pg_dump archive; a restore elsewhere needs them
+        gpath = path + ".globals.sql"
+        os.close(os.open(gpath, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        run_out(["pg_dumpall", "--globals-only", "--file", gpath, "--dbname", url])
+        os.chmod(gpath, 0o600)
+        extra = {"globals_sha256": sha256_of(gpath)}
     elif kind == "redis":
         run_out(["redis-cli", "-u", url, "--rdb", path])
         count, proof = int(re.search(r"\d+", run_out(["redis-cli", "-u", url, "dbsize"])).group()), "redis-cli dbsize"
@@ -118,7 +131,7 @@ def take(kind, root, project, env, store, ids, url=None, source=None):
         with tarfile.open(path, "w:gz") as t:
             t.add(source, arcname=".")  # recursive: keeps empty directories, symlinks, modes and owners
         count, proof = len(files), f"regular files under {source}"
-    return path, write_record(path, kind, project, env, store, ids, count, proof)
+    return path, write_record(path, kind, project, env, store, ids, count, proof, extra)
 
 
 def main(argv):
@@ -209,7 +222,8 @@ def selftest():
     # postgres and redis through fake CLIs on PATH
     bindir = os.path.join(root, "bin")
     os.makedirs(bindir)
-    for name, body in (("pg_dump", 'while [ "$1" != "--file" ]; do shift; done; echo dump > "$2"'),
+    for name, body in (("pg_dumpall", 'while [ "$1" != "--file" ]; do shift; done; echo globals > "$2"'),
+                       ("pg_dump", 'while [ "$1" != "--file" ]; do shift; done; echo dump > "$2"'),
                        ("psql", 'case "$*" in *pg_database*) echo ${RBG_OTHER_DB:-};; *) echo ${RBG_OTHER_COUNT:-7};; esac'), ("redis-cli", 'case "$*" in *dbsize*) echo 3;; *) echo rdb > "$4";; esac')):
         p = os.path.join(bindir, name)
         with open(p, "w") as f:

@@ -206,6 +206,10 @@ def verify_file(path, now, allowed, deadline, ids=None):
         return "record shows no data and no proof the source was empty"
     if count > 0 and rec.get("empty"):
         return "record contradicts itself (count above zero, marked empty)"
+    if rec.get("kind") == "postgres":  # roles and other cluster globals live outside a pg_dump archive
+        gp = path + ".globals.sql"
+        if not os.path.isfile(gp) or os.path.islink(gp) or rec.get("globals_sha256") != digest(gp, deadline):
+            return "no matching globals file (<file>.globals.sql); take the backup with railway-backup.py"
     if ids is not None and rec.get("ids") != ids:
         return "record is for a different service or volume (source ids differ)"
     return None
@@ -240,8 +244,8 @@ def backup_ok(root, parts, now, deadline, allowed=None, ids=None):
         if real_dir(sub):
             continue
         for fn in sorted(os.listdir(sub)):
-            if fn.endswith(".json"):
-                continue  # a record, read through its backup file
+            if fn.endswith((".json", ".globals.sql")):
+                continue  # a record or a postgres globals file, both read through their backup file
             bad = verify_file(os.path.join(sub, fn), now, allowed, deadline, ids)
             if bad is None:
                 return True, os.path.join(sub, fn)
@@ -487,7 +491,10 @@ def selftest():
         def back(d, fn, k, ids, count=1, data=b"data", **change):
             """A backup file plus the record the writer script makes, then `change` applied to the record."""
             path = put(os.path.join(d, fn), data)
-            rec = rb.write_record(path, k, "demo", "staging", "x", ids, count, "select count")
+            extra = None
+            if k == "postgres":
+                extra = {"globals_sha256": rb.sha256_of(put(path + ".globals.sql", b"create role app;"))}
+            rec = rb.write_record(path, k, "demo", "staging", "x", ids, count, "select count", extra)
             if change:
                 rec.update(change)
                 put(path + ".json", json.dumps(rec).encode())
@@ -551,6 +558,12 @@ def selftest():
         run("schema-only dump (zero rows, no proof) blocks", mcp("delete-service", serviceId=S_PG), 2)
         back(pg_day, "db.dump", "postgres", {"service_id": S_PG, "volume_ids": [V_PG]}, count=12)
         run("postgres dump with a counted record passes", mcp("delete-service", serviceId=S_PG), 0)
+        gfile = os.path.join(pg_day, "db.dump.globals.sql")
+        put(gfile, b"create role other;")
+        run("postgres globals that no longer match the record block", mcp("delete-service", serviceId=S_PG), 2)
+        os.remove(gfile)
+        run("postgres dump without its globals file blocks", mcp("delete-service", serviceId=S_PG), 2)
+        back(pg_day, "db.dump", "postgres", {"service_id": S_PG, "volume_ids": [V_PG]}, count=12)
         shutil.rmtree(os.path.join(root, "demo", "staging", "Postgres"))
         os.symlink(os.path.join(root, "demo", "staging", "Redis"), os.path.join(root, "demo", "staging", "Postgres"))
         run("symlinked store directory blocks", mcp("delete-service", serviceId=S_PG), 2)
