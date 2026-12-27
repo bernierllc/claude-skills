@@ -6,6 +6,7 @@ writes next to the file, because this script is the one place that knows what it
 
   railway-backup.py postgres --project P --env E --store NAME --service-id ID [--volume-id ID ...] --url-env VAR
   railway-backup.py redis    --project P --env E --store NAME --service-id ID [--volume-id ID ...] --url-env VAR
+  railway-backup.py postgres|redis --project P --env E --for-volume-id VID --url-env VAR   (backs up volume VID, for delete-volume)
   railway-backup.py volume   --project P --env E --volume-id ID --source DIR
   railway-backup.py bucket   --project P --env E --bucket-id ID --source DIR
 
@@ -51,6 +52,9 @@ def safe(part):
 
 
 def store_dir(root, project, env, store, day):
+    # makedirs applies the mode to the leaf only, and the guard rejects a root open to group or other
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    os.chmod(root, 0o700)
     d = root
     for part in (safe(project), safe(env), safe(store), day):
         d = os.path.join(d, part)
@@ -107,17 +111,22 @@ def main(argv):
     ap.add_argument("--service-id")
     ap.add_argument("--volume-id", action="append", default=[])
     ap.add_argument("--bucket-id")
+    ap.add_argument("--for-volume-id", help="postgres/redis: file the dump as the backup of this volume "
+                    "(what a delete-volume call is checked against)")
     ap.add_argument("--url-env")
     ap.add_argument("--source")
     a = ap.parse_args(argv)
     url = source = None
     if a.kind in ("postgres", "redis"):
-        if not (a.store and a.service_id and a.url_env):
-            ap.error("postgres and redis need --store, --service-id and --url-env")
+        if not a.url_env or not (a.for_volume_id or (a.store and a.service_id)):
+            ap.error("postgres and redis need --url-env and either --for-volume-id or --store with --service-id")
         url = os.environ.get(a.url_env)
         if not url:
             ap.error(f"environment variable {a.url_env} is not set")
-        store, ids = a.store, {"service_id": a.service_id, "volume_ids": sorted(a.volume_id)}
+        if a.for_volume_id:
+            store, ids = f"volume-{a.for_volume_id}", {"volume_id": a.for_volume_id}
+        else:
+            store, ids = a.store, {"service_id": a.service_id, "volume_ids": sorted(a.volume_id)}
     else:
         if not a.source or not os.path.isdir(a.source):
             ap.error("volume and bucket need --source DIR")
@@ -170,6 +179,22 @@ def selftest():
         _, rec = take("redis", root, "p", "e", "Redis", {"service_id": "s2", "volume_ids": []}, url="redis://x")
         if rec["count"] != 3:
             fails.append(f"redis record wrong: {rec}")
+        # a database dump filed for a volume carries the volume-target record a delete-volume call is checked against
+        global ROOT
+        old_root, old_umask = ROOT, os.umask(0o022)
+        ROOT = os.path.join(root, "fresh", "railway")
+        os.environ["RBG_TEST_URL"] = "postgres://x"
+        try:
+            main(["postgres", "--project", "p", "--env", "e", "--for-volume-id", "v9", "--url-env", "RBG_TEST_URL"])
+        finally:
+            ROOT = old_root
+            os.umask(old_umask)
+        day = os.path.join(root, "fresh", "railway", "p", "e", "volume-v9", datetime.date.today().isoformat())
+        recs = [n for n in os.listdir(day) if n.endswith(".json")]
+        if len(recs) != 1 or json.load(open(os.path.join(day, recs[0])))["ids"] != {"volume_id": "v9"}:
+            fails.append("--for-volume-id must file the dump under volume-<id> with ids {volume_id}")
+        if oct(os.stat(os.path.join(root, "fresh", "railway")).st_mode & 0o777) != "0o700":
+            fails.append("a fresh backup root must be mode 700 whatever the umask")
     finally:
         os.environ["PATH"] = old
     try:
