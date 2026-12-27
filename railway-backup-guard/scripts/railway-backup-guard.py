@@ -69,7 +69,7 @@ HOOK_BUDGET = 540  # seconds; the hook is registered with "timeout": 600
 # Allow list: the only railway subcommands Bash may run. `api` passes here and is then held to an inline
 # read query by RAILWAY_API above. A path such as ~/backups/railway/x is not a command word.
 READ_ONLY = {"whoami", "status", "logs", "list", "version", "help", "docs", "api"}
-RAILWAY_CMD = re.compile(r"(?<![\w.-])railway(?![\w./-])((?:\s+-\S+)*)\s*(\S*)")
+RAILWAY_CMD = re.compile(r"(?<![\w.-])railway(?![\w./-])((?:\s+-\S+)*)\s*([^\s;&|()<>`]*)")
 
 
 def cli_delete(cmd):
@@ -471,7 +471,8 @@ def selftest():
         for c in ("railway up", "railway -s api redeploy", "npx railway variables set A=1", "/usr/local/bin/railway run x",
                   "cd x && railway link", "railway environment edit"):
             run(f"allow list blocks non-read-only: {c!r}", bash(c), 2)
-        for c in ("railway whoami", "railway status && railway logs", "ls ~/backups/railway/demo/staging",
+        for c in ("railway whoami", "railway status && railway logs", "railway status; railway logs",
+                  "(railway status)", "railway whoami|cat", "ls ~/backups/railway/demo/staging",
                   "mkdir -p ~/backups/railway/demo", "railway"):
             run(f"allow list passes: {c!r}", bash(c), 0)
         run("other tool passes", {"tool_name": "Read", "tool_input": {}}, 0)
