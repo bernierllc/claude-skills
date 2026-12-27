@@ -8,6 +8,7 @@ writes next to the file, because this script is the one place that knows what it
   railway-backup.py redis    --project P --env E --store NAME --service-id ID [--volume-id ID ...] --url-env VAR
   railway-backup.py postgres|redis --project P --env E --for-volume-id VID --url-env VAR   (backs up volume VID, for delete-volume)
   railway-backup.py volume   --project P --env E --volume-id ID --source DIR
+  railway-backup.py volume   --project P --env E --store NAME --service-id ID --volume-id ID ... --source DIR   (for delete-service)
   railway-backup.py bucket   --project P --env E --bucket-id ID --source DIR
 
 --url-env names an environment variable holding the connection URL (its value is never printed). `volume` and
@@ -77,7 +78,10 @@ def write_record(path, kind, project, env, store, ids, count, proof):
 
 
 def run_out(argv, env=None):
-    r = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=3600)
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=3600)
+    except (subprocess.SubprocessError, OSError) as e:  # its message carries the argv, which holds the URL
+        raise SystemExit(f"railway-backup: {argv[0]} could not complete ({type(e).__name__})")
     if r.returncode != 0:
         raise SystemExit(f"railway-backup: {argv[0]} failed (exit {r.returncode})")  # its output may hold the URL
     return r.stdout
@@ -94,7 +98,9 @@ def take(kind, root, project, env, store, ids, url=None, source=None):
         run_out(["redis-cli", "-u", url, "--rdb", path])
         count, proof = int(re.search(r"\d+", run_out(["redis-cli", "-u", url, "dbsize"])).group()), "redis-cli dbsize"
     else:
-        files = [os.path.join(b, n) for b, _, ns in os.walk(source) for n in ns]
+        def unreadable(e):  # os.walk skips an unreadable directory silently, which would certify a partial archive
+            raise SystemExit(f"railway-backup: cannot read {e.filename or source} under the source ({type(e).__name__})")
+        files = [os.path.join(b, n) for b, _, ns in os.walk(source, onerror=unreadable) for n in ns]
         with tarfile.open(path, "w:gz") as t:
             for p in files:
                 t.add(p, arcname=os.path.relpath(p, source))
@@ -131,7 +137,11 @@ def main(argv):
         if not a.source or not os.path.isdir(a.source):
             ap.error("volume and bucket need --source DIR")
         source = a.source
-        if a.kind == "volume":
+        if a.kind == "volume" and a.service_id:  # the backup a delete-service call is checked against
+            if not a.store or not a.volume_id:
+                ap.error("a service-scoped volume backup needs --store, --service-id and at least one --volume-id")
+            store, ids = a.store, {"service_id": a.service_id, "volume_ids": sorted(a.volume_id)}
+        elif a.kind == "volume":
             if len(a.volume_id) != 1:
                 ap.error("volume needs exactly one --volume-id")
             store, ids = f"volume-{a.volume_id[0]}", {"volume_id": a.volume_id[0]}
@@ -161,6 +171,18 @@ def selftest():
     _, rec = take("volume", root, "p", "e", "volume-v1", {"volume_id": "v1"}, source=empty)
     if not (rec["empty"] and rec["count"] == 0 and rec["empty_proof"]):
         fails.append(f"empty source must record empty with proof: {rec}")
+    # an unreadable directory must abort, never certify a partial archive as complete or empty
+    locked = os.path.join(root, "locked")
+    os.makedirs(os.path.join(locked, "sub"))
+    os.chmod(os.path.join(locked, "sub"), 0)
+    try:
+        take("volume", root, "p", "e", "volume-v2", {"volume_id": "v2"}, source=locked)
+        if os.geteuid() != 0:
+            fails.append("an unreadable source directory must abort the backup")
+    except SystemExit:
+        pass
+    finally:
+        os.chmod(os.path.join(locked, "sub"), 0o700)
     # postgres and redis through fake CLIs on PATH
     bindir = os.path.join(root, "bin")
     os.makedirs(bindir)
@@ -189,6 +211,14 @@ def selftest():
         finally:
             ROOT = old_root
             os.umask(old_umask)
+        ROOT = os.path.join(root, "svc")
+        main(["volume", "--project", "p", "--env", "e", "--store", "Files", "--service-id", "s5",
+              "--volume-id", "v5", "--source", src])
+        sdir = os.path.join(root, "svc", "p", "e", "Files", datetime.date.today().isoformat())
+        sr = [n for n in os.listdir(sdir) if n.endswith(".json")]
+        if len(sr) != 1 or json.load(open(os.path.join(sdir, sr[0])))["ids"] != {"service_id": "s5", "volume_ids": ["v5"]}:
+            fails.append("a service-scoped volume backup must carry {service_id, volume_ids}")
+        ROOT = os.path.join(root, "fresh", "railway")
         day = os.path.join(root, "fresh", "railway", "p", "e", "volume-v9", datetime.date.today().isoformat())
         recs = [n for n in os.listdir(day) if n.endswith(".json")]
         if len(recs) != 1 or json.load(open(os.path.join(day, recs[0])))["ids"] != {"volume_id": "v9"}:
