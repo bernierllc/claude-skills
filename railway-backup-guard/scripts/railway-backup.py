@@ -36,13 +36,16 @@ ROOT = os.path.expanduser("~/backups/railway")
 PG_COUNT = ("select coalesce(sum((xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', "
             "schemaname, tablename), false, true, '')))[1]::text::bigint), 0) from pg_tables "
             "where schemaname not in ('pg_catalog', 'information_schema')")
-PG_OTHER_DBS = "select datname from pg_database where not datistemplate and datname <> current_database()"
-# relations, routines, extra schemas or extensions in a database the dump does not cover
+PG_OTHER_DBS = "select datname from pg_database where datname <> 'template0' and datname <> current_database()"
+# relations, routines, extra schemas, extensions, enum/domain types or large objects in a database the dump does not
+# cover (template1 included, template0 is not connectable)
 PG_OBJECTS = ("select (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname "
               "not in ('pg_catalog', 'information_schema', 'pg_toast')) + (select count(*) from pg_proc p join "
               "pg_namespace n on n.oid = p.pronamespace where n.nspname not in ('pg_catalog', 'information_schema')) "
               "+ (select count(*) from pg_namespace where nspname !~ '^pg_' and nspname not in ('information_schema', "
-              "'public')) + (select count(*) from pg_extension where extname <> 'plpgsql')")
+              "'public')) + (select count(*) from pg_extension where extname <> 'plpgsql') + (select count(*) from pg_type t "
+              "join pg_namespace n on n.oid = t.typnamespace where t.typtype in ('e', 'd') and n.nspname not in "
+              "('pg_catalog', 'information_schema')) + (select count(*) from pg_largeobject_metadata)")
 SUFFIX = {"postgres": ".dump", "redis": ".rdb", "volume": ".tar.gz", "bucket": ".tar.gz"}
 
 
