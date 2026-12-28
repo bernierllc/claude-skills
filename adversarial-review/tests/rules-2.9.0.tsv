@@ -82,7 +82,7 @@ SKILL.md	The exact format is `Fallback review: <reviewer> on <sha> — verdict: 
 references/plan-and-interim-prs.md	## Plan / spec PRs
 references/plan-and-interim-prs.md	One local adversarial pass **before** the first Codex review (exhaust pipeline/state/schema/auth/deploy/frontend/cross-plan classes). Then Codex. This is the one exception to "one primary reviewer per round": the local pass and the bot's first-head review are two sequential rounds, never one round with two reviewers.
 SKILL.md	## After the loop
-SKILL.md	In T3: hand the PR to `Traffic Cop · <repo>` (`traffic-cop.md`). Do not self-merge around a missing cop.
+SKILL.md	In T3: hand the PR to `Project Manager · <repo>` (canonical) or an older `Traffic Cop · <repo>` thread; search both (`project-manager.md`). Do not self-merge around a missing cop.
 SKILL.md	Install **`review-gate`** in the same repos so merge/CI enforcement matches this loop (conversation resolution + trusted `Review Gate` check).
 SKILL.md	## Related
 SKILL.md	- Full detail / CLI examples: `~/.claude/references/pr-review-loop.md`

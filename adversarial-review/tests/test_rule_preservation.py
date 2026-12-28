@@ -18,7 +18,7 @@ from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
 FIXTURE = Path(__file__).with_name("rules-2.9.0.tsv")
-CORE_MAX_BYTES = 8704  # "about 8 KB" (8.5 KiB); the 2.9.0 core was 16,077 bytes
+CORE_MAX_BYTES = 8832  # "about 8 KB" (8.625 KiB; was 8704, +128 headroom for the Project Manager title alias); the 2.9.0 core was 16,077 bytes
 # Substrings of rules that must stay in SKILL.md itself (the handoff for work:prompt-trim, ops#218 7460542199).
 CORE_RULES = [
     "One primary independent reviewer per round.",
