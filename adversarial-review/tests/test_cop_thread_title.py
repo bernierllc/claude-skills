@@ -52,8 +52,9 @@ class CopThreadTitle(unittest.TestCase):
                 text = handoff_text(skill)
                 self.assertEqual(search_titles(skill)[0], f"{NEW} · {REPO}", "canonical title is searched first")
                 self.assertIn(f"`{OLD} · <repo>`", text)
+                self.assertIn("search both", text)
                 if skill == "adversarial-review":
-                    self.assertIn("(canonical)", text)
+                    self.assertRegex(text, rf"`{NEW} · <repo>` \(canonical\)")
 
 
 if __name__ == "__main__":
