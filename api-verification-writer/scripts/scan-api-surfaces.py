@@ -48,33 +48,103 @@ SPEC_NAMES = ("openapi.json", "openapi.yaml", "openapi.yml", "swagger.json",
               "docs/openapi.json", "docs/openapi.yaml", "docs/openapi.yml",
               "api/openapi.json", "api/openapi.yaml", "public/openapi.json")
 
-# Fastify's typed shorthand puts a generic between the method and "(": app.get<{ Params: P }>('/x', h)
-GENERIC = r"(?:<[^;]{0,400}?>)?"
-EXPRESS_RE = re.compile(
-    r"""\b(?:app|router|server|fastify)\s*\.\s*(get|post|put|patch|delete)\s*""" + GENERIC
-    + r"""\(\s*['"`]([^'"`]+)['"`]""")
-# Fastify route object: app.route({ method: 'GET' | ['GET', 'POST'], url: '/x', handler })
-ROUTE_OBJ_RE = re.compile(r"""\b(?:app|router|server|fastify)\s*\.\s*route\s*""" + GENERIC + r"""\(\s*\{""")
-ROUTE_METHOD_RE = re.compile(r"""\bmethod\s*:\s*(\[[^\]]*\]|['"`]\w+['"`])""")
-ROUTE_URL_RE = re.compile(r"""\burl\s*:\s*['"`]([^'"`]+)['"`]""")
+# JS/TS route calls are read from tokens, not one regex: comments and strings are real tokens, so a
+# commented-out key, a "}" inside a string or a "<" comparison cannot fake or hide a route.
+# shortcut: no regex-literal or nested-template-literal lexing and no JSX awareness; a stray quote inside one
+# can mislead the tokens near it. Upgrade to a real TS parser if a repo hits it.
+_TOKEN_RE = re.compile(r"""
+    (?P<ws>\s+) | (?P<lc>//[^\n]*) | (?P<bc>/\*.*?\*/)
+  | (?P<str>'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*") | (?P<tpl>`(?:\\.|[^`\\])*`)
+  | (?P<id>[A-Za-z_$][\w$]*) | (?P<arrow>=>) | (?P<p>.)""", re.X | re.S)
+ROUTE_OWNERS = ("app", "router", "server", "fastify")
+GENERIC_MAX_TOKENS = 400
 
 
-def route_objects(text: str) -> list[tuple[str, str]]:
-    """(method, path) pairs from app.route({...}) calls; only top-level keys of the object count."""
-    found = []
-    for m in ROUTE_OBJ_RE.finditer(text):
-        depth, top = 1, []
-        for ch in text[m.end():m.end() + 4000]:
-            depth += (ch == "{") - (ch == "}")
+def js_tokens(text: str) -> list[tuple[str, str]]:
+    """(kind, value): kind is id, str (literal text), dyn (template with ${}), arrow or p (punctuation)."""
+    toks = []
+    for m in _TOKEN_RE.finditer(text):
+        kind = m.lastgroup
+        if kind in ("ws", "lc", "bc"):
+            continue
+        if kind == "tpl":
+            kind = "dyn" if "${" in m.group() else "str"
+        toks.append((kind, m.group()[1:-1] if kind == "str" or m.lastgroup == "tpl" else m.group()))
+    return toks
+
+
+def _is(tok: tuple[str, str], value: str) -> bool:
+    return tok[0] == "p" and tok[1] == value
+
+
+def _skip_generic(toks: list[tuple[str, str]], j: int) -> int | None:
+    """Index after an optional <...> type-argument list (balanced, string-aware); None if it is not one."""
+    if j >= len(toks) or not _is(toks[j], "<"):
+        return j
+    angle = brace = paren = 0
+    for k in range(j, min(len(toks), j + GENERIC_MAX_TOKENS)):
+        if toks[k][0] != "p":
+            continue
+        c = toks[k][1]
+        angle += (c == "<") - (c == ">")
+        brace += (c == "{") - (c == "}")
+        paren += (c == "(") - (c == ")")
+        if (c == ";" and brace == 0) or brace < 0 or paren < 0:  # ";" separates members inside a { } type literal
+            return None
+        if angle == 0:
+            return k + 1
+    return None
+
+
+def _route_object(toks: list[tuple[str, str]], k: int) -> list[tuple[str, str]]:
+    """(method, url) pairs from the object literal opening at toks[k]; only its own literal keys count."""
+    if k >= len(toks) or not _is(toks[k], "{"):
+        return []
+    depth, methods, url = 0, [], None
+    for i in range(k, len(toks) - 3):
+        kind, val = toks[i]
+        if kind == "p":
+            depth += (val in "{[(") - (val in "}])")
             if depth == 0:
                 break
-            if depth == 1:
-                top.append(ch)
-        flat = "".join(top)
-        url, meth = ROUTE_URL_RE.search(flat), ROUTE_METHOD_RE.search(flat)
-        if url and meth:
-            found += [(v, url.group(1)) for v in re.findall(r"[A-Za-z]+", meth.group(1))]
-    return found
+            continue
+        if depth != 1 or kind not in ("id", "str") or val not in ("method", "url"):
+            continue
+        if not (_is(toks[i - 1], "{") or _is(toks[i - 1], ",")) or not _is(toks[i + 1], ":"):
+            continue
+        first, after = toks[i + 2], toks[i + 3]
+        if val == "url" and first[0] == "str" and (_is(after, ",") or _is(after, "}")):
+            url = first[1]
+        elif val == "method" and first[0] == "str" and (_is(after, ",") or _is(after, "}")):
+            methods = [first[1]]
+        elif val == "method" and _is(first, "["):
+            found, j = [], i + 3
+            while j < len(toks) and toks[j][0] == "str":
+                found.append(toks[j][1])
+                j += 1
+                if j < len(toks) and _is(toks[j], ","):
+                    j += 1
+            methods = found if j < len(toks) and _is(toks[j], "]") else []
+    return [(m, url) for m in methods] if url else []
+
+
+def js_routes(text: str) -> list[tuple[str, str]]:
+    """(method, path) for app.get<T>('/x', h) shorthand and app.route({ method, url }) calls."""
+    toks, out = js_tokens(text), []
+    for i in range(len(toks) - 3):
+        if toks[i][0] != "id" or toks[i][1] not in ROUTE_OWNERS or not _is(toks[i + 1], ".") or toks[i + 2][0] != "id":
+            continue
+        name = toks[i + 2][1]
+        if name != "route" and name not in METHODS:
+            continue
+        j = _skip_generic(toks, i + 3)
+        if j is None or j + 1 >= len(toks) or not _is(toks[j], "("):
+            continue
+        if name == "route":
+            out += _route_object(toks, j + 1)
+        elif toks[j + 1][0] == "str" and j + 2 < len(toks) and (_is(toks[j + 2], ",") or _is(toks[j + 2], ")")):
+            out.append((name, toks[j + 1][1]))
+    return out
 PY_RE = re.compile(r"""@\s*\w+\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"]([^'"]+)['"]""")
 FLASK_RE = re.compile(r"""@\s*\w+\s*\.route\s*\(\s*['"]([^'"]+)['"](?:[^)]*methods\s*=\s*\[([^\]]*)\])?""")
 NEXT_METHOD_RE = re.compile(
@@ -236,8 +306,7 @@ def scan_code(root: Path, nested_repos: list[str]) -> list[dict]:
             for meth in methods:
                 routes.append({"method": meth, "path": path, "file": rel, "framework": "next"})
             continue
-        js_routes = EXPRESS_RE.findall(text) + route_objects(text) if p.suffix != ".py" else []
-        for meth, path in js_routes:
+        for meth, path in (js_routes(text) if p.suffix != ".py" else []):
             if meth.lower() not in METHODS:
                 continue
             routes.append({"method": meth.upper(), "path": normalize(path), "file": rel, "framework": "express-style"})

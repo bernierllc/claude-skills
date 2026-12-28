@@ -171,6 +171,26 @@ def test_fastify_typed_shorthand_and_route_object_are_scanned():
                        ("GET", "/multi"), ("DELETE", "/multi")}, got
 
 
+def test_fastify_scanner_ignores_fakes_and_keeps_real_routes():
+    def routes(src):
+        return sorted(sas.js_routes(src))
+
+    # spaced and typed shorthand, HEAD like the route-object form
+    assert routes("app.get<{ Params: P; Reply: R }>('/typed', h)\napp.get<P> ('/spaced', h)\napp.head<P>('/head', h)") \
+        == [("get", "/spaced"), ("get", "/typed"), ("head", "/head")]
+    # a comparison or JSX text is not a generic call
+    assert routes("x = app.get < limit; y = a > ('/ghost')\n<div>{app.get < limit}<span>('/jsx')</span></div>") == []
+    # commented-out keys, "}" inside strings and a long object before the keys must not fake or hide the route
+    assert routes("app.route({ /* method: 'POST', url: '/decoy' */ method: 'GET', url: '/real', handler })") \
+        == [("GET", "/real")]
+    assert routes("app.route({ handler: () => '}', method: 'GET', url: '/after-brace' })") == [("GET", "/after-brace")]
+    assert routes("app.route({ config: { note: '" + "x" * 5000 + "' }, method: 'GET', url: '/late' })") == [("GET", "/late")]
+    assert routes("app.route({ method: ['GET', /* 'POST', */ 'PUT'], url: '/arr' })") == [("GET", "/arr"), ("PUT", "/arr")]
+    # an interpolated or computed URL is unknown, so no route is invented
+    assert routes("app.route({ method: 'GET', url: `/v1/${name}` })\napp.route({ method: 'GET', url: base + '/x' })") == []
+    assert routes("app.get(`/v1/${name}`, h)\napp.get('/a' + b, h)") == []
+
+
 def test_param_names_next_groups_non_dict_spec_and_client_calls():
     assert sas.normalize("(api)/v1/users/[id]/@modal") == "/v1/users/{id}"
     assert sas.same_route("/v1/users/{userId}", "/v1/users/{id}")
