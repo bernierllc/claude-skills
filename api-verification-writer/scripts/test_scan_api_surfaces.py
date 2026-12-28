@@ -189,6 +189,18 @@ def test_fastify_scanner_ignores_fakes_and_keeps_real_routes():
     # an interpolated or computed URL is unknown, so no route is invented
     assert routes("app.route({ method: 'GET', url: `/v1/${name}` })\napp.route({ method: 'GET', url: base + '/x' })") == []
     assert routes("app.get(`/v1/${name}`, h)\napp.get('/a' + b, h)") == []
+    # round 2: arithmetic comparison, computed method arrays, spreads, regex literals, nested templates, `as const`
+    assert routes("const x = app.get < limit + 1 > ('/ghost');") == []
+    assert routes("fastify.route({ method: ['GET'].map(() => 'POST'), url: '/real', handler })") == []
+    assert routes("fastify.route({ method: 'GET', url: '/real', ...overrides })") == []
+    assert routes("const quote = /'/; router.get('/real', h);") == [("get", "/real")]
+    assert routes("const c = /[/*]/;\nrouter.get('/a', h);\nconst d = 1; /* x */ router.get('/b', h)") \
+        == [("get", "/a"), ("get", "/b")]
+    assert routes("const t = `a ${`b ${c} app.get('/ghost', h)`}`; app.get('/real', h)") == [("get", "/real")]
+    assert routes("router.get('/asserted' as const, h)") == [("get", "/asserted")]
+    assert routes("app.get<{ Body: { " + "".join(f"p{i}: string; " for i in range(110)) + "} }>('/big', h)") \
+        == [("get", "/big")]
+    assert routes("const a = b / c; app.get('/div', h); const e = f / g") == [("get", "/div")]
 
 
 def test_param_names_next_groups_non_dict_spec_and_client_calls():

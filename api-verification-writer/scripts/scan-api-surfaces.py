@@ -50,26 +50,87 @@ SPEC_NAMES = ("openapi.json", "openapi.yaml", "openapi.yml", "swagger.json",
 
 # JS/TS route calls are read from tokens, not one regex: comments and strings are real tokens, so a
 # commented-out key, a "}" inside a string or a "<" comparison cannot fake or hide a route.
-# shortcut: no regex-literal or nested-template-literal lexing and no JSX awareness; a stray quote inside one
-# can mislead the tokens near it. Upgrade to a real TS parser if a repo hits it.
+# Regex literals and nested template literals are lexed; JSX text is not.
+# shortcut: no JSX awareness, so route-looking text inside JSX can read as a call. Upgrade to a real TS parser
+# if a repo hits it.
 _TOKEN_RE = re.compile(r"""
     (?P<ws>\s+) | (?P<lc>//[^\n]*) | (?P<bc>/\*.*?\*/)
-  | (?P<str>'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*") | (?P<tpl>`(?:\\.|[^`\\])*`)
+  | (?P<str>'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*")
   | (?P<id>[A-Za-z_$][\w$]*) | (?P<arrow>=>) | (?P<p>.)""", re.X | re.S)
 ROUTE_OWNERS = ("app", "router", "server", "fastify")
-GENERIC_MAX_TOKENS = 400
+GENERIC_MAX_TOKENS = 2000
+_REGEX_AFTER_ID = {"return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "else", "do"}
+_GENERIC_BAD = set("+-*/%!~^=")  # operators that mean "comparison", not a type-argument list
+
+
+def _skip_template(text: str, i: int) -> tuple[int, bool]:
+    """(index after the template starting at text[i] == '`', whether it holds ${}); nested templates allowed."""
+    dyn, n = False, len(text)
+    i += 1
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            i += 2
+        elif c == "`":
+            return i + 1, dyn
+        elif c == "$" and text[i + 1:i + 2] == "{":
+            dyn, depth, i = True, 1, i + 2
+            while i < n and depth:
+                c = text[i]
+                if c == "`":
+                    i, _ = _skip_template(text, i)
+                    continue
+                if c in "'\"":
+                    m = _TOKEN_RE.match(text, i)
+                    i = m.end() if m and m.lastgroup == "str" else i + 1
+                    continue
+                depth += (c == "{") - (c == "}")
+                i += 1
+        else:
+            i += 1
+    return n, dyn
+
+
+def _regex_end(text: str, i: int) -> int | None:
+    """Index after the regex literal starting at text[i] == '/', or None if it does not close on its line."""
+    in_class, n = False, len(text)
+    i += 1
+    while i < n and text[i] != "\n":
+        c = text[i]
+        if c == "\\":
+            i += 1
+        elif c == "[":
+            in_class = True
+        elif c == "]":
+            in_class = False
+        elif c == "/" and not in_class:
+            return i + 1
+        i += 1
+    return None
 
 
 def js_tokens(text: str) -> list[tuple[str, str]]:
     """(kind, value): kind is id, str (literal text), dyn (template with ${}), arrow or p (punctuation)."""
-    toks = []
-    for m in _TOKEN_RE.finditer(text):
-        kind = m.lastgroup
+    toks, pos, n = [], 0, len(text)
+    while pos < n:
+        if text[pos] == "`":
+            end, dyn = _skip_template(text, pos)
+            toks.append(("dyn", "") if dyn else ("str", text[pos + 1:end - 1]))
+            pos = end
+            continue
+        m = _TOKEN_RE.match(text, pos)
+        kind, pos = m.lastgroup, m.end()
         if kind in ("ws", "lc", "bc"):
             continue
-        if kind == "tpl":
-            kind = "dyn" if "${" in m.group() else "str"
-        toks.append((kind, m.group()[1:-1] if kind == "str" or m.lastgroup == "tpl" else m.group()))
+        if kind == "p" and m.group() == "/":
+            prev = toks[-1] if toks else None
+            if prev is None or (prev[0] == "p" and prev[1] not in ")]}") or (prev[0] == "id" and prev[1] in _REGEX_AFTER_ID):
+                end = _regex_end(text, pos - 1)
+                if end:
+                    toks.append(("dyn", ""))  # a regex literal is an opaque value
+                    pos = end
+                    continue
+        toks.append((kind, m.group()[1:-1] if kind == "str" else m.group()))
     return toks
 
 
@@ -86,6 +147,8 @@ def _skip_generic(toks: list[tuple[str, str]], j: int) -> int | None:
         if toks[k][0] != "p":
             continue
         c = toks[k][1]
+        if c in _GENERIC_BAD:
+            return None
         angle += (c == "<") - (c == ">")
         brace += (c == "{") - (c == "}")
         paren += (c == "(") - (c == ")")
@@ -107,6 +170,8 @@ def _route_object(toks: list[tuple[str, str]], k: int) -> list[tuple[str, str]]:
             depth += (val in "{[(") - (val in "}])")
             if depth == 0:
                 break
+            if depth == 1 and val == "." and _is(toks[i + 1], ".") and _is(toks[i + 2], "."):
+                return []  # a spread can override method or url; the literal keys no longer decide the route
             continue
         if depth != 1 or kind not in ("id", "str") or val not in ("method", "url"):
             continue
@@ -124,7 +189,8 @@ def _route_object(toks: list[tuple[str, str]], k: int) -> list[tuple[str, str]]:
                 j += 1
                 if j < len(toks) and _is(toks[j], ","):
                     j += 1
-            methods = found if j < len(toks) and _is(toks[j], "]") else []
+            closes = j + 1 < len(toks) and _is(toks[j], "]") and (_is(toks[j + 1], ",") or _is(toks[j + 1], "}"))
+            methods = found if closes else []
     return [(m, url) for m in methods] if url else []
 
 
@@ -142,7 +208,8 @@ def js_routes(text: str) -> list[tuple[str, str]]:
             continue
         if name == "route":
             out += _route_object(toks, j + 1)
-        elif toks[j + 1][0] == "str" and j + 2 < len(toks) and (_is(toks[j + 2], ",") or _is(toks[j + 2], ")")):
+        elif toks[j + 1][0] == "str" and j + 2 < len(toks) and (
+                _is(toks[j + 2], ",") or _is(toks[j + 2], ")") or toks[j + 2] == ("id", "as")):
             out.append((name, toks[j + 1][1]))
     return out
 PY_RE = re.compile(r"""@\s*\w+\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"]([^'"]+)['"]""")
