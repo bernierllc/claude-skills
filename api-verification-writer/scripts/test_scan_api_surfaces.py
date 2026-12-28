@@ -155,6 +155,22 @@ def test_test_named_dir_is_scanned_nested_checkout_skipped_dupes_and_options_dro
         assert res["findings"] == [], res["findings"]
 
 
+def test_fastify_typed_shorthand_and_route_object_are_scanned():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "src").mkdir()
+        (root / "src/plugin.ts").write_text(
+            "export default async (app) => {\n"
+            "  app.get<{ Params: { id: string } }>('/items/:id', h)\n"
+            "  app.post<{\n    Body: { name: string }\n    Reply: { ok: boolean }\n  }>('/items', h)\n"
+            "  app.route({ method: 'PUT', url: '/items/:id', schema: { url: '/not-a-route', method: 'GET' }, handler })\n"
+            "  app.route<{ Body: B }>({ url: '/multi', method: ['GET', 'DELETE'], handler })\n"
+            "}\n")
+        got = {(r["method"], r["path"]) for r in sas.scan_code(root, [])}
+        assert got == {("GET", "/items/{id}"), ("POST", "/items"), ("PUT", "/items/{id}"),
+                       ("GET", "/multi"), ("DELETE", "/multi")}, got
+
+
 def test_param_names_next_groups_non_dict_spec_and_client_calls():
     assert sas.normalize("(api)/v1/users/[id]/@modal") == "/v1/users/{id}"
     assert sas.same_route("/v1/users/{userId}", "/v1/users/{id}")

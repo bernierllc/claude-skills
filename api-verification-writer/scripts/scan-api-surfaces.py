@@ -48,8 +48,33 @@ SPEC_NAMES = ("openapi.json", "openapi.yaml", "openapi.yml", "swagger.json",
               "docs/openapi.json", "docs/openapi.yaml", "docs/openapi.yml",
               "api/openapi.json", "api/openapi.yaml", "public/openapi.json")
 
+# Fastify's typed shorthand puts a generic between the method and "(": app.get<{ Params: P }>('/x', h)
+GENERIC = r"(?:<[^;]{0,400}?>)?"
 EXPRESS_RE = re.compile(
-    r"""\b(?:app|router|server|fastify)\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"`]([^'"`]+)['"`]""")
+    r"""\b(?:app|router|server|fastify)\s*\.\s*(get|post|put|patch|delete)\s*""" + GENERIC
+    + r"""\(\s*['"`]([^'"`]+)['"`]""")
+# Fastify route object: app.route({ method: 'GET' | ['GET', 'POST'], url: '/x', handler })
+ROUTE_OBJ_RE = re.compile(r"""\b(?:app|router|server|fastify)\s*\.\s*route\s*""" + GENERIC + r"""\(\s*\{""")
+ROUTE_METHOD_RE = re.compile(r"""\bmethod\s*:\s*(\[[^\]]*\]|['"`]\w+['"`])""")
+ROUTE_URL_RE = re.compile(r"""\burl\s*:\s*['"`]([^'"`]+)['"`]""")
+
+
+def route_objects(text: str) -> list[tuple[str, str]]:
+    """(method, path) pairs from app.route({...}) calls; only top-level keys of the object count."""
+    found = []
+    for m in ROUTE_OBJ_RE.finditer(text):
+        depth, top = 1, []
+        for ch in text[m.end():m.end() + 4000]:
+            depth += (ch == "{") - (ch == "}")
+            if depth == 0:
+                break
+            if depth == 1:
+                top.append(ch)
+        flat = "".join(top)
+        url, meth = ROUTE_URL_RE.search(flat), ROUTE_METHOD_RE.search(flat)
+        if url and meth:
+            found += [(v, url.group(1)) for v in re.findall(r"[A-Za-z]+", meth.group(1))]
+    return found
 PY_RE = re.compile(r"""@\s*\w+\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"]([^'"]+)['"]""")
 FLASK_RE = re.compile(r"""@\s*\w+\s*\.route\s*\(\s*['"]([^'"]+)['"](?:[^)]*methods\s*=\s*\[([^\]]*)\])?""")
 NEXT_METHOD_RE = re.compile(
@@ -211,7 +236,10 @@ def scan_code(root: Path, nested_repos: list[str]) -> list[dict]:
             for meth in methods:
                 routes.append({"method": meth, "path": path, "file": rel, "framework": "next"})
             continue
-        for meth, path in EXPRESS_RE.findall(text) if p.suffix != ".py" else []:
+        js_routes = EXPRESS_RE.findall(text) + route_objects(text) if p.suffix != ".py" else []
+        for meth, path in js_routes:
+            if meth.lower() not in METHODS:
+                continue
             routes.append({"method": meth.upper(), "path": normalize(path), "file": rel, "framework": "express-style"})
         if p.suffix == ".py":
             for meth, path in PY_RE.findall(text):
