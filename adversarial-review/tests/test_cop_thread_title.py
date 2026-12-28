@@ -10,9 +10,6 @@ import unittest
 from pathlib import Path
 
 _repo_root = Path(__file__).resolve().parents[2]
-if not (_repo_root / "pr-merge-flow" / "SKILL.md").is_file():  # an installed skill has no pr-merge-flow beside it
-    raise unittest.SkipTest("pr-merge-flow not beside this skill")
-
 OLD, NEW = "Traffic Cop", "Project Manager"
 REPO = "claude-skills"
 # The one sentence in each skill that tells an author which thread to find.
@@ -20,6 +17,12 @@ SENTENCES = {
     "adversarial-review": ("adversarial-review/SKILL.md", "In T3: hand the PR to"),
     "pr-merge-flow": ("pr-merge-flow/SKILL.md", "**Hand the merge to the traffic cop.**"),
 }
+# adversarial-review is always tested. pr-merge-flow is pinned in the source repo; an installed copy may sit beside
+# an older pr-merge-flow this change did not touch, so there it counts only once it carries the new title.
+_pmf = _repo_root / "pr-merge-flow" / "SKILL.md"
+if not (_repo_root / "skills-manifest.json").is_file():
+    if not (_pmf.is_file() and f"{NEW} · <repo>" in _pmf.read_text(encoding="utf-8")):
+        del SENTENCES["pr-merge-flow"]
 
 
 def handoff_text(skill):
