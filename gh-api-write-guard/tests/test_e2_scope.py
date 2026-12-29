@@ -105,6 +105,11 @@ BLOCKED = [
     f"printf '%s\\n' 'gh api -X DELETE {R}' > /tmp/cmd; printf '1e\\n' > p; sed -n --fi p /tmp/cmd",
     f"printf '%s\\n' 'gh api -X DELETE {R}' > /tmp/cmd; printf '1e\\n' > p; sed -n --fil p /tmp/cmd",
     f"printf '%s\\n' 'gh api -X PUT {N}/branches/main/protection' > /tmp/cmd; printf '1e\\n' > p; sed -n --fi p /tmp/cmd",
+    # review round 6: sed -l takes a value, rg --pre and sort --compress-program run programs
+    f"printf '%s\\n' 'gh api -X DELETE {R}' > /tmp/cmd; sed -l p 1e /tmp/cmd",
+    f"printf '%s\\n' 'gh api -X DELETE {R}' > /tmp/cmd; sed -nl p 1e /tmp/cmd",
+    f"printf '%s\\n' 'gh api -X DELETE {R}' > /tmp/cmd; rg --pre sh x /tmp/cmd",
+    f"printf '%s\\n' 'gh api -X DELETE {R}' > /tmp/cmd; chmod +x /tmp/cmd; sort -S 1k --compress-program=/tmp/cmd /etc/services",
     # review round 4: other protected objects through the same route
     f"printf '%s\\n' 'gh api -X PUT {N}/branches/main/protection' > /tmp/cmd; sed -n '1e' /tmp/cmd",
     f"printf '%s\\n' 'gh api -X DELETE {N}/environments/prod' > /tmp/cmd; sed -n '1e' /tmp/cmd",

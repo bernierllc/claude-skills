@@ -934,8 +934,8 @@ def _runs_a_file(cmds):
 # Programs that only read a file they are given. After a line writes a file, any other program makes the line strict,
 # whether or not it names the file (it may run it through an alias, a hook, a makefile or an -e string).
 FILE_CONSUMERS = frozenset((
-    "cat", "head", "tail", "grep", "rg", "jq", "wc", "ls", "rm", "diff", "chmod", "stat", "touch", "mkdir", "tee",
-    "echo", "printf", "test", "[", "sort", "cut", "tr", "cd", "date", "export", "true", "false", "sleep", "read",
+    "cat", "head", "tail", "grep", "jq", "wc", "ls", "rm", "diff", "chmod", "stat", "touch", "mkdir", "tee",
+    "echo", "printf", "test", "[", "cut", "tr", "cd", "date", "export", "true", "false", "sleep", "read",
     "unset", "done", "fi", "esac", "}", ")",
 ))
 SHELL_WORDS = frozenset(("then", "do", "else", "elif", "if", "while", "until", "!", "{", "(", "time"))
@@ -961,7 +961,7 @@ def _is_reader(ws):
     if base == "sed":
         # GNU sed runs text through `e`, `1e`, `s///e`, `-f file`: only a plain substitution or print script is a reader
         # any long option is refused: GNU sed accepts unique prefixes (--fi, --fil load a script file)
-        if any(re.match(r"-[a-zA-Z]*[ef]|--", str(w)) for w in ws[1:]):
+        if any(re.match(r"-[a-zA-Z]*[efl]|--", str(w)) for w in ws[1:]):
             return False
         script = next((str(w) for w in ws[1:] if not str(w).startswith("-") and str(w)), "")
         return bool(SED_SAFE.fullmatch(script))
