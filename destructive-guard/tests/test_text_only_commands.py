@@ -25,7 +25,7 @@ ALLOWED = [
     "cd ~/projects/my-app && head -c 1500 build.log; echo; grep -m5 -iE 'bucket|region' build.log | cut -c1-250; ls assets | head -3",
     # heredoc writing a file, then node runs it
     "cd ~/projects/my-app && P=$(mktemp -d)/probe.mjs && cat > $P <<'EOF'\nconsole.log('x'.repeat(3));\nEOF\n"
-    "node $P",
+    "test -s $P && node $P",
     # python3 -I heredoc editing a plan file
     "python3 -I - <<'PYEOF'\nimport re\np='plans/x.md'\ns=open(p).read()\nopen(p,'w').write(s.replace('a','b'))\nPYEOF",
     # awk plus grep with an escaped regex

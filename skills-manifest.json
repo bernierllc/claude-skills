@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-29T07:37:00.650253+00:00",
+  "generatedAt": "2026-12-29T07:39:55.272136+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.1.1",
@@ -92,7 +92,7 @@
       "version": "0.5.1",
       "description": "Use when installing or changing the PreToolUse guard that blocks destructive shell commands (recursive rm outside scratch dirs, git reset --hard, force or all-branch pushes, git branch -D, git clean without -n, stash drop, database resets, curl writes, production-mutating platform CLI calls). The guard ships with its own vendored shell parser and one test file per rule, and is deployed as an immutable, root-owned release named directly in managed settings.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:ec8e25fdcf43fa3decd2a797525a65de98257ff794ac006768f8fe9039196822"
+      "contentDigest": "sha256:5df368f392e14c59bfd0a694d5d6a6414b10b26f37af80bd39a38ac02d01c027"
     },
     "diagrams-as-code": {
       "version": "1.0.0",

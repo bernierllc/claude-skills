@@ -12,7 +12,7 @@ The hook installed on the agent machines is the December 24 build (73 KB, plain-
 
 ## Correct fix
 
-1. Pin the behaviour in this repo: `destructive-guard/tests/test_text_only_commands.py` (12 text-only commands that must pass, 6 real invocations that must stay blocked; names are placeholders, rows come from the private replay).
+1. Pin the behaviour in this repo: `destructive-guard/tests/test_text_only_commands.py` (12 text-only commands that must pass, 8 real invocations that must stay blocked; names are placeholders, rows come from the private replay).
 2. Replace the installed hook with the shipped guard on each machine, through the release installer, only after the nevar-eea#44 template is filled and logged (this loosens an enforcement hook, so it is a measured experiment with a baseline of the current refusal count, a rollback copy and a stop rule).
 3. Add a drift check: the installer or doctor compares the installed hook with the release digest and says so when they differ (rung 3 of the process rules).
 
