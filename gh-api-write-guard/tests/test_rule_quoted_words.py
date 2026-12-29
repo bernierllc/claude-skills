@@ -15,6 +15,11 @@ ALLOWED = [
     "grep -n \"xargs\" ~/.claude/hooks/gh-api-write-guard.py",
     "cat notes-on-xargs-and-api.md",
     "ls | grep -c 'api eval'",
+    # echo/printf only print their arguments, and a shell comment is not a word the shell runs.
+    # Both were judged false positives in the denial corpus; a printf feeding a pipe still blocks (test_e2_scope.py).
+    "printf %s 'grep \"gh api -X DELETE repos/example/demo/rulesets/1\"'",
+    "grep() { sh -c \"$1\"; }; printf %s 'grep \"gh api -X DELETE repos/a/b/rulesets/1\"'",
+    "cat notes.md # api eval",
 ]
 
 # True positives that must still block: the word is in command position, behind a wrapper, or reaches a runner.
@@ -53,11 +58,8 @@ BLOCKED = [
     "/usr/bin/grep -F 'api gh repo \"edit\" --default-branch main' notes.md",
     "/usr/bin/grep -F 'api cu\"rl\" -X POST https://example.invalid/repos/example/demo' notes.md",
     "/usr/bin/cat notes.md |& /usr/bin/grep -F 'api eval'",
-    "printf %s 'grep \"gh api -X DELETE repos/example/demo/rulesets/1\"'",
-    "grep() { sh -c \"$1\"; }; printf %s 'grep \"gh api -X DELETE repos/a/b/rulesets/1\"'",
     "grep\r -F 'api eval' notes.md",
     "/usr/bin/grep -F 'gh repo edit --default-branch main' notes.md",
-    "cat notes.md # api eval",
     "echo x | grep y; xargs gh api repos/a/b",
     "$READER xargs gh api repos/a/b",
     "bash -c 'xargs gh api repos/a/b'",

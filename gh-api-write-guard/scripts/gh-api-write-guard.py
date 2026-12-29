@@ -51,7 +51,7 @@ import sys
 import time
 from urllib.parse import unquote
 
-HOOK_VERSION = "1.0.1"
+HOOK_VERSION = "1.1.0"
 
 VALUE_FLAGS = {"-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "--input",
                "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"}
@@ -111,10 +111,25 @@ def lex(cmd):
     """-> (items, subs): the line as Words/Ops/Redirs/Marks, and the item list of every command substitution
     ($(..), `..`, <(..), >(..)), which runs too and is checked like the line. Raises ValueError when it cannot
     follow the line (unbalanced quotes, NUL, ${..} holding quotes or substitutions)."""
+    items, subs, _ = lex_full(cmd)
+    return items, subs
+
+
+# Heredoc bodies the lexer skipped on the submitted line itself (not inside $(..)): (start, end, carrier, ndelims).
+# carrier is the program the heredoc feeds when it is the last command on its line, else None.
+_TOP = [None]
+_BODIES = []
+
+
+def lex_full(cmd):
+    """-> (items, subs, bodies): lex() plus where each top-level heredoc body sits in cmd and which command it feeds."""
     if "\x00" in cmd:
         raise ValueError("NUL in command")
     subs = []
-    return _lex(cmd, 0, False, subs)[0], subs
+    _TOP[0] = cmd
+    _BODIES.clear()
+    items = _lex(cmd, 0, False, subs)[0]
+    return items, subs, list(_BODIES)
 
 
 def _brace(cmd, j):
@@ -275,7 +290,8 @@ def _lex(cmd, i, in_sub, subs):
             depth += (c == "(") - (c == ")")
             items.append(Op(c))
             i += 1
-            if c == "\n" and heredocs:  # skip heredoc bodies; only reached when no protected write is near (violations)
+            if c == "\n" and heredocs:  # skip heredoc bodies; violations() decides which are inert data
+                start, ndelims = i, len(heredocs)
                 for delim in heredocs:
                     while i < n:
                         end = cmd.find("\n", i)
@@ -283,7 +299,16 @@ def _lex(cmd, i, in_sub, subs):
                         line, i = cmd[i:end], end + 1
                         if line.lstrip("\t") == delim:
                             break
+                plain = all(not d.dynamic and re.fullmatch(r"\w+", str(d)) for d in heredocs)  # bash reads these as written
                 heredocs.clear()
+                if cmd is _TOP[0] and not in_sub:
+                    last_op = max((k for k, x in enumerate(items[:-1]) if isinstance(x, Op)), default=-1)
+                    seg_items = items[last_op + 1:-1]
+                    seg = words_of(seg_items)
+                    # the heredoc must belong to this last command (`sh <<E; cat` feeds sh, not cat)
+                    mine = sum(isinstance(x, Redir) and x in ("<<", "<<-") for x in seg_items) == ndelims
+                    carrier = str(seg[0]) if mine and plain and seg and not seg[0].dynamic else None
+                    _BODIES.append((start, min(i, n), carrier, [str(w) for w in seg[1:]], ndelims))
             continue
         # brace expansion {a,b} makes several words (round-6 redesign); an unquoted glob character may match files,
         # so the word the program sees is unknowable here (GAWG-02)
@@ -773,34 +798,222 @@ def _only_readers(cmds, subs, cmd):
         (ws := words_of(c)) and not any(w.dynamic for w in ws) and str(ws[0]) in READ_ONLY_EXES for c in cmds)
 
 
+HEREDOC_NEAR_MSG = ("a heredoc near a gh api call on a protected path cannot be inspected; "
+                    "write the body to a file and run the literal command")
+DATA_HEREDOC_EXES = frozenset(("cat", "/bin/cat", "/usr/bin/cat", "tee", "/usr/bin/tee"))
+PYTHON_EXES = frozenset(("python", "python3", "/usr/bin/python3"))
+# A python heredoc counts as inert data-reading only when its body cannot start a process, reach the network, or
+# build a name at run time: a small import allowlist and none of these words.
+PY_SAFE_IMPORTS = frozenset(("json", "sys", "re", "yaml", "csv", "datetime", "collections", "itertools", "textwrap",
+                             "hashlib", "base64", "time", "math", "pathlib"))
+PY_BAD_WORDS = re.compile(r"__|\b(?:api|gh|curl|wget|subprocess|system|popen|exec\w*|eval|compile|spawn\w*|getattr|"
+                          r"setattr|globals|locals|vars|chr|urllib|http\w*|socket|requests|pty|fork|importlib|"
+                          r"ctypes|os|posix|shutil|input)\b")
+INDIRECT_WORDS = frozenset(("xargs", "parallel", "eval", "exec", "source", "-exec", "-execdir"))
+XARGS_FLAGS = set("0trpxo")  # xargs options without a value
+XARGS_VALUE_FLAGS = set("nPdLsEa")  # xargs options that take a value (attached or the next word)
+
+
+def _body_subs(body):
+    """Texts of the $(..) and `..` substitutions an unquoted-delimiter heredoc body would run, or None when they
+    cannot be read simply (arithmetic, quotes, backslashes or unbalanced parens inside)."""
+    out, i, n = [], 0, len(body)
+    while i < n:
+        if body.startswith("$((", i):
+            return None
+        if body.startswith("$(", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                depth += (body[j] == "(") - (body[j] == ")")
+                j += 1
+            if depth:
+                return None
+            sub = body[i + 2:j - 1]
+            if re.search(r"[\"'\\`]", sub):
+                return None
+            out.append(sub)
+            i = j
+            continue
+        i += 1
+    ticks = body.count("`")
+    if ticks % 2:
+        return None
+    if ticks:
+        parts = body.split("`")[1::2]
+        if any(re.search(r"[\"'\\$]", p) for p in parts):
+            return None
+        out += parts
+    return out
+
+
+def _python_body_ok(body):
+    if PY_BAD_WORDS.search(body):
+        return False
+    lines = re.findall(r"(?m)^[ \t]*(?:import|from)\b.*$", body)
+    if len(re.findall(r"\bimport\b", body)) != len(lines):  # an import anywhere but the start of a line
+        return False
+    for line in lines:
+        head, _, tail = line.strip().partition(" ")
+        mods = [tail.split()[0].rstrip(",")] if head == "from" else [m.split()[0] for m in tail.split(",") if m.split()]
+        if any(m not in PY_SAFE_IMPORTS for m in mods):
+            return False
+    return True
+
+
+def strip_inert_heredocs(cmd, bodies):
+    """-> (text, cut, subs): cmd without the heredoc bodies that are data for cat/tee (or a python reader that cannot
+    run anything), how many heredoc operators those account for, and the substitution texts the bodies would run."""
+    text, cut, subs, last = [], 0, [], 0
+    for start, end, carrier, args, ndelims in bodies:
+        body = cmd[start:end]
+        if re.search(r"(?:^|\n)[ \t]+\S+[ \t]*\n?\Z", body):  # an indented terminator: only <<- strips tabs, and the lexer may be wrong about which
+            continue
+        if "\\\n" in body:  # a continuation can join lines into the terminator or out of the body; bash and the lexer diverge
+            continue
+        if carrier in DATA_HEREDOC_EXES:
+            ok = True
+        elif carrier in PYTHON_EXES and args == ["-"]:
+            ok = _python_body_ok(body)
+        else:
+            ok = False
+        inner = _body_subs(body) if ok else None
+        if inner is None:
+            continue
+        text.append(cmd[last:start])
+        last, cut = end, cut + ndelims
+        subs += inner
+    text.append(cmd[last:])
+    return "".join(text), cut, subs
+
+
+def commands_with_ops(items):
+    """commands(items), each with the operator that follows it (None at the end)."""
+    out, cur = [], []
+    for x in items:
+        if isinstance(x, Op):
+            if cur:
+                out.append((cur, str(x)))
+            cur = []
+        else:
+            cur.append(x)
+    if cur:
+        out.append((cur, None))
+    return out
+
+
+def _head_name(command):
+    head = next((w for w in words_of(command) if not ASSIGNMENT.match(w)), None)
+    return None if head is None or head.dynamic else str(head)
+
+
+def _print_head(command, feeds_pipe):
+    """echo/printf that feed no pipe only print their arguments; they never run them."""
+    return not feeds_pipe and _head_name(command) in ("echo", "printf", "/bin/echo", "/usr/bin/printf")
+
+
+def _data_head(command, feeds_pipe):
+    """True when the command's arguments are data it never runs: gh itself, or echo/printf not feeding a pipe."""
+    return _head_name(command) in BARE_GH or _print_head(command, feeds_pipe)
+
+
+def indirect_refusal(command, depth):
+    """None when the command has no indirect word; else a list of reasons (empty = judged safe). An indirect word
+    is matched as a word of its own, so quoted prose that merely says xargs or source is not one."""
+    words = words_of(command)
+    for k, w in enumerate(words):
+        if w.dynamic or os.path.basename(str(w)) not in INDIRECT_WORDS and str(w) not in INDIRECT_WORDS:
+            continue
+        if os.path.basename(str(w)) != "xargs":
+            return ["gh api fed by xargs/eval/exec/source cannot be inspected"]
+        repl, j, rest = None, k + 1, words
+        while j < len(rest) and str(rest[j]).startswith("-") and not rest[j].dynamic:
+            o = str(rest[j])
+            if o in ("-i", "--replace"):
+                repl = "{}"
+            elif o.startswith("-i") and not o.startswith("--"):
+                repl = o[2:]
+            elif o.startswith("--replace="):
+                repl = o[len("--replace="):]
+            elif o.startswith("-I"):
+                if len(o) > 2:
+                    repl = o[2:]
+                else:
+                    j += 1
+                    if j >= len(rest) or rest[j].dynamic:
+                        return ["gh api fed by xargs/eval/exec/source cannot be inspected"]
+                    repl = str(rest[j])
+            elif len(o) == 2 and o[1] in XARGS_FLAGS or o in ("--null", "--no-run-if-empty", "--verbose"):
+                pass
+            elif len(o) >= 2 and o[1] in XARGS_VALUE_FLAGS and not o.startswith("--"):
+                if len(o) == 2:
+                    j += 1
+            else:
+                return ["gh api fed by xargs/eval/exec/source cannot be inspected"]
+            j += 1
+        inner = rest[j:]
+        if repl is None or not repl or not inner:  # args appended from stdin: they could be anything
+            return ["gh api fed by xargs/eval/exec/source cannot be inspected"]
+        swapped = []
+        for x in inner:
+            if repl in str(x):  # one stdin line fills the whole word; it never adds words
+                y = Word(str(x).replace(repl, "$(..)"))
+                y.dynamic, y.split = True, False
+                swapped.append(y)
+            else:
+                swapped.append(x)
+        return check_command(swapped, depth + 1, False)
+    # An argument that is itself shell text (bash -c 'e"val" "$@"', a here-string) keeps the strict whole-text match.
+    if any(not w.dynamic and re.search(r"\s", str(w)) and INDIRECT_ALWAYS.search(_flat(str(w))) for w in words):
+        return ["gh api fed by xargs/eval/exec/source cannot be inspected"]
+    return None
+
+
 def violations(cmd, depth=0):
     if depth > 5:
         return ["shell nesting too deep to inspect"]
-    flat = _flat(cmd)
-    near = re.search(r"\bapi\b", flat) and PROTECTED_HINT.search(flat)
-    if near and HEREDOC.search(cmd.replace("\\\n", "")):  # `<\`-newline`<` is still << (Codex round 10 P1)
-        # DESIGN RESET option (a): heredoc bodies, delimiters and their expansion rules kept diverging from bash,
-        # so a heredoc anywhere near a protected gh api path fails closed instead of being parsed.
-        return ["a heredoc near a gh api call on a protected path cannot be inspected; "
-                "write the body to a file and run the literal command"]
     try:
-        items, subs = lex(cmd)
+        items, subs, bodies = lex_full(cmd)
     except ValueError as e:  # bash cannot run most of these either; fail closed only near a protected write
+        flat = _flat(cmd)
+        near = re.search(r"\bapi\b", flat) and PROTECTED_HINT.search(flat)
+        if near and HEREDOC.search(cmd.replace("\\\n", "")):
+            return [HEREDOC_NEAR_MSG]
         # a curl/wget aimed at a repository or GraphQL URL is protected too (GAWG-07)
         client = re.search(r"\b(curl|wget)\b", flat) and re.search(r"repos/|graphql|rulesets", flat)
         if near or client:
             return [f"a gh api or curl/wget call near a protected path cannot be parsed ({e}); run the literal command alone"]
         return []
-    cmds = commands(items)
+    # Heredoc bodies that are plain data (cat/tee, or a python reader that cannot run anything) are judged on their own
+    # substitutions, not as part of the line: a heredoc is only uninspectable when it could feed a shell.
+    text, cut, body_subs = strip_inert_heredocs(cmd, bodies)
+    flat = _flat(text)
+    near = re.search(r"\bapi\b", flat) and PROTECTED_HINT.search(flat)
+    if near and len(HEREDOC.findall(text.replace("\\\n", ""))) > cut:  # `<\`-newline`<` is still << (Codex round 10 P1)
+        # DESIGN RESET option (a): heredoc bodies, delimiters and their expansion rules kept diverging from bash,
+        # so a heredoc anywhere near a protected gh api path fails closed instead of being parsed.
+        return [HEREDOC_NEAR_MSG]
+    found = []
+    for t in body_subs:
+        found += violations(t, depth + 1)
+    pairs = commands_with_ops(items)
+    cmds = [c for c, _ in pairs]
     # Only the submitted line can earn the exemption: a nested body is judged without the context (an earlier
     # function definition, say) that could change what its words run, so it stays strict (round 5 P1).
     readers_only = depth == 0 and _only_readers(cmds, subs, cmd)
-    if re.search(r"\bapi\b", flat) and INDIRECT_ALWAYS.search(flat) and not readers_only:
-        return ["gh api fed by xargs/eval/exec/source cannot be inspected"]
+    if re.search(r"\bapi\b", flat) and not readers_only:
+        checks = [(c, op in ("|", "&")) for c, op in pairs] + [(c, False) for b in subs for c in commands(b)]
+        for c, feeds in checks:
+            if not _data_head(c, feeds):
+                # redirect targets and comments are not words of the command, so the strict whole-text match covers them
+                if any(isinstance(x, Redir) and str(x).lstrip("0123456789") in ("<", "<<<", "<>") for x in c) \
+                        and INDIRECT_ALWAYS.search(flat):
+                    return found + ["gh api fed by xargs/eval/exec/source cannot be inspected"]
+                why = indirect_refusal(c, depth)
+                if why is not None:
+                    return found + why
     single = len(cmds) == 1 and not subs  # allowance: the gh api call is the whole line
-    found = []
-    for c in cmds:
-        found += check_command(c, depth, single, readers_only)
+    for c, op in pairs:
+        found += check_command(c, depth, single, readers_only, op in ("|", "&"))
     for body in subs:  # a substitution runs too; its output only ever reaches the line as a dynamic word
         for c in commands(body):
             found += check_command(c, depth + 1, False)
@@ -1025,10 +1238,12 @@ def repo_root_refusal(method, body):
     return None
 
 
-def check_command(command, depth, single, readers_only=False):
+def check_command(command, depth, single, readers_only=False, feeds_pipe=False):
     words = words_of(command)
     if not words:
         return []
+    # echo/printf that feed no pipe only print their arguments: they are data, never a gh call or a nested shell
+    data_only = _print_head(command, feeds_pipe)
     marker = command[-1] if isinstance(command[-1], Mark) else None
     if marker in _used_markers:  # one marker covers one command
         marker = None
@@ -1045,13 +1260,15 @@ def check_command(command, depth, single, readers_only=False):
         found.append("gh repo edit --default-branch (the default branch is an administrator's to change)")
     # A plain reader (grep, cat, ...) never runs its arguments either; a quoted pattern naming `api` is data.
     is_reader = readers_only and head < len(words) and not words[head].dynamic and str(words[head]) in READ_ONLY_EXES
-    for w in ([] if is_gh else words):  # nested shell body, e.g. sh -c '...' or doppler run -- bash -c '...'
+    for w in ([] if is_gh or data_only else words):  # nested shell body, e.g. sh -c '...' or doppler run -- bash -c '...'
         # a verified reader skips only the bare `api` trigger; curl/wget and `repo edit` words still recurse (round 4 P2)
         if (("api" in _flat(w) and not is_reader) or re.search(r"\b(curl|wget)\b|\brepo\s+edit\b", w)
                 or re.search(r"\b(curl|wget)\b|\brepo\s+edit\b", _flat(w))) and re.search(r"\s", w):
             if POSITIONAL.search(w) and PROTECTED_HINT.search(text):  # bash -c 'gh api "$@"' _ <protected args>
                 found.append("a nested shell reading its arguments near a protected path cannot be inspected")
             found += violations(w, depth + 1)
+    if data_only:
+        return found
     i = next((k for k, w in enumerate(words) if w == "api" and not w.dynamic), None)
     if i is None:
         head = next((w for w in words if not ASSIGNMENT.match(w)), None)
