@@ -931,45 +931,59 @@ def _runs_a_file(cmds):
     return False
 
 
-# Programs that only read or move a file they are given; any other program naming a file this line wrote may run it.
+# Programs that only read a file they are given. After a line writes a file, any other program makes the line strict,
+# whether or not it names the file (it may run it through an alias, a hook, a makefile or an -e string).
 FILE_CONSUMERS = frozenset((
-    "gh", "cat", "head", "tail", "grep", "rg", "sed", "jq", "wc", "ls", "cp", "mv", "rm", "diff", "git", "chmod",
-    "stat", "touch", "mkdir", "tee", "echo", "printf", "test", "[", "sort", "cut", "tr", "cd",
+    "cat", "head", "tail", "grep", "rg", "jq", "wc", "ls", "rm", "diff", "chmod", "stat", "touch", "mkdir", "tee",
+    "echo", "printf", "test", "[", "sort", "cut", "tr", "cd", "date", "export", "true", "false", "sleep", "read",
+    "unset", "done", "fi", "esac", "}", ")",
 ))
+SHELL_WORDS = frozenset(("then", "do", "else", "elif", "if", "while", "until", "!", "{", "(", "time"))
+# `for x in a b` and `case x in` name variables and values, not programs: the commands inside are checked on their own.
+LOOP_WORDS = frozenset(("for", "case", "select"))
+GH_READ_SUBCOMMANDS = frozenset(("issue", "pr", "run", "search", "release", "label", "status", "api"))
+GIT_READ_SUBCOMMANDS = frozenset(("status", "diff", "log", "show", "rev-parse", "branch", "remote", "ls-files"))
+SED_EXEC = re.compile(r"(^|[;{}\s])e(\s|;|$)|/e$")
+
+
+def _is_reader(ws):
+    """ws: the words of one command, assignments and leading shell keywords removed."""
+    base = os.path.basename(str(ws[0]))
+    args = [str(w) for w in ws[1:] if not str(w).startswith("-")]
+    if base in FILE_CONSUMERS:
+        return True
+    if base == "gh":
+        return bool(args) and args[0] in GH_READ_SUBCOMMANDS
+    if base == "git":
+        return bool(args) and args[0] in GIT_READ_SUBCOMMANDS
+    if base == "doppler":
+        return bool(args) and args[0] == "secrets"
+    if base == "sed":
+        return not any(SED_EXEC.search(str(w)) for w in ws[1:])
+    if base == "codex":  # a review run in a read-only sandbox cannot write anywhere
+        return any(str(a) == "--sandbox" for a in ws[1:]) and "read-only" in args
+    return False
 
 
 def _runs_written_file(items, cmds):
-    """True when this line writes a file (redirect or tee) and a later command that is not a plain reader names it,
-    or has a computed program name: `echo '..' > x; env sh x`, `$SHELL x`, `{ sh x; }`, a function body, `./x`."""
-    paths, dyn = set(), False
+    """True when this line writes a file (a redirect to a path, `&>`, `>&` or tee) and any command after it is not a
+    plain reader: `echo '..' > x; env sh x`, `$SHELL x`, `{ sh x; }`, a function body, `cp x y; ./y`, `make`, `git`."""
+    wrote = False
     for a, b in zip(items, items[1:]):
-        if isinstance(a, Redir) and ">" in a and "&" not in a and not isinstance(b, (Op, Redir, Mark)):
-            if b.dynamic:
-                dyn = True
-            elif str(b) != "/dev/null":
-                paths.add(os.path.basename(str(b)))
-    for c in cmds:
-        if _head_name(c) in ("tee", "/usr/bin/tee", "/bin/tee"):
-            for w in words_of(c)[1:]:
-                if str(w).startswith("-"):
-                    continue
-                if w.dynamic:
-                    dyn = True
-                else:
-                    paths.add(os.path.basename(str(w)))
-    if not paths and not dyn:
+        if isinstance(a, Redir) and ">" in a and not isinstance(b, (Op, Redir, Mark)):
+            fd_dup = a.endswith("&") and a != "&>" and a != "&>>" and a != ">&" or re.fullmatch(r"\d+|-", str(b))
+            if not fd_dup and str(b) != "/dev/null":
+                wrote = True
+    wrote = wrote or any(os.path.basename(_head_name(c) or "") == "tee" and len(words_of(c)) > 1 for c in cmds)
+    if not wrote:
         return False
     for c in cmds:
         ws = [w for w in words_of(c) if not ASSIGNMENT.match(w)]
-        if not ws:
+        while ws and not ws[0].dynamic and str(ws[0]) in SHELL_WORDS:
+            ws = ws[1:]
+        if not ws or (not ws[0].dynamic and str(ws[0]) in LOOP_WORDS):
             continue
-        if ws[0].dynamic:
-            return True
-        if os.path.basename(str(ws[0])) in FILE_CONSUMERS:
-            continue
-        if dyn and any(w.dynamic for w in ws):
-            return True
-        if any(os.path.basename(str(w)) in paths for w in ws):
+        if ws[0].dynamic or not _is_reader(ws):
             return True
     return False
 
@@ -1087,7 +1101,7 @@ def violations(cmd, depth=0):
             found += check_command(c, depth, single, readers_only, op in ("|", "&") or strict)
     for body in subs:  # a substitution runs too; its output only ever reaches the line as a dynamic word
         for c in commands(body):
-            found += check_command(c, depth + 1, False, False, strict)
+            found += check_command(c, depth + 1, False, False, True)
     return found
 
 

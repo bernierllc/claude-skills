@@ -20,6 +20,10 @@ ALLOWED = [
     f"cat <<'END-OF'\nsee gh api -X DELETE {R}\nEND-OF",
     f"/bin/tee /tmp/x <<'EOF'\nsee gh api -X DELETE {R}\nEOF",
     f"/usr/bin/echo 'docs: gh api -X DELETE {R} is admin only'",
+    # after a write, plain readers and gh/git reads stay allowed, loops included
+    "echo '{\"ts\": 1}' >> /tmp/log.jsonl; for n in 1 2; do gh pr view $n -R org/repo --json title; done",
+    "sed -i '' \"s/STAMP/$(date -u +%H:%MZ)/\" /tmp/b.md; gh issue comment 1 -R org/repo --body-file /tmp/b.md",
+    "cat > /tmp/p.txt <<'EOF'\nreview the api change\nEOF\ncodex exec --sandbox read-only - < /tmp/p.txt > /tmp/o.log 2>&1; tail -5 /tmp/o.log",
 ]
 
 BLOCKED = [
@@ -59,6 +63,33 @@ BLOCKED = [
     f"g() {{ sh /tmp/x.sh; }}; echo 'gh api -X DELETE {R}' > /tmp/x.sh; g",
     f"tee /tmp/x.sh <<'EOF'\ngh api -X PUT {N}/branches/main/protection\nEOF\ncommand bash /tmp/x.sh",
     f"echo 'gh api -X PATCH {N} -f default_branch=dev' > /tmp/x.sh; env sh /tmp/x.sh",
+    # review round 3: printed text run through a substitution
+    f"$(echo 'gh api -X DELETE {R}')",
+    f"`echo 'gh api -X DELETE {R}'`",
+    f"$(printf '%s' 'gh api -X DELETE {R}')",
+    f"env sh -c \"$(echo 'gh api -X DELETE {R}')\"",
+    f"command sh -c \"$(echo 'gh api -X DELETE {R}')\"",
+    f"$SHELL -c \"$(echo 'gh api -X DELETE {R}')\"",
+    # review round 3: the written file is renamed, or its name is computed
+    f"echo 'gh api -X DELETE {R}' > /tmp/x.sh; cp /tmp/x.sh /tmp/y; env sh /tmp/y",
+    f"echo 'gh api -X DELETE {R}' > /tmp/x.sh; mv /tmp/x.sh /tmp/y; env sh /tmp/y",
+    f"echo 'gh api -X DELETE {R}' > /tmp/x.sh; dd if=/tmp/x.sh of=/tmp/y; env sh /tmp/y",
+    f"echo 'gh api -X DELETE {R}' > /tmp/x.sh; cp /tmp/x.sh /tmp/y.sh; chmod +x /tmp/y.sh; /tmp/y.sh",
+    f"F=/tmp/x.sh; echo 'gh api -X DELETE {R}' > \"$F\"; env sh /tmp/x.sh",
+    f"echo 'gh api -X DELETE {R}' > /tmp/${{X:-x}}.sh; env sh /tmp/x.sh",
+    f"echo 'gh api -X DELETE {R}' > \"$(echo /tmp/x.sh)\"; env sh /tmp/x.sh",
+    # review round 3: other redirect spellings write too
+    f"echo 'gh api -X DELETE {R}' &> /tmp/x.sh; env sh /tmp/x.sh",
+    f"echo 'gh api -X DELETE {R}' &>> /tmp/x.sh; env sh /tmp/x.sh",
+    f"echo 'gh api -X DELETE {R}' >& /tmp/x.sh; env sh /tmp/x.sh",
+    # review round 3: programs that run a file they were never named
+    f"echo 'gh api -X DELETE {R}' > /tmp/x.sh; git -c alias.z='!sh /tmp/x.sh' z",
+    f"echo 'gh api -X DELETE {R}' > /tmp/x.sh; gh alias set z '!sh /tmp/x.sh'; gh z",
+    f"printf 'all:\\n\\tgh api -X DELETE {R}\\n' > /tmp/Makefile; make -C /tmp",
+    f"echo 'gh api -X DELETE {R}' > /tmp/x.sh; printf '!sh /tmp/x.sh' | ed",
+    f"echo 'gh api -X DELETE {R}' > /tmp/x.sh; osascript -e 'do shell script \"sh /tmp/x.sh\"'",
+    f"echo 'gh api -X DELETE {R}' > /tmp/x.sh; sed -n 'e' /tmp/x.sh",
+    f"echo 'gh api -X DELETE {R}' > /tmp/x.sh; lua -e 'os.execute(io.open(\"/tmp/x.sh\"):read(\"*a\"))'",
 ]
 
 
