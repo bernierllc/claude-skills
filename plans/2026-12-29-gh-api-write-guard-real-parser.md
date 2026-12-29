@@ -1,10 +1,10 @@
 # gh-api-write-guard: replace the hand-written reader list with a real shell parse
 
-Status: planned. Priority P2. Owner: the claude-skills project manager thread. Context: PR https://github.com/bernierllc/claude-skills/pull/254 (per-command judging), review rounds 1 to 6.
+Status: planned. Priority P2. Owner: the claude-skills project manager thread. Context: PR https://github.com/bernierllc/claude-skills/pull/254 (per-command judging), review rounds 1 to 8.
 
 ## What happened
 
-The guard judges each command on a line and, after the line writes a file, refuses unless every other command is a known plain reader. Six adversarial review rounds each found a program in the reader list that can run text or a file.
+The guard judges each command on a line and, after the line writes a file, refuses unless every other command is a known plain reader. Seven adversarial review rounds each found a program in the reader list that can run text or a file.
 
 | Round | Finding |
 |---|---|
@@ -12,8 +12,9 @@ The guard judges each command on a line and, after the line writes a file, refus
 | 4 | GNU sed `e`, `1e`, `s///e`, `-f` |
 | 5 | GNU sed accepts unique long-option prefixes (`--fi` loads a script file) |
 | 6 | GNU sed `-l` takes a value, `rg --pre`, GNU `sort --compress-program` |
+| 7 | `git diff` and `git log -p` run `GIT_EXTERNAL_DIFF` and textconv programs, `git branch --edit-description` and `gh pr comment --editor` run `$EDITOR` or `$GH_EDITOR`, `gh pr checkout` runs a `post-checkout` hook, a written `/tmp/true` run by path matched by basename, `codex --sandbox` classified by a stray `read-only` word, prefix assignments such as `PATH=/tmp cat` |
 
-Each fix removed or tightened one program. The reader list is now small (cat, head, tail, grep, jq, wc, ls, rm, diff, chmod, stat, touch, mkdir, tee, echo, printf, test, cut, tr, plain sed scripts, gh and git read subcommands), but the approach asks for knowledge of every option of every program, which a hand-written lexer cannot hold.
+Each fix removed or tightened one program. Round 8 cut the reader list to inert bare-name utilities (cat, head, tail, grep, jq, wc, ls, rm, diff, chmod, stat, touch, mkdir, tee, echo, printf, test, cut, tr, date, and similar), plain sed scripts, a short list of gh issue, pr and run subcommands, `doppler secrets get` and token exports, and dropped git and codex. The approach still asks for knowledge of every option of every program, and the approach asks for knowledge of every option of every program, which a hand-written lexer cannot hold.
 
 ## Root cause
 

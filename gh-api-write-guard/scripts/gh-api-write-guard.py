@@ -935,29 +935,46 @@ def _runs_a_file(cmds):
 # whether or not it names the file (it may run it through an alias, a hook, a makefile or an -e string).
 FILE_CONSUMERS = frozenset((
     "cat", "head", "tail", "grep", "jq", "wc", "ls", "rm", "diff", "chmod", "stat", "touch", "mkdir", "tee",
-    "echo", "printf", "test", "[", "cut", "tr", "cd", "date", "export", "true", "false", "sleep", "read",
-    "unset", "done", "fi", "esac", "}", ")",
+    "echo", "printf", "test", "[", "cut", "tr", "cd", "date", "true", "false", "sleep", "read",
+    "done", "fi", "esac", "}", ")",
 ))
+# Variables that change which program a later command runs or what a tool starts (search path, editors, pagers, git and
+# gh settings, loader and interpreter paths). The two gh token names are plain credentials.
+EXEC_STEERING = re.compile(
+    r"(?:PATH|ENV|BASH_ENV|IFS|SHELL|SHELLOPTS|BASHOPTS|PS4|PROMPT_COMMAND|CDPATH|FPATH|HOME|TMPDIR|EDITOR|VISUAL|PAGER|"
+    r"BROWSER|LD_\w*|DYLD_\w*|XDG_\w*|GIT_\w*|PYTHON\w*|NODE_\w*|PERL\w*|RUBY\w*|DOPPLER\w*|BASH_FUNC\w*|"
+    r"GH_(?!TOKEN=)\w*)=")
 SHELL_WORDS = frozenset(("then", "do", "else", "elif", "if", "while", "until", "!", "{", "(", "time"))
 # `for x in a b` and `case x in` name variables and values, not programs: the commands inside are checked on their own.
 LOOP_WORDS = frozenset(("for", "case", "select"))
-GH_READ_SUBCOMMANDS = frozenset(("issue", "pr", "run", "search", "release", "label", "status", "api"))
-GIT_READ_SUBCOMMANDS = frozenset(("status", "diff", "log", "show", "rev-parse", "branch", "remote", "ls-files"))
+GH_SAFE_PAIRS = frozenset((
+    ("issue", "view"), ("issue", "list"), ("issue", "comment"), ("pr", "view"), ("pr", "list"), ("pr", "diff"),
+    ("pr", "checks"), ("pr", "status"), ("run", "view"), ("run", "list"),
+))
 SED_SAFE = re.compile(r"s(.)(?:(?!\1).)*\1(?:(?!\1).)*\1[gIiMmp0-9]*|\d*(,\d+|,\$)?p|\$p|/[^/]*/p")
 
 
 def _is_reader(ws):
     """ws: the words of one command, assignments and leading shell keywords removed."""
-    base = os.path.basename(str(ws[0]))
+    # a bare name only: `/tmp/true` or `./cat` is a file the shell runs, which may be the one this line just wrote
+    base = str(ws[0])
     args = [str(w) for w in ws[1:] if not str(w).startswith("-")]
+    if base.startswith(("/bin/", "/usr/bin/")):  # the system copies; a file a line can write is not there
+        base = os.path.basename(base)
+    # git (external diff, textconv, hooks, $EDITOR) and codex can run a program from a file or setting this line
+    # wrote, so neither is a reader after a write
     if base in FILE_CONSUMERS:
         return True
+    if base in ("export", "unset"):  # only a token name; `export PATH=/tmp` would make the next bare name run a written file
+        return all(re.fullmatch(r"(GH_TOKEN|GITHUB_TOKEN)(=.*)?", str(w)) for w in ws[1:]) and len(ws) > 1
+    if base == "doppler":  # `secrets get` is an API read; `doppler run` starts a program and is not listed
+        return tuple(args[:2]) == ("secrets", "get")
     if base == "gh":
-        return bool(args) and args[0] in GH_READ_SUBCOMMANDS
-    if base == "git":
-        return bool(args) and args[0] in GIT_READ_SUBCOMMANDS
-    if base == "doppler":
-        return bool(args) and args[0] == "secrets"
+        # these subcommands read or post a comment; checkout, edit, alias, extension and the like are not listed.
+        # --editor and --web start a program, so any short or long form of them refuses the command
+        if any(re.fullmatch(r"-[A-Za-z]*[ew]|--editor|--web", str(w)) for w in ws[1:]):
+            return False
+        return tuple(args[:2]) in GH_SAFE_PAIRS
     if base == "sed":
         # GNU sed runs text through `e`, `1e`, `s///e`, `-f file`: only a plain substitution or print script is a reader
         # any long option is refused: GNU sed accepts unique prefixes (--fi, --fil load a script file)
@@ -965,8 +982,6 @@ def _is_reader(ws):
             return False
         script = next((str(w) for w in ws[1:] if not str(w).startswith("-") and str(w)), "")
         return bool(SED_SAFE.fullmatch(script))
-    if base == "codex":  # a review run in a read-only sandbox cannot write anywhere
-        return any(str(a) == "--sandbox" for a in ws[1:]) and "read-only" in args
     return False
 
 
@@ -983,9 +998,17 @@ def _runs_written_file(items, cmds):
     if not wrote:
         return False
     for c in cmds:
-        ws = [w for w in words_of(c) if not ASSIGNMENT.match(w)]
+        ws = words_of(c)
         while ws and not ws[0].dynamic and str(ws[0]) in SHELL_WORDS:
             ws = ws[1:]
+        lead = 0
+        while lead < len(ws) and ASSIGNMENT.match(ws[lead]):
+            lead += 1
+        # `PATH=/tmp true`, `EDITOR=x cmd`: a prefix assignment changes what the command runs, and a bare `PATH=/tmp;`
+        # changes what the next bare name runs. A bare assignment of a name that does not steer execution is inert.
+        if any(EXEC_STEERING.match(str(w)) for w in ws[:lead]) or (lead and ws[lead:]):
+            return True
+        ws = ws[lead:]
         if not ws or (not ws[0].dynamic and str(ws[0]) in LOOP_WORDS):
             continue
         if ws[0].dynamic or not _is_reader(ws):

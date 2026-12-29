@@ -20,12 +20,14 @@ ALLOWED = [
     f"cat <<'END-OF'\nsee gh api -X DELETE {R}\nEND-OF",
     f"/bin/tee /tmp/x <<'EOF'\nsee gh api -X DELETE {R}\nEOF",
     f"/usr/bin/echo 'docs: gh api -X DELETE {R} is admin only'",
-    # after a write, plain readers and gh/git reads stay allowed, loops included
+    # after a write, plain file readers and a few gh read/comment subcommands stay allowed, loops included
+    "echo '{\"ts\": 1}' >> /tmp/log.jsonl; for n in 1 2; do cat /tmp/log.jsonl; done",
     "echo '{\"ts\": 1}' >> /tmp/log.jsonl; for n in 1 2; do gh pr view $n -R org/repo --json title; done",
     "sed -i '' \"s/STAMP/$(date -u +%H:%MZ)/\" /tmp/b.md; gh issue comment 1 -R org/repo --body-file /tmp/b.md",
+    "export GH_TOKEN=x; echo b > /tmp/b.md; gh issue comment 1 -R org/repo --body-file /tmp/b.md",
     f"echo 'docs: gh api {R} is admin-only' > /tmp/n.md; sed -n '/docs/p' /tmp/n.md",
+    "echo b >> /tmp/b.md; for p in a:1 b:2; do r=${p%%:*}; n=${p##*:}; gh pr view $n -R org/repo-$r --json title; done",
     "echo x > /tmp/f.txt; sed -n '2,4p' /tmp/f.txt; sed 's/a/b/g' /tmp/f.txt; sed -n '$p' /tmp/f.txt",
-    "cat > /tmp/p.txt <<'EOF'\nreview the api change\nEOF\ncodex exec --sandbox read-only - < /tmp/p.txt > /tmp/o.log 2>&1; tail -5 /tmp/o.log",
 ]
 
 BLOCKED = [
@@ -110,6 +112,23 @@ BLOCKED = [
     f"printf '%s\\n' 'gh api -X DELETE {R}' > /tmp/cmd; sed -nl p 1e /tmp/cmd",
     f"printf '%s\\n' 'gh api -X DELETE {R}' > /tmp/cmd; rg --pre sh x /tmp/cmd",
     f"printf '%s\\n' 'gh api -X DELETE {R}' > /tmp/cmd; chmod +x /tmp/cmd; sort -S 1k --compress-program=/tmp/cmd /etc/services",
+    # review round 7: git, gh, codex and doppler can run a program from a file or setting the line just wrote
+    f"printf '%s\\n' '#!/bin/sh' 'gh api -X DELETE {R}' > /tmp/cmd; chmod +x /tmp/cmd; GIT_EXTERNAL_DIFF=/tmp/cmd git diff",
+    f"echo '[diff \"x\"]' >> .git/config; echo '\\ttextconv = /tmp/cmd' >> .git/config; echo '* diff=x' > .gitattributes; printf '%s\\n' 'gh api -X DELETE {R}' > /tmp/cmd; git diff",
+    f"printf '%s\\n' '#!/bin/sh' 'gh api -X DELETE {R}' > /tmp/cmd; chmod +x /tmp/cmd; EDITOR=/tmp/cmd git branch --edit-description",
+    f"printf '%s\\n' '#!/bin/sh' 'gh api -X DELETE {R}' > /tmp/cmd; chmod +x /tmp/cmd; EDITOR=/tmp/cmd gh pr comment 1 --editor",
+    f"printf '%s\\n' '#!/bin/sh' 'gh api -X DELETE {R}' > .git/hooks/post-checkout; chmod +x .git/hooks/post-checkout; gh pr checkout 1",
+    f"printf '%s\\n' '#!/bin/sh' 'gh api -X DELETE {R}' > /tmp/cmd; chmod +x /tmp/cmd; export GH_EDITOR=/tmp/cmd; gh issue comment 1 --editor",
+    f"printf '%s\\n' '#!/bin/sh' 'gh api -X DELETE {R}' > /tmp/cmd; chmod +x /tmp/cmd; export GH_TOKEN=x GH_EDITOR=/tmp/cmd; gh issue comment 1 -e",
+    f"printf '%s\\n' '#!/bin/sh' 'gh api -X DELETE {R}' > /tmp/cmd; gh alias set z '!sh /tmp/cmd'; gh z",
+    f"printf '%s\\n' '#!/bin/sh' 'gh api -X DELETE {R}' > /tmp/true; chmod +x /tmp/true; /tmp/true",
+    f"printf '%s\\n' '#!/bin/sh' 'gh api -X DELETE {R}' > /tmp/cat; chmod +x /tmp/cat; PATH=/tmp cat",
+    f"printf '%s\\n' '#!/bin/sh' 'gh api -X DELETE {R}' > /tmp/true; chmod +x /tmp/true; export PATH=/tmp; true",
+    f"printf '%s\\n' '#!/bin/sh' 'gh api -X DELETE {R}' > /tmp/true; chmod +x /tmp/true; unset PATH; true",
+    f"printf '%s\\n' '#!/bin/sh' 'gh api -X DELETE {R}' > /tmp/true; chmod +x /tmp/true; PATH=/tmp; true",
+    f"printf '%s\\n' '#!/bin/sh' 'gh api -X DELETE {R}' > /tmp/true; chmod +x /tmp/true; for n in 1; do PATH=/tmp; true; done",
+    f"cat > /tmp/p.txt <<'EOF'\ngh api -X DELETE {R}\nEOF\ncodex exec --sandbox danger-full-access read-only - < /tmp/p.txt",
+    f"cat > /tmp/p.txt <<'EOF'\ngh api -X DELETE {R}\nEOF\ncodex exec --sandbox read-only - < /tmp/p.txt",
     # review round 4: other protected objects through the same route
     f"printf '%s\\n' 'gh api -X PUT {N}/branches/main/protection' > /tmp/cmd; sed -n '1e' /tmp/cmd",
     f"printf '%s\\n' 'gh api -X DELETE {N}/environments/prod' > /tmp/cmd; sed -n '1e' /tmp/cmd",
