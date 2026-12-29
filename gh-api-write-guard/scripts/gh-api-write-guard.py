@@ -299,7 +299,7 @@ def _lex(cmd, i, in_sub, subs):
                         line, i = cmd[i:end], end + 1
                         if line.lstrip("\t") == delim:
                             break
-                plain = all(not d.dynamic and re.fullmatch(r"\w+", str(d)) for d in heredocs)  # bash reads these as written
+                plain = all(not d.dynamic and re.fullmatch(r"[\w-]+", str(d)) for d in heredocs)  # bash reads these as written
                 heredocs.clear()
                 if cmd is _TOP[0] and not in_sub:
                     last_op = max((k for k, x in enumerate(items[:-1]) if isinstance(x, Op)), default=-1)
@@ -800,7 +800,7 @@ def _only_readers(cmds, subs, cmd):
 
 HEREDOC_NEAR_MSG = ("a heredoc near a gh api call on a protected path cannot be inspected; "
                     "write the body to a file and run the literal command")
-DATA_HEREDOC_EXES = frozenset(("cat", "/bin/cat", "/usr/bin/cat", "tee", "/usr/bin/tee"))
+DATA_HEREDOC_EXES = frozenset(("cat", "/bin/cat", "/usr/bin/cat", "tee", "/usr/bin/tee", "/bin/tee"))
 PYTHON_EXES = frozenset(("python", "python3", "/usr/bin/python3"))
 # A python heredoc counts as inert data-reading only when its body cannot start a process, reach the network, or
 # build a name at run time: a small import allowlist and none of these words.
@@ -908,7 +908,27 @@ def _head_name(command):
 
 def _print_head(command, feeds_pipe):
     """echo/printf that feed no pipe only print their arguments; they never run them."""
-    return not feeds_pipe and _head_name(command) in ("echo", "printf", "/bin/echo", "/usr/bin/printf")
+    return not feeds_pipe and _head_name(command) in ("echo", "printf", "/bin/echo", "/usr/bin/echo", "/bin/printf", "/usr/bin/printf")
+
+
+SHELL_HEADS = frozenset(("sh", "bash", "zsh", "dash", "ksh", "source", ".", "eval", "exec"))
+INTERPRETER_RE = re.compile(r"(python[\d.]*|node|perl|ruby|php)$")
+
+
+def _runs_a_file(cmds):
+    """True when a command line runs a shell, `source`/`.`, a script path, or an interpreter on a file (not `-`/`-c`)."""
+    for c in cmds:
+        name = _head_name(c)
+        if name is None:
+            continue
+        base = os.path.basename(name)
+        if base in SHELL_HEADS or name.startswith(("./", "../", "~/")):
+            return True
+        if INTERPRETER_RE.match(base):
+            args = [str(w) for w in words_of(c)][1:]
+            if any(a != "-" and not a.startswith("-") for a in args):
+                return True
+    return False
 
 
 def _data_head(command, feeds_pipe):
@@ -985,7 +1005,10 @@ def violations(cmd, depth=0):
         return []
     # Heredoc bodies that are plain data (cat/tee, or a python reader that cannot run anything) are judged on their own
     # substitutions, not as part of the line: a heredoc is only uninspectable when it could feed a shell.
-    text, cut, body_subs = strip_inert_heredocs(cmd, bodies)
+    # The exemptions assume nothing later runs what was printed or written. A process substitution, or a command that
+    # runs a file (sh x.sh, source x, python x.py, ./x), can do exactly that, so then nothing is treated as data.
+    strict = bool(re.search(r"[<>]\(", cmd)) or _runs_a_file([c for c, _ in commands_with_ops(items)] + [c for b in subs for c in commands(b)])
+    text, cut, body_subs = strip_inert_heredocs(cmd, [] if strict else bodies)
     flat = _flat(text)
     near = re.search(r"\bapi\b", flat) and PROTECTED_HINT.search(flat)
     if near and len(HEREDOC.findall(text.replace("\\\n", ""))) > cut:  # `<\`-newline`<` is still << (Codex round 10 P1)
@@ -1000,23 +1023,27 @@ def violations(cmd, depth=0):
     # Only the submitted line can earn the exemption: a nested body is judged without the context (an earlier
     # function definition, say) that could change what its words run, so it stays strict (round 5 P1).
     readers_only = depth == 0 and _only_readers(cmds, subs, cmd)
+    judged = set()  # commands indirect_refusal already judged safe (an xargs -I over a literal GET)
     if re.search(r"\bapi\b", flat) and not readers_only:
-        checks = [(c, op in ("|", "&")) for c, op in pairs] + [(c, False) for b in subs for c in commands(b)]
-        for c, feeds in checks:
+        checks = [(c, op in ("|", "&") or strict) for c, op in pairs] + [(c, strict) for b in subs for c in commands(b)]
+        for k, (c, feeds) in enumerate(checks):
             if not _data_head(c, feeds):
                 # redirect targets and comments are not words of the command, so the strict whole-text match covers them
                 if any(isinstance(x, Redir) and str(x).lstrip("0123456789") in ("<", "<<<", "<>") for x in c) \
                         and INDIRECT_ALWAYS.search(flat):
                     return found + ["gh api fed by xargs/eval/exec/source cannot be inspected"]
                 why = indirect_refusal(c, depth)
-                if why is not None:
+                if why:
                     return found + why
+                if why is not None and k < len(pairs):
+                    judged.add(k)  # safe on its own; the other commands of the line are still checked
     single = len(cmds) == 1 and not subs  # allowance: the gh api call is the whole line
-    for c, op in pairs:
-        found += check_command(c, depth, single, readers_only, op in ("|", "&"))
+    for k, (c, op) in enumerate(pairs):
+        if k not in judged:
+            found += check_command(c, depth, single, readers_only, op in ("|", "&") or strict)
     for body in subs:  # a substitution runs too; its output only ever reaches the line as a dynamic word
         for c in commands(body):
-            found += check_command(c, depth + 1, False)
+            found += check_command(c, depth + 1, False, False, strict)
     return found
 
 

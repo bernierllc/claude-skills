@@ -19,6 +19,8 @@ The `curl` and `wget` check judges a write by its destination, so it over-refuse
 
 Known limits of that check: a computed last segment that expands to `../repos/o/r/...` on a GitHub Enterprise host with a literal prefix; a host named only in a `Host:` header, `--resolve` or `--connect-to`; a GitHub Enterprise host whose name lacks `github` (for example `*.ghe.com`); a URL built entirely at run time, including a computed host with a short literal path (`"$BASE/r"`), which is not judged; URLs read from a file (`curl --url @file`, `wget -i`); and other clients, scripts or `curl -K` config files.
 
+**Each command is judged on what it can run, not on the whole line.** A line is split into its commands, and each is checked alone, so a harmless command beside a protected-path word no longer taints its neighbours. Three shapes are therefore allowed even when their text names a protected path: the body of a `cat` or `tee` heredoc (data, not code); the arguments of `echo` and `printf` when nothing consumes their output (no pipe, no process substitution); and `xargs -I{}` whose command is a literal read. Everything that can reach a shell stays refused, and judging turns strict for the whole line when a command runs a file (`sh`, `bash`, `source`, `.`, `./x`, an interpreter given a script) or the line holds process substitution (`<(...)`, `>(...)`): then no heredoc or `echo` is treated as inert, and a write-then-run sequence is refused. A command that follows an allowed `xargs -I` is still checked.
+
 Scope: it stops honest and accidental writes. Obfuscated spellings, and a process that holds an administrator credential, are out of scope; the real control is credential permissions. A same-user process can also replace the hook.
 
 ## The one allowed write: create a branch ruleset
@@ -72,4 +74,5 @@ A machine counts as rolled out only when all hold: the settings' own command ans
 - `test_create_allowed.py`: the one allowed shape and every way off it.
 - `test_trust_check.py`: ownership, mode bits, ACLs, symlinks, no fallback.
 - `test_envelope.py`: the real stdin envelope with stub `doppler` and `gh`: zero sends for refused forms, exactly one for the allowed create.
+- `test_e2_scope.py`: per-command judging, allowed data heredocs, `echo`/`printf` and `xargs -I`, and the strict-mode shapes that stay refused.
 - `test_install_config.py`, `test_generic.py` (no maintainer vocabulary on any shipped file).

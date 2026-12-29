@@ -16,6 +16,10 @@ ALLOWED = [
     f"printf '%s\\n' '{{\"cmd\": \"gh api -X DELETE {R}\"}}'",
     # xargs -I with a literal GET
     f"echo 1 | xargs -I{{}} gh api {N}/actions/runs/{{}}",
+    # hyphenated delimiter, absolute-path carriers
+    f"cat <<'END-OF'\nsee gh api -X DELETE {R}\nEND-OF",
+    f"/bin/tee /tmp/x <<'EOF'\nsee gh api -X DELETE {R}\nEOF",
+    f"/usr/bin/echo 'docs: gh api -X DELETE {R} is admin only'",
 ]
 
 BLOCKED = [
@@ -30,6 +34,21 @@ BLOCKED = [
     f"echo DELETE | xargs -I{{}} gh api -X {{}} {R}",
     f"cat <<EOF\n$(gh api -X DELETE {R})\nEOF",
     f"cat <<EOF\n`gh api -X DELETE {R}`\nEOF",
+    # review round 1: a safe xargs -I must not hide the other commands of the line
+    f"echo 1 | xargs -I{{}} echo {{}}; gh api -X DELETE {R}",
+    f"echo 1 | xargs -I{{}} echo {{}}; eval 'gh api -X DELETE {R}'",
+    f"echo 1 | xargs -I{{}} echo {{}}; sh -c 'gh api -X DELETE {R}'",
+    f"gh api -X DELETE {R}; echo 1 | xargs -I{{}} gh api {N}/actions/runs/{{}}",
+    f"echo 1 | xargs -I{{}} gh api {N}/actions/runs/{{}}; curl -X DELETE https://api.github.com/{R}",
+    # review round 1: printed text run through a process substitution or a later file run
+    f"echo 'gh api -X DELETE {R}' > >(sh)",
+    f"sh < <(echo 'gh api -X DELETE {R}')",
+    f"bash <(echo 'gh api -X DELETE {R}')",
+    f". <(echo 'gh api -X DELETE {R}')",
+    f"cat <<'EOF' > /tmp/x.sh\ngh api -X DELETE {R}\nEOF\nsh /tmp/x.sh",
+    f"tee /tmp/x.sh <<'EOF'\ngh api -X DELETE {R}\nEOF\nbash /tmp/x.sh",
+    f"echo 'gh api -X DELETE {R}' > /tmp/x.sh; sh /tmp/x.sh",
+    f"printf '%s\\n' 'gh api -X DELETE {R}' > /tmp/x.sh; source /tmp/x.sh",
 ]
 
 
