@@ -23,6 +23,7 @@ ALLOWED = [
     # after a write, plain readers and gh/git reads stay allowed, loops included
     "echo '{\"ts\": 1}' >> /tmp/log.jsonl; for n in 1 2; do gh pr view $n -R org/repo --json title; done",
     "sed -i '' \"s/STAMP/$(date -u +%H:%MZ)/\" /tmp/b.md; gh issue comment 1 -R org/repo --body-file /tmp/b.md",
+    f"echo 'docs: gh api {R} is admin-only' > /tmp/n.md; sed -n '/docs/p' /tmp/n.md",
     "echo x > /tmp/f.txt; sed -n '2,4p' /tmp/f.txt; sed 's/a/b/g' /tmp/f.txt; sed -n '$p' /tmp/f.txt",
     "cat > /tmp/p.txt <<'EOF'\nreview the api change\nEOF\ncodex exec --sandbox read-only - < /tmp/p.txt > /tmp/o.log 2>&1; tail -5 /tmp/o.log",
 ]
@@ -100,6 +101,10 @@ BLOCKED = [
     f"printf '%s\\n' 'gh api -X DELETE {R}' > /tmp/cmd; sed --quiet --expression='1e' /tmp/cmd",
     f"printf '%s\\n' 'gh api -X DELETE {R}' > /tmp/cmd; printf '1e\\n' > /tmp/s.sed; sed -n -f /tmp/s.sed /tmp/cmd",
     f"cat <<'EOF' > /tmp/cmd\ngh api -X DELETE {R}\nEOF\nsed -n '1e' /tmp/cmd",
+    # review round 5: GNU sed accepts unique long-option prefixes, so --fi loads a script file
+    f"printf '%s\\n' 'gh api -X DELETE {R}' > /tmp/cmd; printf '1e\\n' > p; sed -n --fi p /tmp/cmd",
+    f"printf '%s\\n' 'gh api -X DELETE {R}' > /tmp/cmd; printf '1e\\n' > p; sed -n --fil p /tmp/cmd",
+    f"printf '%s\\n' 'gh api -X PUT {N}/branches/main/protection' > /tmp/cmd; printf '1e\\n' > p; sed -n --fi p /tmp/cmd",
     # review round 4: other protected objects through the same route
     f"printf '%s\\n' 'gh api -X PUT {N}/branches/main/protection' > /tmp/cmd; sed -n '1e' /tmp/cmd",
     f"printf '%s\\n' 'gh api -X DELETE {N}/environments/prod' > /tmp/cmd; sed -n '1e' /tmp/cmd",
