@@ -943,7 +943,7 @@ SHELL_WORDS = frozenset(("then", "do", "else", "elif", "if", "while", "until", "
 LOOP_WORDS = frozenset(("for", "case", "select"))
 GH_READ_SUBCOMMANDS = frozenset(("issue", "pr", "run", "search", "release", "label", "status", "api"))
 GIT_READ_SUBCOMMANDS = frozenset(("status", "diff", "log", "show", "rev-parse", "branch", "remote", "ls-files"))
-SED_EXEC = re.compile(r"(^|[;{}\s])e(\s|;|$)|/e$")
+SED_SAFE = re.compile(r"s(.)(?:(?!\1).)*\1(?:(?!\1).)*\1[gIiMmp0-9]*|\d*(,\d+|,\$)?p|\$p")
 
 
 def _is_reader(ws):
@@ -959,7 +959,11 @@ def _is_reader(ws):
     if base == "doppler":
         return bool(args) and args[0] == "secrets"
     if base == "sed":
-        return not any(SED_EXEC.search(str(w)) for w in ws[1:])
+        # GNU sed runs text through `e`, `1e`, `s///e`, `-f file`: only a plain substitution or print script is a reader
+        if any(re.match(r"-[a-zA-Z]*[ef]|--(expression|file)", str(w)) for w in ws[1:]):
+            return False
+        script = next((str(w) for w in ws[1:] if not str(w).startswith("-") and str(w)), "")
+        return bool(SED_SAFE.fullmatch(script))
     if base == "codex":  # a review run in a read-only sandbox cannot write anywhere
         return any(str(a) == "--sandbox" for a in ws[1:]) and "read-only" in args
     return False
