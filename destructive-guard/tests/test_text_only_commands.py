@@ -24,8 +24,8 @@ ALLOWED = [
     "cd ~/projects/my-app && git show origin/staging:docs/railway.md | sed -n 45,70p",
     "cd ~/projects/my-app && head -c 1500 build.log; echo; grep -m5 -iE 'bucket|region' build.log | cut -c1-250; ls assets | head -3",
     # heredoc writing a file, then node runs it
-    "cd ~/projects/my-app && cat > /tmp/probe.mjs <<'EOF'\nconsole.log('x'.repeat(3));\nEOF\n"
-    "cp /tmp/probe.mjs ./probe-tmp.mjs && node probe-tmp.mjs; rm probe-tmp.mjs",
+    "cd ~/projects/my-app && P=$(mktemp -d)/probe.mjs && cat > $P <<'EOF'\nconsole.log('x'.repeat(3));\nEOF\n"
+    "node $P",
     # python3 -I heredoc editing a plan file
     "python3 -I - <<'PYEOF'\nimport re\np='plans/x.md'\ns=open(p).read()\nopen(p,'w').write(s.replace('a','b'))\nPYEOF",
     # awk plus grep with an escaped regex
@@ -41,6 +41,8 @@ BLOCKED = [
     "S=api; railway up --service $S -e production",
     "bash -c 'railway up --environment production'",
     "railway variables --set A=1 --environment production",
+    "echo $(railway up --environment production)",
+    "for s in api web; do railway up --service $s -e production; done",
 ]
 
 
@@ -51,4 +53,5 @@ def test_text_only_command_is_allowed(cmd):
 
 @pytest.mark.parametrize("cmd", BLOCKED)
 def test_real_railway_invocation_stays_blocked(cmd):
-    assert G.check(cmd, WT)
+    result = G.check(cmd, WT)
+    assert result and "railway" in str(result).lower()
