@@ -931,6 +931,49 @@ def _runs_a_file(cmds):
     return False
 
 
+# Programs that only read or move a file they are given; any other program naming a file this line wrote may run it.
+FILE_CONSUMERS = frozenset((
+    "gh", "cat", "head", "tail", "grep", "rg", "sed", "jq", "wc", "ls", "cp", "mv", "rm", "diff", "git", "chmod",
+    "stat", "touch", "mkdir", "tee", "echo", "printf", "test", "[", "sort", "cut", "tr", "cd",
+))
+
+
+def _runs_written_file(items, cmds):
+    """True when this line writes a file (redirect or tee) and a later command that is not a plain reader names it,
+    or has a computed program name: `echo '..' > x; env sh x`, `$SHELL x`, `{ sh x; }`, a function body, `./x`."""
+    paths, dyn = set(), False
+    for a, b in zip(items, items[1:]):
+        if isinstance(a, Redir) and ">" in a and "&" not in a and not isinstance(b, (Op, Redir, Mark)):
+            if b.dynamic:
+                dyn = True
+            elif str(b) != "/dev/null":
+                paths.add(os.path.basename(str(b)))
+    for c in cmds:
+        if _head_name(c) in ("tee", "/usr/bin/tee", "/bin/tee"):
+            for w in words_of(c)[1:]:
+                if str(w).startswith("-"):
+                    continue
+                if w.dynamic:
+                    dyn = True
+                else:
+                    paths.add(os.path.basename(str(w)))
+    if not paths and not dyn:
+        return False
+    for c in cmds:
+        ws = [w for w in words_of(c) if not ASSIGNMENT.match(w)]
+        if not ws:
+            continue
+        if ws[0].dynamic:
+            return True
+        if os.path.basename(str(ws[0])) in FILE_CONSUMERS:
+            continue
+        if dyn and any(w.dynamic for w in ws):
+            return True
+        if any(os.path.basename(str(w)) in paths for w in ws):
+            return True
+    return False
+
+
 def _data_head(command, feeds_pipe):
     """True when the command's arguments are data it never runs: gh itself, or echo/printf not feeding a pipe."""
     return _head_name(command) in BARE_GH or _print_head(command, feeds_pipe)
@@ -1007,7 +1050,8 @@ def violations(cmd, depth=0):
     # substitutions, not as part of the line: a heredoc is only uninspectable when it could feed a shell.
     # The exemptions assume nothing later runs what was printed or written. A process substitution, or a command that
     # runs a file (sh x.sh, source x, python x.py, ./x), can do exactly that, so then nothing is treated as data.
-    strict = bool(re.search(r"[<>]\(", cmd)) or _runs_a_file([c for c, _ in commands_with_ops(items)] + [c for b in subs for c in commands(b)])
+    all_cmds = [c for c, _ in commands_with_ops(items)] + [c for b in subs for c in commands(b)]
+    strict = bool(re.search(r"[<>]\(", cmd)) or _runs_a_file(all_cmds) or _runs_written_file(items, all_cmds)
     text, cut, body_subs = strip_inert_heredocs(cmd, [] if strict else bodies)
     flat = _flat(text)
     near = re.search(r"\bapi\b", flat) and PROTECTED_HINT.search(flat)

@@ -49,6 +49,16 @@ BLOCKED = [
     f"tee /tmp/x.sh <<'EOF'\ngh api -X DELETE {R}\nEOF\nbash /tmp/x.sh",
     f"echo 'gh api -X DELETE {R}' > /tmp/x.sh; sh /tmp/x.sh",
     f"printf '%s\\n' 'gh api -X DELETE {R}' > /tmp/x.sh; source /tmp/x.sh",
+    # review round 2: the runner is not a bare shell name
+    f"echo 'gh api -X DELETE {R}' > /tmp/x.sh; env sh /tmp/x.sh",
+    f"echo 'gh api -X DELETE {R}' > /tmp/x.sh; command sh /tmp/x.sh",
+    f"echo 'gh api -X DELETE {R}' > /tmp/x.sh; $SHELL /tmp/x.sh",
+    f"echo 'gh api -X DELETE {R}' > /tmp/x.sh; chmod +x /tmp/x.sh; /tmp/x.sh",
+    f"cat <<'EOF' > /tmp/x.sh\ngh api -X DELETE {R}\nEOF\n{{ sh /tmp/x.sh; }}",
+    f"echo 'gh api -X DELETE {R}' > /tmp/x.sh; if true; then sh /tmp/x.sh; fi",
+    f"g() {{ sh /tmp/x.sh; }}; echo 'gh api -X DELETE {R}' > /tmp/x.sh; g",
+    f"tee /tmp/x.sh <<'EOF'\ngh api -X PUT {N}/branches/main/protection\nEOF\ncommand bash /tmp/x.sh",
+    f"echo 'gh api -X PATCH {N} -f default_branch=dev' > /tmp/x.sh; env sh /tmp/x.sh",
 ]
 
 
