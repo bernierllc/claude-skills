@@ -798,14 +798,15 @@ def _violations(cmd, depth, defined, env):
                 "write the body to a file and run the literal command"]
     try:
         items, subs = lex(cmd)
-    except ValueError as e:  # bash cannot run most of these either; fail closed only near a protected write
+    except ValueError as e:  # bash can run some of these (`D=${1:-$(pwd)}`), so refuse the protected shapes
         # a curl/wget aimed at a repository or GraphQL URL is protected too (GAWG-07)
         client = re.search(r"\b(curl|wget)\b", flat) and re.search(r"repos/|graphql|rulesets", flat)
         if near or client:
             return [f"a gh api or curl/wget call near a protected path cannot be parsed ({e}); run the literal command alone"]
         # an alias definition or repo edit on an unparsable line would otherwise run unjudged
-        if GH_HINT.search(flat) and re.search(r"\balias\b|\brepo\s+edit\b", flat):
-            return [f"a line with gh alias or repo edit cannot be parsed ({e}); run the literal command alone"]
+        # No `gh` requirement: the program name can be computed (`$g alias set`).
+        if re.search(r"\balias\b|\brepo\s+edit\b", flat):
+            return [f"a line with alias or repo edit cannot be parsed ({e}); run the literal command alone"]
         return []
     cmds = commands(items)
     all_cmds = cmds + [c for body in subs for c in commands(body)]

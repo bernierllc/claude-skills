@@ -228,6 +228,10 @@ def test_a_cap_hit_on_a_line_that_never_names_gh_stays_allowed():
     "D=${1:-$(pwd)}; gh alias set e 'repo edit'",
     "D=${1:-$(pwd)}; gh alias import x.yml",
     "D=${1:-$(pwd)}; gh repo edit o/r --default-branch main",
+    "D=${1:-$(pwd)}; $g repo edit --default-branch main",
+    "D=${1:-$(pwd)}; $g alias import aliases.yml",
+    "D=${1:-$(pwd)}; $g alias set z repo",
+    "D=${1:-$(pwd)}; $g alias set z 'repo edit --default-branch main'",
 ])
 def test_an_unparsable_line_with_alias_or_repo_edit_is_refused(cmd):
     assert check(cmd)

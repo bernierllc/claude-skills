@@ -25,7 +25,7 @@ All need only one command line.
 - Options between `-c` and the script: `bash -c -e "$C"`.
 - Reading past `GIT_DIR=` or `GIT_WORK_TREE=` before `git commit -F -` (see the allowances below; it widens, so it is not in 1.1.0).
 
-Closed in 1.1.0: `bash -c -- "$C"`, `sh -c -- "$C"`, `eval "$C"` with variables set on the line, computed `gh repo edit` flags, `gh alias` definitions that can reach a protected write, and hook input that is not valid JSON, and a line naming gh whose variables exceed the expansion caps (64 readings, 65536 characters), which is now refused, and a line naming gh that the hook cannot parse and that holds `alias` or `repo edit`.
+Closed in 1.1.0: `bash -c -- "$C"`, `sh -c -- "$C"`, `eval "$C"` with variables set on the line, computed `gh repo edit` flags, `gh alias` definitions that can reach a protected write, and hook input that is not valid JSON, and a line naming gh whose variables exceed the expansion caps (64 readings, 65536 characters), which is now refused, and a line the hook cannot parse that holds the word `alias` or `repo edit`.
 
 ## Skill review findings (at e6293914)
 
