@@ -273,13 +273,14 @@ def test_next_route_reexporting_its_handlers_counts_as_a_route():
             "src/app/v1/x/route.ts": 'export { GET, POST } from "@/app/api/v1/x/route";\n',
             "src/app/v1/y/route.ts": 'export { handler as DELETE, helper, PUT as PATCH } from "./h";\n',
             "src/app/v1/c/route.ts": 'export { GET, // note\n  /* x */ POST } from "./h";\n// export { DELETE } from "./h";\n',
+            "src/app/v1/d/route.ts": '// export function POST() {}\nexport { GET } from "./h";\n',
             "src/app/v1/z/route.ts": 'export * from "./h";\nexport { lower as get } from "./h";\n',
         }.items():
             (root / rel).parent.mkdir(parents=True)
             (root / rel).write_text(body)
         got = {(r["method"], r["path"]) for r in sas.scan_code(root, [])}
         # the name after `as` is what the file exports; `export *` and non-method names are not routes
-        assert got == {("GET", "/v1/x"), ("POST", "/v1/x"), ("DELETE", "/v1/y"), ("PATCH", "/v1/y"), ("GET", "/v1/c"), ("POST", "/v1/c")}, got
+        assert got == {("GET", "/v1/x"), ("POST", "/v1/x"), ("DELETE", "/v1/y"), ("PATCH", "/v1/y"), ("GET", "/v1/c"), ("POST", "/v1/c"), ("GET", "/v1/d")}, got
 
 
 if __name__ == "__main__":
