@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-31T11:46:51.469170+00:00",
+  "generatedAt": "2026-12-31T17:22:43.075577+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.1.4",
@@ -20,9 +20,9 @@
       "contentDigest": "sha256:5d87445cb1ea3f0172ae93d3bb3b4291642a909684434845e82c0ebeb7312a38"
     },
     "api-verification-writer": {
-      "version": "1.4.0",
+      "version": "1.4.1",
       "description": "Writes verification docs for REST endpoints and MCP tools, one operation per doc, under docs/verification/api/ and docs/verification/mcp/. Inventories surfaces from OpenAPI, an MCP tools/list dump and framework route scans, flags spec/code drift, missing auth declarations and thin MCP tool metadata, and records who may call each operation in access frontmatter. Use when an API route, OpenAPI spec or MCP server changes, when documenting API/MCP behavior for customers or agents, or when the access manifest needs API/MCP entries. Companion to verification-writer (UI) and api-verification (runs the access matrix).",
-      "contentDigest": "sha256:254baa447cdac4a0924f3d9db441100771ebd87a4f1162869235a4b0f83616c6"
+      "contentDigest": "sha256:1495ef4fab2070e905e786fee4731a5b7479b284dafd9eb16a448003ca7d598f"
     },
     "archviz-toolkit": {
       "version": "1.0.0",

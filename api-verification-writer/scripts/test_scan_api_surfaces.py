@@ -266,6 +266,21 @@ def test_exclude_of_a_mount_prefix_keeps_route_a_kept_spec_op_documents():
         assert res["findings"] == [], res["findings"]  # the kept GET /users documents the mounted route; not a spec-without-route
 
 
+def test_next_route_reexporting_its_handlers_counts_as_a_route():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        for rel, body in {
+            "src/app/v1/x/route.ts": 'export { GET, POST } from "@/app/api/v1/x/route";\n',
+            "src/app/v1/y/route.ts": 'export { handler as DELETE, helper, PUT as PATCH } from "./h";\n',
+            "src/app/v1/z/route.ts": 'export * from "./h";\nexport { lower as get } from "./h";\n',
+        }.items():
+            (root / rel).parent.mkdir(parents=True)
+            (root / rel).write_text(body)
+        got = {(r["method"], r["path"]) for r in sas.scan_code(root, [])}
+        # the name after `as` is what the file exports; `export *` and non-method names are not routes
+        assert got == {("GET", "/v1/x"), ("POST", "/v1/x"), ("DELETE", "/v1/y"), ("PATCH", "/v1/y")}, got
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

@@ -54,6 +54,17 @@ PY_RE = re.compile(r"""@\s*\w+\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"]([^
 FLASK_RE = re.compile(r"""@\s*\w+\s*\.route\s*\(\s*['"]([^'"]+)['"](?:[^)]*methods\s*=\s*\[([^\]]*)\])?""")
 NEXT_METHOD_RE = re.compile(
     r"export\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b")
+REEXPORT_RE = re.compile(r"export\s*\{([^}]*)\}\s*from\s*['\"]")
+HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+
+
+def next_methods(text: str) -> list[str]:
+    """HTTP methods a Next route file exports: declared (function/const) or re-exported
+    (`export { GET, X as POST } from "..."`, the name after `as` is the exported one)."""
+    found = NEXT_METHOD_RE.findall(text)
+    for names in REEXPORT_RE.findall(text):
+        found += [n for n in (part.split(" as ")[-1].strip() for part in names.split(",")) if n in HTTP_METHODS]
+    return list(dict.fromkeys(found))
 
 
 def normalize(path: str) -> str:
@@ -207,7 +218,7 @@ def scan_code(root: Path, nested_repos: list[str]) -> list[dict]:
         m = re.search(r"(?:^|/)app/(.*)/route\.(?:ts|js)$", rel) or re.search(r"(?:^|/)pages/(api/.*)\.(?:ts|js)$", rel)
         if m and p.suffix in (".ts", ".js"):
             path = normalize(m.group(1).removesuffix("/index"))
-            methods = NEXT_METHOD_RE.findall(text) or (["GET"] if "pages/api" in rel else [])
+            methods = next_methods(text) or (["GET"] if "pages/api" in rel else [])
             for meth in methods:
                 routes.append({"method": meth, "path": path, "file": rel, "framework": "next"})
             continue
