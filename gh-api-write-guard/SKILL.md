@@ -10,7 +10,7 @@ A Claude Code `PreToolUse` hook on `Bash`, in `scripts/gh-api-write-guard.py`. E
 
 ## What it refuses
 
-- Any change, when the hook can read the call, to GitHub objects an administrator owns: ruleset paths, branch protection, environments (except a secret set or delete), every `orgs/` and `organizations/` path, GraphQL mutations on those objects.
+- Any change, when the hook can read the call, to GitHub objects an administrator owns: ruleset paths, branch protection, environments (except a secret set or delete), every `orgs/` and `organizations/` path, GraphQL mutations on branch protection, rulesets and environments (other GraphQL mutations, `updateOrganization` included, are not refused).
 - **PUT, PATCH and DELETE of a ruleset** through `gh api`, `curl` and `wget`, GitHub Enterprise `api/v3/` URLs included, when the hook can read the call. The forms under "Not closed" below get past it.
 - **Default-branch changes**: a repository PATCH that sets `default_branch` or whose body cannot be inspected, and `gh repo edit --default-branch`, also in their `curl` and `wget` forms.
 - `curl` and `wget` writes of any method to a rulesets URL, and GraphQL writes through them that name a ruleset mutation or whose body cannot be read.

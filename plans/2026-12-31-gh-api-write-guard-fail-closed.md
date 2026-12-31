@@ -43,6 +43,7 @@ Numbers are that review's. It reproduced 1, 2, 3, 5, 6 and 7 by judging command 
 | 9 | Absolute claims in `SKILL.md` and the docstring, and no `gh alias` refusal in the docstring. | fixed in PR 254 | PR 254 author | done |
 | 10 | The Tests list omitted `test_rule_quoted_words.py`. | fixed in PR 254 | PR 254 author | done |
 | 11 | The real-parser plan's Outcome heading said 1.2.0. | fixed in PR 254 | PR 254 author | done |
+| 12 | From the Cursor review of 1c00218: GraphQL organization mutations pass (`updateOrganization`, `deleteOrganization`). `SKILL.md` now says so. | open | claude-skills project manager thread | 2027-01-08 |
 
 From the earlier review at 9351406b: its computed flag name finding is closed in 1.1.0; the rest are rows above. Findings 3 to 8 are not closed by the literal-command fix alone where they concern API paths or hook input (6 and 7).
 
