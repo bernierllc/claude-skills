@@ -2019,7 +2019,7 @@ def refused(m, *words):
 notes = []
 assert admin(notes=notes) is None
 assert len(notes) == 2 and notes[0].startswith("WAIVED billing-failed check Review Gate") \
-    and notes[1].startswith("ADMIN merge (--admin) of 5") and HEAD_SHA in notes[1] and "ask#463" in notes[1], notes
+    and notes[1].startswith("ADMIN merge (--admin) of 5") and HEAD_SHA in notes[1] and "the waiver's tracking issue" in notes[1], notes
 assert admin(cmd=f"{PIN} --admin {MARK}") is None  # the marker as a trailing comment is the same comment
 assert admin(cmd=f"{PIN} --admin=true\n{MARK}") is None
 # Without the marker, or at another sha, --admin is the old refusal.
@@ -2152,9 +2152,9 @@ try:
     _ah.deadline = g.time.monotonic() + 15
     assert g.admin_refusal(_ah, _av, HEAD_SHA, [good]) == ""
     _ah.deadline = g.time.monotonic() + 15
-    assert "ask#463 waiver" in g.admin_refusal(_ah, dict(_av, headRefName="feat"), HEAD_SHA, [good])  # other branch
-    assert "ask#463 waiver" in g.admin_refusal(_ah, dict(_av, baseRefName="main"), HEAD_SHA, [good])  # base main
-    assert "ask#463 waiver" in g.admin_refusal(_ah, _av, HEAD_SHA, [])  # nothing was waived
+    assert "billing waiver" in g.admin_refusal(_ah, dict(_av, headRefName="feat"), HEAD_SHA, [good])  # other branch
+    assert "billing waiver" in g.admin_refusal(_ah, dict(_av, baseRefName="main"), HEAD_SHA, [good])  # base main
+    assert "billing waiver" in g.admin_refusal(_ah, _av, HEAD_SHA, [])  # nothing was waived
 finally:
     g.subprocess.run = _run
 g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = _real_org, _real_extra
@@ -2169,7 +2169,7 @@ try:
     g.NOT_GREEN_UNTIL = D(2000, 1, 1)
     for _cmd in (WAIVE, ADMIN):
         _m = waive([good, bill_gate], cmd=_cmd, rules=OPEN_RULES) if _cmd == ADMIN else waive([good, bill_gate], cmd=_cmd)
-        assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m and "project manager" in _m, _m
+        assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m and "claude-skills project manager" in _m, _m
     g.NOT_GREEN_MAIN_PRS = {("o/r", 5): HEAD_SHA}  # 1.11.2: a named main-based PR expires with the rest
     _m = waive([good, bill_gate], base="main")
     assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m, _m

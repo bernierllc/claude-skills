@@ -106,6 +106,9 @@ jobs:
       - name: pr-merge-flow companion scripts are vendored
         run: python3 pr-merge-flow/tests/test_companions_vendored.py
 
+      - name: pr-merge-flow prose and messages carry no tracker references
+        run: python3 pr-merge-flow/tests/test_no_tracker_refs_in_prose.py
+
       - name: pr-merge-flow vendored freshness helper runs
         run: python3 pr-merge-flow/tests/test_vendored_freshness.py
 
