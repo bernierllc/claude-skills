@@ -28,7 +28,7 @@ Judging by program name needs a complete model of what each program can execute.
 
 ## Affected surfaces
 
-`gh-api-write-guard/scripts/gh-api-write-guard.py` (`_is_reader`, `_runs_written_file`, `check_command`), its tests, and any guard that copies the lexer (the `pr-guard` shell-parsing plan shares the same root cause).
+`gh-api-write-guard/scripts/gh-api-write-guard.py` (`_only_readers`, `_violations`, `check_command`), its tests, and any guard that copies the lexer (the `pr-guard` shell-parsing plan shares the same root cause).
 
 ## Interim
 

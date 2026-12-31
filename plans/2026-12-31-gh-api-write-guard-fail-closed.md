@@ -15,7 +15,7 @@ The guard models shell expansion to learn what a line will run. Bash has more wa
 
 All need only one command line.
 
-- Parameter expansion forms (`${g:-gh}`, `${g:2}`, `${g/GH/gh}`, `${!n}`) when the words after the program are computed too. With a literal tail (`${g:2} repo edit --default-branch main`, `${!n} alias set z api`, `${g:-gh} alias set z api`) the line is already refused.
+- Parameter expansion forms `${g:2}` and `${!n}` as the program when the words after it are computed too (`${g:2} $a $b`, `${!n} $a $b`). `${g:-gh}` and `${g/GH/gh}` in that shape are refused. With a literal tail (`${g:2} repo edit --default-branch main`, `${!n} alias set z api`, `${g:-gh} alias set z api`) the line is already refused.
 - A split `alias` word after a prefix the lexer cannot parse: `D=${1:-$(pwd)}; gh al${x:-ias} set z api`. The unparsable-line refusal looks for the literal word.
 - A shell reading a heredoc or a pipe: `bash <<'E'` or `cat <<E | bash` around `gh alias set`, `gh alias import` or `gh repo edit --default-branch`.
 - Values set while the line runs, for example `read a b c <<< 'alias set z'; gh $a $b $c api`.

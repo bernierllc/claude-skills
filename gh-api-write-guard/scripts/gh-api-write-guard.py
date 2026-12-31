@@ -6,6 +6,7 @@ When the hook can read the call, blocks a non-GET/HEAD `gh api` call whose path 
   repos/<o>/<r>/rulesets[/...]
   repos/<o>/<r>/branches/<b>/protection[/...]
   orgs/... and organizations/<id>/...          (all org objects, rulesets included)
+  enterprises/...                              (all enterprise objects, rulesets included)
 plus `gh api graphql` mutations naming branch protection, rulesets or environments, a repository PATCH that sets
 `default_branch` (or whose body cannot be inspected), and `gh repo edit --default-branch`. When the hook can
 read the call, direct `curl` and `wget` writes are refused for the same objects: any write to a ruleset path, a
@@ -68,12 +69,13 @@ PROTECTED = [
     (re.compile(r"^repos/[^/]+/[^/]+/rulesets(/.*)?$", re.I), "a repository ruleset"),
     (re.compile(r"^repos/[^/]+/[^/]+/branches/.+/protection(/.*)?$", re.I), "branch protection"),
     (re.compile(r"^(orgs|organizations)(/.*)?$", re.I), "an organization object"),
+    (re.compile(r"^enterprises(/.*)?$", re.I), "an enterprise object"),
 ]  # case-insensitive: a server that folds the case of a fixed segment must not get past the guard (GAWG-23)
 RULESET_COLLECTION = re.compile(r"^repos/([^/]+)/([^/]+)/rulesets$", re.I)
 REPO_ROOT = re.compile(r"^repos/[^/]+/[^/]+$", re.I)
 ENV_SECRET = re.compile(r"^repos/[^/]+/[^/]+/environments/[^/]+/secrets/[^/]+$", re.I)
 INDIRECT_ALWAYS = re.compile(r"(^|[\s;&|(])(\S*/)?(xargs|parallel|eval|exec|source|-exec|-execdir)(?=[\s<>|;&()]|$)")
-PROTECTED_HINT = re.compile(r"(?i)rulesets|environments|/protection|\borgs\b|\borganizations/|graphql|default_branch|default-branch")
+PROTECTED_HINT = re.compile(r"(?i)rulesets|environments|/protection|\borgs\b|\borganizations/|\benterprises/|graphql|default_branch|default-branch")
 # Programs that only read: an indirect-exec word among their own arguments is data (a grep pattern, a file name), not a
 # command to run. Nothing else gets this allowance, so every other command keeps the strict check.
 READ_ONLY_EXES = frozenset(
@@ -82,7 +84,7 @@ READ_ONLY_EXES = frozenset(
 )  # exact spellings only: a project-local ./tools/grep is not a reader
 HEREDOC = re.compile(r"<<(?!<)")  # << or <<-, not the <<< here-string
 POSITIONAL = re.compile(r"\$\{?[@*0-9#]")
-GH_HINT = re.compile(r"(?i)\bapi\b|\bgh\b|rulesets|environments|/protection|\borgs/|\borganizations/|graphql")
+GH_HINT = re.compile(r"(?i)\bapi\b|\bgh\b|rulesets|environments|/protection|\borgs/|\borganizations/|\benterprises/|graphql")
 BARE_GH = ("gh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh")  # names that mean gh when judging whether args are data
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 NON_CANONICAL = re.compile(r"%|//|#|(^|/)\.\.?(/|$)")  # gh drops a #fragment before sending, so it would hide the path (GAWG-16)
@@ -889,7 +891,7 @@ def _decoded(s):
 
 
 def _api_shaped(p):
-    return re.match(r"(?i)/(?:api|repos|orgs|organizations|repositories)/", p) is not None or re.search(r"(?i)/branches/|graphql", p) is not None
+    return re.match(r"(?i)/(?:api|repos|orgs|organizations|enterprises|repositories)/", p) is not None or re.search(r"(?i)/branches/|graphql", p) is not None
 
 
 CLIENT_URL_SCHEME = re.compile(r"[A-Za-z][\w+.-]*://")
@@ -956,7 +958,7 @@ def _client_url_odd(w):
     decoded = _decoded(path)  # shapes are read after decoding, so %61pi/%72epos count (GAWG-56)
     api_shaped = _api_shaped(path) or _api_shaped(decoded)
     # a dotless bare word may be a file path, so it is judged only when it shows an API shape once decoded (GAWG-46, 48, 53, 58)
-    if not strong and not (api_shaped or re.search(r"(?i)/(?:repos|orgs|organizations|repositories)/", decoded)):
+    if not strong and not (api_shaped or re.search(r"(?i)/(?:repos|orgs|organizations|enterprises|repositories)/", decoded)):
         return False
     return (not host.isascii() or re.search(r"[%\[\]{}]|//", path) is not None
             or re.search(r"(?:^|/)\.\.?(?:/|$)", path) is not None

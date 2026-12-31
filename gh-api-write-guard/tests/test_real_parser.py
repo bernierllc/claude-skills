@@ -192,6 +192,9 @@ def test_a_value_that_doubles_itself_is_still_judged():
     f"gh api -X DELETE API/V3/{R}",
     "gh api https://ghe.example.com/api/graphql -f query='mutation { deleteRepositoryRuleset(input: {}) { x } }'",
     "gh api -X POST api/v3//x",
+    "gh api -X DELETE enterprises/e/rulesets/1",
+    "gh api -X POST enterprises/e/rulesets --input f.json",
+    "gh api -X DELETE https://ghe.example.com/api/v3/enterprises/e/rulesets/1",
 ])
 def test_path_aliases_are_protected(cmd):
     assert check(cmd)
@@ -199,6 +202,7 @@ def test_path_aliases_are_protected(cmd):
 
 @pytest.mark.parametrize("cmd", [
     "gh api organizations/123/rulesets",
+    "gh api enterprises/e/rulesets",
     f"gh api https://ghe.example.com/api/v3/{R}",
     f"gh api -X POST https://ghe.example.com/api/v3/{N}/issues/1/comments -f body=hi",
 ])

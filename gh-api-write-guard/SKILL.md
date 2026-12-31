@@ -12,7 +12,7 @@ A Claude Code `PreToolUse` hook on `Bash`, in `scripts/gh-api-write-guard.py`. E
 
 Every exception is in "Known limits", the one list.
 
-- A change to a ruleset, branch protection, an environment or an organization object, when the hook can read the call.
+- A change to a ruleset, branch protection, an environment, an organization object or an enterprise object, when the hook can read the call.
 - A default-branch change, when the hook can read the call.
 - A `gh alias` definition that could make such a change later, when the hook can read the call.
 - A `curl` or `wget` write to a GitHub host, or to a destination that could be one of the above, when the hook can read the call. It over-refuses on purpose.
@@ -45,7 +45,7 @@ python3 <skill dir>/install_config.py --remove      # creation off again
 
 `<skill dir>` is the installed skill directory (the one holding this file). Run the writer from there: it loads the hook from `scripts/` beside itself, so a copy of the hook alone cannot run it.
 
-The file is `~/.config/gh-api-write-guard/install.json`, mode 0600. A missing, untrusted, unreadable or malformed file means every create is refused. The hook reads the home directory from the account database, never from `$HOME`.
+The file is `~/.config/gh-api-write-guard/install.json`, mode 0600. With a missing, untrusted, unreadable or malformed file the hook allows no create that it reads; "Known limits" says what it does not read. The hook reads the home directory from the account database, never from `$HOME`.
 
 With the file in place, a create passes only in exactly this single-command shape:
 
@@ -60,7 +60,7 @@ doppler run --only-secrets GH_TOKEN -p <project> -c <config> -- gh api -X POST r
 
 ## Trust
 
-`gh`, `aec` and the installation file all pass one trust check, at install and on every call: owned by root or the current user, no group or other write bit, and no write-granting ACL on the file or any directory above it (`ls -lde` on macOS, `getfacl` where present; an unreadable ACL means refuse). They are found only by the absolute paths in the installation file, or in a fixed system list. Never through `PATH`. A configured path that fails the check is not replaced by a fallback.
+`gh`, `aec` and the installation file all pass one trust check on every call. At install the writer checks the installation file, and checks `gh` and `aec` only when `--gh-path` or `--aec-path` is given. The check is: owned by root or the current user, no group or other write bit, and no write-granting ACL on the file or any directory above it (`ls -lde` on macOS, `getfacl` where present; an unreadable ACL means refuse). They are found only by the absolute paths in the installation file, or in a fixed system list. Never through `PATH`. A configured path that fails the check is not replaced by a fallback.
 
 ## Wiring it
 
