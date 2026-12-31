@@ -1419,13 +1419,22 @@ res, runs, _ = promo(rollup=ok, fresh=_R(1, "", "no App check"))
 assert "is not fresh" in res and len(runs) == 1, res
 res, runs, paths = promo(rollup=ok)
 assert res is None and len(runs) == 1 and not any("check-suites" in x for x in paths), (res, paths)
-# The one-time nevar-api PR 184 waiver (1.11.7, M4) is gone: no waiver surface in the module, and the exact sentence
-# it used to waive is refused like any other not-fresh verdict, even in the waived repo's shape.
-assert not [n for n in dir(g) if n.startswith("BOOTSTRAP") or n == "bootstrap_waived"], dir(g)
+# No repo or PR is exempt from freshness: the freshness script's "no App check of its own" verdict is refused for
+# the harness PR and for bernierllc/nevar-api#184 itself (the PR a past one-time exception named), checked on the
+# real stale_guard so a re-added exception keyed on any name fails here.
 _NO_APP = _R(1, "", f"::error::guard check not fresh for PR #5 at {HEAD_SHA}: latest guard attempt 9-2 has no App "
                     "check of its own (an older success does not count)")
 res, runs, _ = promo(fresh=_NO_APP)
 assert "is not fresh" in res and len(runs) == 1, res
+_api0, _run0 = g._api, g.subprocess.run
+try:
+    g._api = lambda *a, **k: ([184], "")
+    g.subprocess.run = lambda *a, **k: _R(1, "", _NO_APP.stderr.replace("PR #5", "PR #184"))
+    _h = __import__("types").SimpleNamespace(sha=HEAD_SHA, cwd=_fresh_dir,
+                                 view={"number": 184, "url": "https://github.com/bernierllc/nevar-api/pull/184"})
+    assert "is not fresh" in g.stale_guard(_h, HEAD_SHA)
+finally:
+    g._api, g.subprocess.run = _api0, _run0
 # The script is not vendored: refuse every promotion, App check or not.
 _vendored, g.FRESHNESS_SCRIPT = g.FRESHNESS_SCRIPT, _fresh_dir / "absent.py"
 try:
