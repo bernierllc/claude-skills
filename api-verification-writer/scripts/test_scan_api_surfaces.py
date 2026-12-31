@@ -237,6 +237,12 @@ def test_unreadable_route_calls_are_reported_and_fail_the_run():
         "app.route({ method: 'GET', url: '/x', [key]: v })",
         "app.route({ method: 'GET', url: '/x', url: base })",
         "app.route({ method: 'GET', url: '/x', method: verb })",
+        "app.route({ method: 'GET', url: '/x', get url() { return u } })",
+        "app.route({..",
+        "app.post(path, h, 'https://docs/#api-scan-ignore')",
+        "app.get(name, '// api-scan-ignore')",
+        "app.get(name) // api-scan-ignore-next-line",
+        "app.get(name) // do NOT api-scan-ignore this",
         "// api-scan-ignore\napp.get(name)",
         "app.get(name, 'api-scan-ignore')",
     ]
@@ -271,15 +277,28 @@ def test_readable_route_calls_are_not_reported():
 def test_api_scan_ignore_comment_acknowledges_only_its_own_line():
     src = ("app.route('/api', sub) // api-scan-ignore: sub-app mount\n"
            "app.get(name) /* api-scan-ignore */\n"
-           "// app.get<P>('/old', h) api-scan-ignore\n"
+           "// app.get<P>('/old', h) // api-scan-ignore\n"
            "app.route({ // api-scan-ignore\n  method: 'GET', url: base,\n})\n"
-           "app.get('/a', h) // api-scan-ignore\n")
+           "app.get('/b', h) // api-scan-ignore\n"
+           "// app.get('/dead', h) // api-scan-ignore\n"
+           "app.get('/a/' + id, h) /* api-scan-ignore */\n"
+           "app.get('/a', h)\n")
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         (root / "r.ts").write_text(src)
         findings: list = []
         got = {(r["method"], r["path"]) for r in sas.scan_code(root, [], findings)}
         assert got == {("GET", "/a")} and findings == [], (got, findings)
+
+
+def test_partial_url_is_not_inventoried_and_truncated_files_do_not_crash():
+    for src in ("app.get('/a/' + id, h)", "app.get(`/a/${id}`, h)"):
+        findings: list = []
+        assert sas.express_routes(src, findings, "r.ts") == [] and len(findings) == 1, (src, findings)
+    sample = "app.route<{ P: Q }>({ ...o, method: ['GET'], get url() {}, url: `/x` }) // api-scan-ignore\n/a[/]/"
+    for end in range(len(sample) + 1):
+        sas.express_routes(sample[:end], [], "r.ts")
+        sas.express_routes(sample[:end].replace("...o, ", ""), [], "r.ts")
 
 
 def test_param_names_next_groups_non_dict_spec_and_client_calls():
