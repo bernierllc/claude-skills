@@ -1,0 +1,47 @@
+# gh-api-write-guard: replace the hand-written reader list with a real shell parse
+
+Status: planned. The per-command judging it describes was never merged (see Outcome). Priority P2. Owner: the claude-skills project manager thread. Context: PR https://github.com/bernierllc/claude-skills/pull/254 (per-command judging), review rounds 1 to 8.
+
+## What happened
+
+The guard judges each command on a line and, after the line writes a file, refuses unless every other command is a known plain reader. Adversarial review rounds 3 to 7 each found a program in the reader list that can run text or a file.
+
+| Round | Finding |
+|---|---|
+| 3 | substitutions with echo or printf, copy or rename then run, computed write targets, `&>` writes, git and gh aliases, make, ed, osascript, lua |
+| 4 | GNU sed `e`, `1e`, `s///e`, `-f` |
+| 5 | GNU sed accepts unique long-option prefixes (`--fi` loads a script file) |
+| 6 | GNU sed `-l` takes a value, `rg --pre`, GNU `sort --compress-program` |
+| 7 | `git diff` and `git log -p` run `GIT_EXTERNAL_DIFF` and textconv programs, `git branch --edit-description` and `gh pr comment --editor` run `$EDITOR` or `$GH_EDITOR`, `gh pr checkout` runs a `post-checkout` hook, a written `/tmp/true` run by path matched by basename, `codex --sandbox` classified by a stray `read-only` word, prefix assignments such as `PATH=/tmp cat` |
+
+Each fix removed or tightened one program. Round 8 cut the reader list to inert bare-name utilities (cat, head, tail, grep, jq, wc, ls, rm, diff, chmod, stat, touch, mkdir, tee, echo, printf, test, cut, tr, date, and similar), plain sed scripts, a short list of gh issue, pr and run subcommands, `doppler secrets get` and token exports, and dropped git and codex. The approach still asks for knowledge of every option of every program, which a hand-written lexer cannot hold.
+
+## Root cause
+
+Judging by program name needs a complete model of what each program can execute. The guard has no such model and cannot get one from a string lexer.
+
+## Correct fix
+
+1. Parse the line with a real shell parser (for example `bashlex`, or a vendored grammar) so redirects, substitutions, heredocs and word expansion are structural, not regex.
+2. Replace the program reader list with a per-program option allowlist: a reader is accepted only with options it is known to take, and any unknown option makes the line strict.
+3. Keep the corpus replay (14 allow rows, the denial audit) and the round-by-round blocked rows as the regression suite.
+
+## Affected surfaces
+
+`gh-api-write-guard/scripts/gh-api-write-guard.py` (`_only_readers`, `_violations`, `check_command`), its tests, and any guard that copies the lexer (the `pr-guard` shell-parsing plan shares the same root cause).
+
+## Interim
+
+Until this ships, the guard keeps the 1.0.1 judging of the whole line.
+
+## Outcome (1.1.0, 2026-12-31)
+
+### Parser choice
+
+The incumbent asked for was the parser destructive-guard ships, `destructive-guard/scripts/vendored_pr_guard.py` (`segments()`). It is not used. It is built on `shlex` in POSIX mode, which drops quoting: `'$x'`, `"$x"` and `$x` come back as the same word, and `>` and `'>'` too. This guard decides on exactly those differences (computed endpoint, computed method, split word, redirect or argument). Its own `lex()` already records them and already handles quoting, operators, subshells, substitutions and redirects, so swapping would have weakened the guard. No new parser was written. The probes run for this choice (chaining, pipes, subshells, wrappers, env prefixes, variables, shell heredocs) covered only the cases then tried, and later reviews found writes that pass: for example `bash <<'E'` around `gh alias set z api`, or `cat <<E | bash` around a default-branch edit. The open list is in [the fail-closed plan](2026-12-31-gh-api-write-guard-fail-closed.md).
+
+`2026-12-03-destructive-guard-parser-split-threat-model.md` plans one shared shell reader for the guards. That reader must keep per-word quoting state before this guard can join it.
+
+### Held out
+
+PR 254 first built per-command judging and message, `echo` and heredoc allowances (commit 25b7c37). They loosen the hook against 1.0.1, so they did not ship. They are listed in `2026-12-31-gh-api-write-guard-fail-closed.md`. The false positives that motivated them remain. 1.1.0 ships only added refusals.
