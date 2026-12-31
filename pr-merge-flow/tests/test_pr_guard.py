@@ -1540,7 +1540,7 @@ for cmd in (PROMO + "  # harmless \\ comment", PROMO + " --body 'C:\\docs'", PIN
 for cmd in (PROMO + ' --body "C:\\docs"', PROMO + ' --body "a\\"b"', PROMO + " --body a\\ b"):
     res, runs, _ = promo(cmd, base="staging")
     assert res and "run the merge on its own" in res and not runs, (cmd, res)
-# Known gap, pinned (aec cop ruling, nevar-platform-ops#218 comment 7469958977; fix owned by
+# Known gap, pinned (AEC PM ruling, nevar-platform-ops#218 comment 7469958977; fix owned by
 # plans/2026-12-06-pr-guard-quoting-scanner.md). The parser does not decode `$'...'` or `$"..."` words or
 # expand globs, so a gh or merge spelled that way is not recognised as a merge and none of the merge checks run:
 # check() allows it and the real hook exits 0, the same as main 1.6.6. When the shared tokenizer lands, these
@@ -1558,7 +1558,7 @@ _KNOWN_GAP = ('$"gh" pr merge 5 --merge --match-head-commit=' + HEAD_SHA,
               "g? pr merge 5 --merge --match-head-commit=" + HEAD_SHA)
 for cmd in _KNOWN_GAP:
     assert not list(g.merge_calls(cmd, "/r")) and g.check(cmd, "/r") is None, ("known gap changed; see plan", cmd)
-for cmd in _KNOWN_GAP[7:9]:  # the cop batch-5 inputs, through the real hook as Claude Code runs it
+for cmd in _KNOWN_GAP[7:9]:  # the PM batch-5 inputs, through the real hook as Claude Code runs it
     _r = _run([g.sys.executable, str(Path(__file__).parent.parent / "scripts" / "pr-guard.py")],
               input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(_home)}),
               capture_output=True, text=True, timeout=20, cwd=str(_home),
@@ -1997,7 +1997,7 @@ g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = _real_org, _real_extra
 blocked(waive([good, bill_gate]), "Review Gate: FAILURE")
 
 # ---- --admin (ask#463, Matt via comment 8018266995: "Option 1, allow --admin for those five PRs") ----
-# 1.11.0 (Matt, comment 8019777559, read by Platform Ops and the Program Cop as the same scoped procedure for the
+# 1.11.0 (Matt, comment 8019777559, read by Platform Ops and the program manager (PgM) as the same scoped procedure for the
 # remaining repos): --admin covers the same PRs as the waiver (ubicloud_pr), and the ruleset id is read live, not pinned.
 g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = "o", frozenset()
 assert not hasattr(g, "ADMIN_RULESETS") and not hasattr(g, "NOT_GREEN_PRS")
@@ -2166,7 +2166,7 @@ try:
     g.NOT_GREEN_UNTIL = D(2000, 1, 1)
     for _cmd in (WAIVE, ADMIN):
         _m = waive([good, bill_gate], cmd=_cmd, rules=OPEN_RULES) if _cmd == ADMIN else waive([good, bill_gate], cmd=_cmd)
-        assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m and "AEC traffic cop" in _m, _m
+        assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m and "AEC project manager" in _m, _m
     g.NOT_GREEN_MAIN_PRS = {("o/r", 5): HEAD_SHA}  # 1.11.2: a named main-based PR expires with the rest
     _m = waive([good, bill_gate], base="main")
     assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m, _m
@@ -2178,7 +2178,7 @@ assert all(isinstance(k[1], int) and k[0].count("/") == 1 and len(v) == 40 and v
            for k, v in _real_main.items())
 
 # ---- 1.11.1: the doctor-only waiver, a second path apart from ask#463 ----
-# Matt: "Yes, doctor only (Recommended)" (Platform Ops thread, relayed by the Program Cop). One check, six PRs at their
+# Matt: "Yes, doctor only (Recommended)" (Platform Ops thread, relayed by the program manager (PgM)). One check, six PRs at their
 # shas, no --admin, no --auto, nothing else red.
 assert g.DOCTOR_WAIVER_REASON == "doctor-only"
 assert (g.DOCTOR_CHECK, g.DOCTOR_WORKFLOW, g.DOCTOR_EVENT) == ("doctor", DOCTOR_PATH, "pull_request")

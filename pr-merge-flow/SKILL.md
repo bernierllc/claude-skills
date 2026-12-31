@@ -1,7 +1,7 @@
 ---
 name: pr-merge-flow
-description: Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's traffic cop (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.
-version: 1.11.8
+description: Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's project manager (PM) (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.
+version: 1.11.9
 author: Bernier LLC
 ---
 
@@ -23,7 +23,7 @@ rebuild. This skill stops that.
      base, and the base's own push CI catches anything that breaks once changes combine.
    - A base change to CI config or `.gitignore` is **not** a reason to sync: the PR picks
      up the new workflow on its next push anyway.
-2. **Hand the merge to the traffic cop.** When the review loop is done, the repo's
+2. **Hand the merge to the project manager (PM), formerly the traffic cop.** When the review loop is done, the repo's
    `Project Manager · <repo>` thread (an older thread may still be titled
    `Traffic Cop · <repo>`; search both) merges after a live recheck of reviews and threads:
    `gh pr merge <n> --squash --match-head-commit <sha>` (`--merge` for long-lived-branch promotions, e.g.
@@ -31,7 +31,7 @@ rebuild. This skill stops that.
    review or thread events, so auto-merge can land a PR a late P2 should have stopped.
    **Forged-check step (SEC-MVS-01):** required checks match by name, so a PR can publish
    its own `Review Gate`. Immediately before every `gh pr merge` into `staging` or `main`, the
-   cop runs the detector on the head it is about to merge and requires exit 0
+   PM runs the detector on the head it is about to merge and requires exit 0
    (1 = forged, 2 = could not evaluate; both block):
    `set -o pipefail; gh api "repos/$REPO/commits/$SHA/check-runs?per_page=100&filter=all" --paginate | REPO=$REPO PR_NUMBER=<n> python3 ~/.claude/skills/review-gate/scripts/check-forged-review-gate.py`.
    `PR_NUMBER` lets the detector accept the bootstrap PR that replaces a legacy review-gate.yml
@@ -227,7 +227,7 @@ payments have failed, and that refusal shows as a red check with no steps. The `
 exist to move jobs off those runners, so they cannot go green first. Matt decided this in session ("A is my
 decision.", https://github.com/bernierllc/nevar-platform-ops/issues/463#issuecomment-8016600761, approving
 https://github.com/bernierllc/nevar-platform-ops/issues/463#issuecomment-8013193245; the two ids in the marker).
-Only the repo's traffic cop uses it, and only on a PR `ubicloud_pr` accepts (below). The cop ends the merge command with a real shell comment (not a quoted string, not an argument), either trailing or on its own second line:
+Only the repo's project manager (PM) uses it, and only on a PR `ubicloud_pr` accepts (below). The PM ends the merge command with a real shell comment (not a quoted string, not an argument), either trailing or on its own second line:
 
 ```
 gh pr merge <n> -R <owner>/<repo> --squash --match-head-commit <sha> # not-green-ok: ask#463 8013193245 8016600761 <sha>
@@ -256,7 +256,7 @@ a lookup that failed, an earlier attempt that ran steps, no billing annotation):
 pass its normal rule. A waived check that a ruleset requires counts as satisfied; a required check that is missing still blocks.
 
 Each waived check comes back as a `WAIVED billing-failed check …` line in the hook's `additionalContext` on the
-allowed merge (not plain stdout). The cop logs every line on nevar-platform-ops issue 463 and on the ACK log
+allowed merge (not plain stdout). The PM logs every line on nevar-platform-ops issue 463 and on the ACK log
 (issue 384 there), with the PR, head sha and run id.
 
 **Temporary `--admin` exception (1.10.0, widened in 1.11.0, ask#463; same marker, only while a window is open):** GitHub's
@@ -266,11 +266,11 @@ https://github.com/bernierllc/nevar-platform-ops/issues/463#issuecomment-8018266
 two scope questions to him: "You have my approval to do the needful to get this working, then to get it secure. Do what
 you need to do." (https://github.com/bernierllc/nevar-platform-ops/issues/463#issuecomment-8019777559, comment id
 8019777559). That comment names neither question and picks no option. 1.11.0 follows the narrow reading Platform Ops and
-the Program Cop recorded, which is theirs and not Matt's words: the same scoped procedure for the remaining repos'
+the program manager (PgM) recorded, which is theirs and not Matt's words: the same scoped procedure for the remaining repos'
 `ci/ubicloud-runners` PRs into `staging` (and `nevar-plan` #178; 1.11.5 adds the `ci/hub-runner-revendor` PRs into `staging`), one per window. Not main promotions, and not a
 widened waiver for a real non-billing failure (`mbernier.com` #348's Dependency Vulnerability Scan stays a block).
 Platform Ops opens each
-window (one bypass actor, at most 15 minutes) and the repo's traffic cop merges inside it. The merge is one
+window (one bypass actor, at most 15 minutes) and the repo's project manager (PM) merges inside it. The merge is one
 stand-alone command, with the marker in a comment (its own line or trailing):
 
 ```
@@ -297,17 +297,17 @@ same `--admin` block naming the missing condition (an all-green PR, or a window,
   `never`, `always`, `exempt`, anything else and any failed or cut-short read mean closed.
 
 `--auto` stays blocked (so does `--admin` with `--disable-auto`), the merge must still be alone in its command, and the
-pin and live-head rules are unchanged. Scope: `--admin` skips everything the open window lets the cop's token
+pin and live-head rules are unchanged. Scope: `--admin` skips everything the open window lets the PM's token
 bypass, including the ruleset's `pull_request` rule (approvals, conversation resolution), not only the waived billing
 check. The guard enforces required status checks and reads one ruleset, so review and thread state rest on the
-required Review Gate check and the traffic cop's live recheck before the merge. Any other rule type in the pinned
+required Review Gate check and the project manager's live recheck before the merge. Any other rule type in the pinned
 ruleset (`workflows`, `code_scanning`, `required_deployments`) is skipped the same way and is not read, so whoever
 opens a window checks the ruleset's rule types first.
-Each allowed use adds an `ADMIN merge (--admin) …` line to the hook's `additionalContext`; the cop logs it on issue 463.
+Each allowed use adds an `ADMIN merge (--admin) …` line to the hook's `additionalContext`; the PM logs it on issue 463.
 
 Expiry (1.11.0): the waiver and the `--admin` exception stop working after `NOT_GREEN_UNTIL`, 2026-12-31 (UTC, inclusive).
-After that date a merge that carries the marker is blocked with a message naming the retirement owner (the AEC traffic
-cop, tracked on ask#463); drop the marker and merge the plain way, or ask the AEC cop to extend it in a new release.
+After that date a merge that carries the marker is blocked with a message naming the retirement owner (the AEC project manager
+(PM), tracked on ask#463); drop the marker and merge the plain way, or ask the AEC PM to extend it in a new release.
 
 Main-based PRs (1.11.2): the ask#463 marker also covers a PR whose base is `main`, but only when `NOT_GREEN_MAIN_PRS`
 names that (repo, PR number) at its full head sha, the PR is a `ubicloud_pr` (so it also needs its `NOT_GREEN_EXTRA_PRS`
@@ -317,29 +317,29 @@ protection reads under `--admin`, no `--auto`, one stand-alone merge call, and t
 moves its head, so the entry stops matching until a new release names the new sha. The table holds 15 PRs. 1.11.4 added the 14 held `ci/ubicloud-runners` PRs into main (tools #459, claude-skills #235,
 agency-agents #22, nevar-aec-catalog #36, neverhub #1, brain-trust-mcp #22, communitycenter #2, retrograde #3, aihelp #5,
 rondemo #6, spammer_evidence #18, review-gate-repro14 #7, symmetrical-octo-couscous-demo-repository #1, demo-repository #1),
-each at its head, per the Program Cop's ruling work:ubicloud-rollout-finish (nevar-platform-ops issue 479 comment 8055038977,
+each at its head, per the program manager's ruling work:ubicloud-rollout-finish (nevar-platform-ops issue 479 comment 8055038977,
 quoting Matt: "Let's get the rest of the runners wrapped up, moved over to ubicloud please."). The 1.11.3 entry (1.11.3
 replaced the 1.11.2 entry for #478) is `bernierllc/nevar-platform-ops` #466 at `96f76f49e34a4fcc893654ce198a7b08344842f0`
 (head branch `ci/ubicloud-runners`, which carries the review-gate 5.4.1 re-vendor that main needs before any agent merge
-there passes review-gate's vendored-skill check), named in the Program Cop's ruling at nevar-platform-ops issue 384
+there passes review-gate's vendored-skill check), named in the program manager's ruling at nevar-platform-ops issue 384
 comment 8050713584, which quotes Matt on #478: "For #478, the nevar service template - we are a go on moving that
 forward. Do the needful to keep that moving forward." #478 itself is not named: after #466 lands it syncs main and
-merges on green checks with no marker. The marker's reason text is unchanged, so a cop's existing marker still works; the
+merges on green checks with no marker. The marker's reason text is unchanged, so a PM's existing marker still works; the
 Matt-words source is that comment, recorded here and in the guard source, not in the marker. Every other main-based PR
-(for example nevar-aec-catalog #37) stays outside until the Program Cop posts a new comment
+(for example nevar-aec-catalog #37) stays outside until the program manager (PgM) posts a new comment
 naming it with Matt's words and a new release adds it. A named PR is a feature PR, not a promotion, so it merges with
 `--squash` and the promotion freshness check (merge-commit merges into `main`) does not apply.
 
 Staging-only head branch (1.11.5): `NOT_GREEN_STAGING_BRANCHES` adds head branch `ci/hub-runner-revendor`, covered on a
 `staging` base only. A PR with that head into `main` is never waived, even if `NOT_GREEN_MAIN_PRS` named it. Every other
 rule is unchanged: same-repo head, the billing-failure proof, exactly one ruleset on staging under `--admin`, the marker
-sha equal to the live head, no `--auto`, and the 2026-12-31 expiry. Basis: the Program Cop's ruling work:hub-runner-revendor
+sha equal to the live head, no `--auto`, and the 2026-12-31 expiry. Basis: the program manager's ruling work:hub-runner-revendor
 (nevar-platform-ops issue 479 comment 8059504641), which reads Matt's "You are approved to do what you need to do to get the
 repos working on ubicloud" and "roll this out to all the repos" as covering these PRs and logs that reading as owed to
 Matt; the branch is not named in Matt's own words. The branch match is exact: `-v2`, a prefix, a suffix, a case change and
 another org are all refused.
 
-Retirement (owner: the AEC traffic cop, tracked on ask#463): once the ask#463 PRs have merged, delete `NOT_GREEN_UNTIL`, `NOT_GREEN_MAIN_PRS`,
+Retirement (owner: the AEC project manager (PM), tracked on ask#463): once the ask#463 PRs have merged, delete `NOT_GREEN_UNTIL`, `NOT_GREEN_MAIN_PRS`,
 `waiver_expired`, their marker check at the merge call site and the expiry tests, plus `NOT_GREEN_ORG`,
 `NOT_GREEN_BRANCH`, `NOT_GREEN_STAGING_BRANCHES`, `NOT_GREEN_EXTRA_PRS`, `ubicloud_pr`,
 `NOT_GREEN_REASON`, `NOT_GREEN_BASE`, `BILLING_ANNOTATION`, `waiver_sha`, `waiver_applies`, `billing_failure`,
@@ -352,10 +352,10 @@ unconditional `--admin` block. A merged PR cannot be merged again, so until then
 
 **Temporary doctor-only waiver (1.11.1; a second path, apart from the ask#463 waiver and never `--admin`):** the hosted
 review-gate `doctor` check is red on the GitHub Actions billing stop and is not a required check, yet a repo with no
-`.github/required-checks.json` requires every check green, so a red `doctor` blocks the merge. Matt's answer, relayed by the Program Cop
-and not read by the AEC cop: "Yes, doctor only (Recommended)", to "Allow a not-green waiver for ONE check only: the
+`.github/required-checks.json` requires every check green, so a red `doctor` blocks the merge. Matt's answer, relayed by the program manager (PgM)
+and not read by the AEC PM: "Yes, doctor only (Recommended)", to "Allow a not-green waiver for ONE check only: the
 hosted, non-required review-gate `doctor` check, which is red on the GitHub Actions billing stop? No --admin, no other
-red check waived, the repo's traffic cop merges with --match-head-commit, and only for these PRs at their shas".
+red check waived, the repo's project manager (PM) merges with --match-head-commit, and only for these PRs at their shas".
 Thread: [Platform Ops Agent](t3-thread://v2/1c0b8f40-397d-471a-b754-95f25be35d88/mcp:launch:9eebc4ffcf9961cdfeab6912a664bdc48360b24a2470245f26c5ac7715e3e09b).
 The marker goes in a comment (its own line or trailing) of the one stand-alone merge call:
 
@@ -363,12 +363,12 @@ The marker goes in a comment (its own line or trailing) of the one stand-alone m
 gh pr merge <n> -R <owner>/<repo> --squash --match-head-commit <sha> # not-green-ok: doctor-only <sha>
 ```
 
-- the table `DOCTOR_WAIVER_PRS` names exactly six (repo, number) pairs, each with its full head sha, as the Program Cop gave them (nevar-validator #8 and nevar.io #410
-  were approved "once their repinned heads are green", a condition the guard cannot check: the merging cop must see
+- the table `DOCTOR_WAIVER_PRS` names exactly six (repo, number) pairs, each with its full head sha, as the program manager (PgM) gave them (nevar-validator #8 and nevar.io #410
+  were approved "once their repinned heads are green", a condition the guard cannot check: the merging PM must see
   every other check green on that head first):
   nevar-mail #1430 `89fc888e`, #1379 `b67d082d`, #1382 `3d199af4`; nevar-api #131 `96a53682`; nevar-validator #8
   `de1ce851`; nevar.io #410 `3dccebc0`. The marker sha, the `--match-head-commit` sha, the PR's live head and the
-  table's sha must all be equal, so a moved head (a repin, a rebase) has no waiver until the AEC cop adds a new release;
+  table's sha must all be equal, so a moved head (a repin, a rebase) has no waiver until the AEC PM adds a new release;
 - host `github.com`, base `staging`, a head branch in the PR's own repo;
 - only a check named `doctor`, a job of `.github/workflows/review-gate-doctor.yml` on `pull_request`, published by
   GitHub Actions, that carries the billing refusal exactly as the ask#463 waiver reads it (conclusion FAILURE, zero
@@ -379,8 +379,8 @@ gh pr merge <n> -R <owner>/<repo> --squash --match-head-commit <sha> # not-green
 - `--admin` and `--auto` are refused with this marker, and it never combines with the ask#463 marker;
 - the same `NOT_GREEN_UNTIL` expiry (2026-12-31, UTC inclusive) applies.
 
-Each waived check adds a `WAIVED doctor check …` line to the hook's `additionalContext`; the cop logs it on issue 463.
-Retirement (owner: the AEC traffic cop, tracked on ask#463): with the ask#463 retirement above, delete `DOCTOR_WAIVER_*`,
+Each waived check adds a `WAIVED doctor check …` line to the hook's `additionalContext`; the PM logs it on issue 463.
+Retirement (owner: the AEC project manager (PM), tracked on ask#463): with the ask#463 retirement above, delete `DOCTOR_WAIVER_*`,
 `DOCTOR_CHECK`, `DOCTOR_WORKFLOW`, `DOCTOR_EVENT`, `doctor_sha`, `doctor_applies`, `doctor_waived`, the `doctor` argument
 of `not_green` with its `doc_waived`/`base_req` lines and the `WAIVED doctor check` note, its marker wiring at the merge
 call site, the doctor-only refusals and expiry branch in `_check()`, this section and the doctor-only tests.
