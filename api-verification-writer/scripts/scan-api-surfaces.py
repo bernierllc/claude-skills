@@ -65,7 +65,7 @@ def next_methods(text: str) -> list[str]:
     code = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)  # a comment must not hide or add a method
     found = NEXT_METHOD_RE.findall(code)
     for names in REEXPORT_RE.findall(code):
-        found += [n for n in (part.split(" as ")[-1].strip() for part in names.split(",")) if n in HTTP_METHODS]
+        found += [n for n in (re.split(r"\s+as\s+", part.strip())[-1] for part in names.split(",")) if n in HTTP_METHODS]
     return list(dict.fromkeys(found))
 
 
