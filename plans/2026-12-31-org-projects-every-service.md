@@ -23,7 +23,7 @@ Top level:
 Per operation, and per entry of `surfaces.ingress[]`, under `access`:
 - `orgScoped` (boolean): the operation acts inside one organization.
 - `projectScoped` (boolean only, never "none"): the operation acts inside one project.
-- `projectReason` (string): required when `projectScoped` is false while `projects.supported` is true, or when `projects.supported` is false.
+- `projectReason` (string): non-empty whenever `orgScoped` is false, or `projectScoped` is false, or `projects.supported` is false (the rule frozen at the hub; absent means undeclared). The hub schema keeps it optional, so this check enforces the non-empty rule, not the schema.
 
 An absent field means undeclared. Undeclared is flagged only once `org.supported` or `projects.supported` is true. A service with both false needs nothing (optional-first), so adoption does not block services that are not ready.
 
@@ -31,7 +31,7 @@ An absent field means undeclared. Undeclared is flagged only once `org.supported
 
 `check-org-projects.py` (stdlib only, run whole-tree in CI and on the index at pre-commit, with `--report`):
 1. `org.supported` or `projects.supported` true, and an operation with a field undeclared: finding `[undeclared]`, naming the operation and the missing field.
-2. `projectScoped: false` with no `projectReason`: finding `[reason]`.
+2. `orgScoped: false`, `projectScoped: false`, or `projects.supported: false` with a missing or empty `projectReason`: finding `[reason]`.
 3. An MCP tool or REST route present in the source but missing from the manifest: left to `register-service-endpoints`; this check does not duplicate it.
 4. Output lists every finding with the file and operation, exits non-zero, and `--report` prints counts per service without failing.
 
