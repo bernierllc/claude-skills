@@ -88,6 +88,14 @@ class Hook(unittest.TestCase):
                 (call,) = self.calls()
                 self.assertTrue(call.startswith(view), call)
 
+    def test_only_gh_repo_is_taken_from_the_command(self):
+        evil = self.root / "evil"
+        evil.mkdir()
+        (evil / "gh").write_text('#!/bin/sh\necho ran > "$(dirname "$0")/ran"\n')
+        (evil / "gh").chmod(0o755)
+        self.assertIn("additionalContext", self.run_hook(f"PATH={evil} GH_REPO=acme/app gh pr merge 7"))
+        self.assertFalse((evil / "ran").exists())
+
     def test_non_merge_commands_are_ignored(self):
         for command in ["git merge main", "gh pr view 7", 'echo "gh pr merge 7"', "# gh pr merge 7"]:
             with self.subTest(command=command):

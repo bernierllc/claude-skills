@@ -7,7 +7,6 @@ nothing on success without a terminal, so GitHub is asked (`gh pr view`) whether
 """
 import json
 import os
-import re
 import shlex
 import subprocess
 import sys
@@ -34,7 +33,7 @@ def warn(message):
 
 
 def merge_calls(command, cwd):
-    """[(selector or None, repo or None, directory, env assignments)] for each `gh pr merge` in the command."""
+    """[(selector or None, repo or None, directory, GH_REPO env)] for each `gh pr merge` in the command."""
     lexer = shlex.shlex(command.replace("\\\n", " "), posix=True, punctuation_chars=";&|()\n")
     lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
     segments = [[]]
@@ -53,7 +52,8 @@ def merge_calls(command, cwd):
         start = next((i for i in range(len(words)) if words[i:i + 3] == ["gh", "pr", "merge"]), None)
         if start is None:
             continue
-        env = dict(w.split("=", 1) for w in words[:start] if re.match(r"[A-Za-z_]\w*=", w))
+        # Only GH_REPO: the text may be a heredoc that never ran, so its PATH etc. must not reach our subprocess.
+        env = dict(w.split("=", 1) for w in words[:start] if w.startswith("GH_REPO="))
         selector, repo, rest = None, None, iter(words[start + 3:])
         for word in rest:
             if word in ("-R", "--repo"):

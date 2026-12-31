@@ -27,6 +27,8 @@ It always exits 0 and only reads from GitHub. The `grep '^{'` in the command dro
 
 ## Install and remove
 
+Needs `aec` on `PATH` and an authenticated `gh`.
+
 ```
 aec install skill post-merge-todo
 ```
@@ -40,6 +42,8 @@ To remove it, delete the `pmt-post-merge-todo` entry from `.claude/settings.json
 - A PR number held in a shell variable (`gh pr merge "$PR"`).
 - `gh pr merge` with no PR argument when the command also leaves the branch (`--delete-branch`).
 - A command that exits non-zero after merging (Claude Code then fires `PostToolUseFailure`, not `PostToolUse`).
+
+If no list appears after a merge, `claude --debug` shows the hook's stderr.
 
 Count merges from GitHub, not from this log, when measuring how many it missed.
 
