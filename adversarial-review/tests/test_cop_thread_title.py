@@ -15,7 +15,7 @@ REPO = "claude-skills"
 # The one sentence in each skill that tells an author which thread to find.
 SENTENCES = {
     "adversarial-review": ("adversarial-review/SKILL.md", "In T3: hand the PR to"),
-    "pr-merge-flow": ("pr-merge-flow/SKILL.md", "**Hand the merge to the project manager (PM)"),
+    "pr-merge-flow": ("pr-merge-flow/SKILL.md", "**Hand the merge to the "),
 }
 # adversarial-review is always tested. pr-merge-flow is pinned in the source repo; an installed copy may sit beside
 # an older pr-merge-flow this change did not touch, so there it counts only once it carries the new title.
