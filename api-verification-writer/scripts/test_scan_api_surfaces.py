@@ -532,3 +532,17 @@ if __name__ == "__main__":
     for t in tests:
         t()
     print(f"ok — {len(tests)} tests passed")
+
+
+def test_same_file_const_path_is_resolved_and_unsafe_ones_are_reported():
+    def run(src):
+        findings: list[dict] = []
+        return sas.express_routes(src, findings, "a.ts"), [f["kind"] for f in findings]
+
+    ok = "const H = '/v1/x/healthz';\napp.get(H, async () => 1);\napp.route({ method: 'GET', url: H, handler })\n"
+    assert run(ok) == ([("get", "/v1/x/healthz"), ("GET", "/v1/x/healthz")], [])
+    assert run("const H = '/a' as const;\napp.get(H, h)\n") == ([("get", "/a")], [])
+    # shadowed twice, extended by an operator, or declared elsewhere: never guess a path
+    assert run("const H = '/a';\nfunction f() { const H = '/b'; }\napp.get(H, h)\n") == ([], ["unparsed-route-call"])
+    assert run("const H = '/a' + id;\napp.get(H, h)\n") == ([], ["unparsed-route-call"])
+    assert run("import { H } from './p';\napp.get(H, h)\n") == ([], ["unparsed-route-call"])
