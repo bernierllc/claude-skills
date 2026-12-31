@@ -5,8 +5,9 @@ When the hook can read the call, blocks a non-GET/HEAD `gh api` call whose path 
   repos/<o>/<r>/environments/<name>[/...]      (except PUT/DELETE of .../secrets/<NAME>)
   repos/<o>/<r>/rulesets[/...]
   repos/<o>/<r>/branches/<b>/protection[/...]
-  orgs/... and organizations/<id>/...          (all org objects, rulesets included)
-  enterprises/...                              (all enterprise objects, rulesets included)
+  orgs/... and organizations/<id>/...          (every path under these roots, rulesets included)
+  enterprises/...                              (every path under this root, rulesets included)
+(Other organization and enterprise roots, teams/, scim/, admin/ and enterprise/, are not protected.)
 plus `gh api graphql` mutations naming branch protection, rulesets or environments, a repository PATCH that sets
 `default_branch` (or whose body cannot be inspected), and `gh repo edit --default-branch`. When the hook can
 read the call, direct `curl` and `wget` writes are refused for the same objects: any write to a ruleset path, a
@@ -40,7 +41,7 @@ can read the call, it blocks a write whose endpoint is built at run time or is n
 segments, //), a split word near a protected path, a gh subcommand built at run time, and xargs/eval/exec/source
 near `api`.
 
-Scope: this guard catches honest and accidental protected writes only. Obfuscated spellings (ANSI-C quoting,
+Scope: this guard is aimed at honest and accidental protected writes only, and some get past (SKILL.md "Known limits"). Obfuscated spellings (ANSI-C quoting,
 ${IFS} standing in for whitespace, commands built at run time, a script or another client holding a credential with
 administration rights) are OUT OF SCOPE: the real control there is credential permissions. A text parser over shell
 input is not an access control; the hook is a guard rail for the agent's own shell.
@@ -604,7 +605,7 @@ def resolve_binary(configured, system):
 
 def load_config():
     """-> (config dict, None) or (None, reason). Off by default: a missing, untrusted, unreadable or malformed
-    installation file refuses every create."""
+    installation file means no create the hook reads is allowed."""
     if not os.path.isfile(CONFIG_PATH):
         return None, f"no installation file at {CONFIG_PATH}; ruleset creation is off"
     why = untrusted_reason(CONFIG_PATH)

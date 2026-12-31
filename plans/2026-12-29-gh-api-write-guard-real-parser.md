@@ -4,7 +4,7 @@ Status: planned. The per-command judging it describes was never merged (see Outc
 
 ## What happened
 
-The guard judges each command on a line and, after the line writes a file, refuses unless every other command is a known plain reader. Seven adversarial review rounds each found a program in the reader list that can run text or a file.
+The guard judges each command on a line and, after the line writes a file, refuses unless every other command is a known plain reader. Adversarial review rounds 3 to 7 each found a program in the reader list that can run text or a file.
 
 | Round | Finding |
 |---|---|
