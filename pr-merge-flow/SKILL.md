@@ -1,7 +1,7 @@
 ---
 name: pr-merge-flow
 description: Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's project manager (PM) (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.
-version: 1.11.13
+version: 1.11.14
 author: Bernier LLC
 ---
 
@@ -256,8 +256,8 @@ a lookup that failed, an earlier attempt that ran steps, no billing annotation):
 pass its normal rule. A waived check that a ruleset requires counts as satisfied; a required check that is missing still blocks.
 
 Each waived check comes back as a `WAIVED billing-failed check …` line in the hook's `additionalContext` on the
-allowed merge (not plain stdout). The PM logs every line on nevar-platform-ops issue 463 and on the ACK log
-(issue 384 there), with the PR, head sha and run id.
+allowed merge (not plain stdout). The PM logs every line on the waiver's tracking issue and on the ACK log,
+with the PR, head sha and run id.
 
 **Temporary `--admin` exception (1.10.0, widened in 1.11.0, ask#463; same marker, only while a window is open):** GitHub's
 `gh pr merge` is refused under a `pull_request`-mode ruleset bypass unless it carries `--admin`. Matt decided
@@ -306,17 +306,15 @@ opens a window checks the ruleset's rule types first.
 Each allowed use adds an `ADMIN merge (--admin) …` line to the hook's `additionalContext`; the PM logs it on issue 463.
 
 Expiry (1.11.0): the waiver and the `--admin` exception stop working after `NOT_GREEN_UNTIL`, 2026-12-31 (UTC, inclusive).
-After that date a merge that carries the marker is blocked with a message naming the retirement owner (the AEC project manager
-(PM), tracked on ask#463); drop the marker and merge the plain way, or ask the AEC PM to extend it in a new release.
+After that date a merge that carries the marker is blocked with a message naming the retirement owner (the waiver's owner, the
+repo's project manager (PM)); drop the marker and merge the plain way, or ask the PM to extend it in a new release.
 
 Main-based PRs (1.11.2): the ask#463 marker also covers a PR whose base is `main`, but only when `NOT_GREEN_MAIN_PRS`
 names that (repo, PR number) at its full head sha, the PR is a `ubicloud_pr` (so it also needs its `NOT_GREEN_EXTRA_PRS`
 entry when its head is not `ci/ubicloud-runners`; a `ci/hub-runner-revendor` head is never waived on `main`), and the marker sha, the `--match-head-commit` sha and the live head all
 equal it. Every other rule above is unchanged: the same-repo head, the billing-failure proof, the live ruleset and classic
 protection reads under `--admin`, no `--auto`, one stand-alone merge call, and the 2026-12-31 expiry. A push to the PR
-moves its head, so the entry stops matching until a new release names the new sha. The table holds 15 PRs. 1.11.4 added the 14 held `ci/ubicloud-runners` PRs into main (tools #459, claude-skills #235,
-agency-agents #22, nevar-aec-catalog #36, neverhub #1, brain-trust-mcp #22, communitycenter #2, retrograde #3, aihelp #5,
-rondemo #6, spammer_evidence #18, review-gate-repro14 #7, symmetrical-octo-couscous-demo-repository #1, demo-repository #1),
+moves its head, so the entry stops matching until a new release names the new sha. The table holds 15 PRs. 1.11.4 added the 14 held `ci/ubicloud-runners` PRs into main (the held PRs, one entry each),
 each at its head, per the program manager's ruling work:ubicloud-rollout-finish (nevar-platform-ops issue 479 comment 8055038977,
 quoting Matt: "Let's get the rest of the runners wrapped up, moved over to ubicloud please."). The 1.11.3 entry (1.11.3
 replaced the 1.11.2 entry for #478) is `bernierllc/nevar-platform-ops` #466 at `96f76f49e34a4fcc893654ce198a7b08344842f0`
@@ -339,7 +337,7 @@ repos working on ubicloud" and "roll this out to all the repos" as covering thes
 Matt; the branch is not named in Matt's own words. The branch match is exact: `-v2`, a prefix, a suffix, a case change and
 another org are all refused.
 
-Retirement (owner: the AEC project manager (PM), tracked on ask#463): once the ask#463 PRs have merged, delete `NOT_GREEN_UNTIL`, `NOT_GREEN_MAIN_PRS`,
+Retirement (owner: the waiver's owner, the repo's project manager (PM)): once the ask#463 PRs have merged, delete `NOT_GREEN_UNTIL`, `NOT_GREEN_MAIN_PRS`,
 `waiver_expired`, their marker check at the merge call site and the expiry tests, plus `NOT_GREEN_ORG`,
 `NOT_GREEN_BRANCH`, `NOT_GREEN_STAGING_BRANCHES`, `NOT_GREEN_EXTRA_PRS`, `ubicloud_pr`,
 `NOT_GREEN_REASON`, `NOT_GREEN_BASE`, `BILLING_ANNOTATION`, `waiver_sha`, `waiver_applies`, `billing_failure`,
@@ -353,7 +351,7 @@ unconditional `--admin` block. A merged PR cannot be merged again, so until then
 **Temporary doctor-only waiver (1.11.1; a second path, apart from the ask#463 waiver and never `--admin`):** the hosted
 review-gate `doctor` check is red on the GitHub Actions billing stop and is not a required check, yet a repo with no
 `.github/required-checks.json` requires every check green, so a red `doctor` blocks the merge. Matt's answer, relayed by the program manager (PgM)
-and not read by the AEC PM: "Yes, doctor only (Recommended)", to "Allow a not-green waiver for ONE check only: the
+and not read by the project manager (PM): "Yes, doctor only (Recommended)", to "Allow a not-green waiver for ONE check only: the
 hosted, non-required review-gate `doctor` check, which is red on the GitHub Actions billing stop? No --admin, no other
 red check waived, the repo's traffic cop merges with --match-head-commit, and only for these PRs at their shas".
 Thread: [Platform Ops Agent](t3-thread://v2/1c0b8f40-397d-471a-b754-95f25be35d88/mcp:launch:9eebc4ffcf9961cdfeab6912a664bdc48360b24a2470245f26c5ac7715e3e09b).
@@ -368,7 +366,7 @@ gh pr merge <n> -R <owner>/<repo> --squash --match-head-commit <sha> # not-green
   every other check green on that head first):
   nevar-mail #1430 `89fc888e`, #1379 `b67d082d`, #1382 `3d199af4`; nevar-api #131 `96a53682`; nevar-validator #8
   `de1ce851`; nevar.io #410 `3dccebc0`. The marker sha, the `--match-head-commit` sha, the PR's live head and the
-  table's sha must all be equal, so a moved head (a repin, a rebase) has no waiver until the AEC PM adds a new release;
+  table's sha must all be equal, so a moved head (a repin, a rebase) has no waiver until the PM adds a new release;
 - host `github.com`, base `staging`, a head branch in the PR's own repo;
 - only a check named `doctor`, a job of `.github/workflows/review-gate-doctor.yml` on `pull_request`, published by
   GitHub Actions, that carries the billing refusal exactly as the ask#463 waiver reads it (conclusion FAILURE, zero
@@ -380,7 +378,7 @@ gh pr merge <n> -R <owner>/<repo> --squash --match-head-commit <sha> # not-green
 - the same `NOT_GREEN_UNTIL` expiry (2026-12-31, UTC inclusive) applies.
 
 Each waived check adds a `WAIVED doctor check …` line to the hook's `additionalContext`; the PM logs it on issue 463.
-Retirement (owner: the AEC project manager (PM), tracked on ask#463): with the ask#463 retirement above, delete `DOCTOR_WAIVER_*`,
+Retirement (owner: the waiver's owner, the repo's project manager (PM)): with the ask#463 retirement above, delete `DOCTOR_WAIVER_*`,
 `DOCTOR_CHECK`, `DOCTOR_WORKFLOW`, `DOCTOR_EVENT`, `doctor_sha`, `doctor_applies`, `doctor_waived`, the `doctor` argument
 of `not_green` with its `doc_waived`/`base_req` lines and the `WAIVED doctor check` note, its marker wiring at the merge
 call site, the doctor-only refusals and expiry branch in `_check()`, this section and the doctor-only tests.
