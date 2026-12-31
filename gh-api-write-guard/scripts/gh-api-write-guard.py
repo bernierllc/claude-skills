@@ -7,10 +7,11 @@ When the hook can read the call, blocks a non-GET/HEAD `gh api` call whose path 
   repos/<o>/<r>/branches/<b>/protection[/...]
   orgs/... and organizations/<id>/...          (all org objects, rulesets included)
 plus `gh api graphql` mutations naming branch protection, rulesets or environments, a repository PATCH that sets
-`default_branch` (or whose body cannot be inspected), and `gh repo edit --default-branch`. Direct `curl` and `wget`
-writes are refused for the same objects: any write to a ruleset path, a GraphQL mutation or opaque GraphQL body,
-and a repository write that sets `default_branch` or has a body the hook cannot read. A `gh alias` definition that
-could later make a protected write is refused when it is set.
+`default_branch` (or whose body cannot be inspected), and `gh repo edit --default-branch`. When the hook can
+read the call, direct `curl` and `wget` writes are refused for the same objects: any write to a ruleset path, a
+GraphQL mutation or opaque GraphQL body, and a repository write that sets `default_branch` or has a body the hook
+cannot read. When the hook can read the call, a `gh alias` definition that could later make a protected write is
+refused when it is set. SKILL.md lists the limits of both.
 
 PUT, PATCH and DELETE of an existing ruleset are refused through gh api, curl and wget when the hook can read the
 call; SKILL.md lists the shell forms that get past it. The one write that can pass is CREATING a ruleset, and it is OFF BY DEFAULT: it
