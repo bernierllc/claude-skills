@@ -361,6 +361,11 @@ def test_next_export_scan_is_linear_and_skips_string_text():
     assert nm('const s = "x; export function GET() {}";\n') == []
     assert nm("const s = 'a } export { POST }';\n") == []
     assert nm('const s = `x; export async function PUT() {}`;\n') == []
+    assert nm('const s = "x} export { POST }";\n') == []
+    assert nm('const s = "x */ export function PUT() {}";\n') == []
+    assert nm("export {" + "/*" * 50 + "\n") == []
+    # KNOWN LIMIT (see the shortcut comment): no quote precedes it, so a regex literal still invents a route
+    assert nm("const r = /; export function GET()/;\n") == ["GET"]
     # a closed string, an escaped quote and an apostrophe in a closed block comment do not hide a real export
     assert nm('const s = "a"; export async function GET() {}\n') == ["GET"]
     assert nm('const s = "a\\"b"; export async function POST() {}\n') == ["POST"]
