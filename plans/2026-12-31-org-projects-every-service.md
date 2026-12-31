@@ -30,17 +30,18 @@ An absent field means undeclared. Undeclared is flagged only once `org.supported
 ## The check
 
 `check-org-projects.py` (stdlib only, run whole-tree in CI and on the index at pre-commit, with `--report`):
-1. `org.supported` or `projects.supported` true, and an operation with a field undeclared: finding `[undeclared]`, naming the operation and the missing field.
+0. A manifest with `org.supported` or `projects.supported` absent: inventory line `[not-declared]` naming the service and the missing top-level field. It is non-blocking in every mode and is what lets the report name every service still undeclared.
+1. `org.supported` or `projects.supported` true, and an operation with a field undeclared: finding `[undeclared]`, naming the operation and the missing field. Blocking.
 2. `orgScoped: false`, `projectScoped: false`, or `projects.supported: false` with a missing or empty `projectReason`: finding `[reason]`.
 3. An MCP tool or REST route present in the source but missing from the manifest: left to `register-service-endpoints`; this check does not duplicate it.
-4. Output lists every finding with the file and operation, exits non-zero, and `--report` prints counts per service without failing.
+4. Two modes. Default (CI and pre-commit): lists every finding with the file and operation and exits non-zero only for blocking findings (`[undeclared]`, `[reason]`), which exist only for services that opted in; `[not-declared]` never fails. `--report`: prints counts per service, including `[not-declared]`, and always exits zero. While no service has opted in, the default mode cannot fail, so landing it is report-only in effect; a service leaves that state by setting its flags, with no later switch to schedule.
 
 Tests: a real manifest fixture per rule (pass and fail), and a mutation test that deletes one field at a time and expects exactly one finding.
 
 ## Rollout
 
 1. The template PM lands the fields in ServiceManifest revision 18 and the template stub (their date).
-2. This repo lands the check in report-only mode and a skill paragraph that says "declare org and project scope".
+2. This repo lands the check in its default mode (blocking only for opted-in services, so non-failing until the first opt-in) and a skill paragraph that says "declare org and project scope".
 3. Each service PM sets `org.supported` and `projects.supported` true when ready; the check becomes blocking for that service from that moment.
 4. The program manager tracks the count of services with both true.
 
@@ -54,5 +55,5 @@ Each date answers: effort, wait, what blocks earlier, earliest.
 ## Done when
 
 1. Plan merged and the ROADMAP entry added.
-2. The check runs in CI in report-only mode and its tests pass, including the mutation test.
-3. The first report names every service still undeclared.
+2. The check runs in CI in its default mode and its tests pass, including the mutation test and a fixture where an opted-in service fails and a not-declared service does not.
+3. The first `--report` names every service still undeclared, through `[not-declared]`.
