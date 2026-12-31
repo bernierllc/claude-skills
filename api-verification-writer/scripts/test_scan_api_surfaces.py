@@ -343,6 +343,8 @@ def test_next_export_after_tokens_on_same_line_and_type_specifiers():
     assert nm("export { type Foo as GET };\n") == []
     assert nm("export { type as as GET };\n") == []
     assert nm("export { type GET, POST };\n") == ["POST"]
+    assert nm("export { type };\n") == []
+    assert nm("export { type, GET };\n") == ["GET"]
 
 
 if __name__ == "__main__":
