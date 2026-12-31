@@ -29,6 +29,8 @@ text is what the agent sees.
 6. No Codex mention in a posted comment (`gh pr comment`, `gh issue comment`, `gh pr review`,
    `gh api` fields or `--input`): it spends the repo owner's Codex quota. Later heads get a fallback review and attestation.
    Override only on the repo owner's explicit ask: a `# codex-review-ok: <reason>` comment.
+7. No `--edit-last` / `--delete-last` on `gh issue comment` or `gh pr comment`: agents share one login, so
+   "my last comment" can be another agent's, and it gets overwritten or deleted. Post a new comment.
 
 Every tool call passes through here, so non-Bash input exits at once.
 """
@@ -662,6 +664,27 @@ def draft_violation(cmd):
         if pr[0] == "create" and flag_on(argv, ("--draft", "-d")):
             return True
         if pr[0] == "ready" and flag_on(argv, ("--undo",)):
+            return True
+    return False
+
+
+def flag_words(argv):
+    """argv without the separate values of gh flags, so a body of `--edit-last` is not read as the flag."""
+    words = iter(argv)
+    for a in words:
+        yield a
+        takes_next = a in GH_VALUE_FLAGS or a == "--attach"
+        if re.fullmatch(r"-[A-Za-z]{2,}", a):  # a cluster such as -eb: its last letter takes the next word
+            takes_next = next((i for i in range(1, len(a)) if "-" + a[i] in GH_VALUE_FLAGS), 0) == len(a) - 1
+        if takes_next:
+            next(words, None)
+
+
+def changes_last_comment(cmd):
+    for argv in segments(cmd):
+        words = gh_words(argv)
+        if (words and words[0][:2] in (["issue", "comment"], ["pr", "comment"])
+                and flag_on(flag_words(argv), ("--edit-last", "--delete-last"))):
             return True
     return False
 
@@ -1712,6 +1735,10 @@ def _check(cmd, cwd, notes=None):
     if polls(cmd):
         return ("Blocked: never poll: run `gh pr checks <n> --watch --fail-fast` in the background "
                 "and let the harness wake you.")
+    if changes_last_comment(cmd):
+        return ("Blocked: `--edit-last` / `--delete-last` act on the last comment of the shared login, which can be "
+                "another agent's, and overwrite or delete it. Post a new comment instead: drop the flag (and "
+                "`--create-if-none` / `--yes`).")
     if (codex_mention_post(cmd, cwd) or codex_mention_post(raw, cwd)) and not has_override(cmd, "codex-review-ok"):
         return ("Blocked: this comment mentions the Codex bot, which starts a Codex review on the repo owner's quota. "
                 "Codex reviews a PR's first head only. For a later head, run a fallback reviewer and add "

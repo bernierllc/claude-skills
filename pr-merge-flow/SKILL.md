@@ -1,7 +1,7 @@
 ---
 name: pr-merge-flow
 description: Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's project manager (PM) (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.
-version: 1.11.17
+version: 1.12.0
 author: Bernier LLC
 ---
 
@@ -82,6 +82,8 @@ hooks dormant). It blocks:
   into `main` is refused. Squash and rebase merges, and merges into any other base, are not
   routed through it (1.7.0; aec `plans/2026-11-16-unforgeable-required-checks.md`, S2b step 3). The script runs
   from this skill's install dir, never from the checkout, which the PR controls;
+- `--edit-last` and `--delete-last` on `gh issue comment` and `gh pr comment`: agents share one GitHub login, so the
+  "last comment" can be another agent's, and it gets overwritten or deleted. Post a new comment instead (1.12.0);
 - a posted comment that mentions the Codex bot (the at-sign followed by `codex`, any case): `gh pr comment`,
   `gh issue comment`, `gh pr review`, and a `gh api` call whose `-f`/`-F`/`--field`/`--raw-field` value or
   `--input` file holds it (1.5.0). Each mention starts a Codex review on the repo owner's quota; Codex reviews a PR's
