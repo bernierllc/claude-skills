@@ -635,7 +635,7 @@ def merge_alone(cmd):
     shortcut: only a merge the parser recognises reaches this check. A `gh` or `merge` spelled with `$'...'` or
     `$"..."` quoting (`$'\\x67h' pr merge`), or built at run time (`g[h]`, `g?`, `$G`, eval), is not recognised,
     so none of the merge checks run on it, the same as main 1.6.6. The fix is the shared tokenizer:
-    plans/2026-12-06-pr-guard-quoting-scanner.md (aec cop ruling, ops#218 comment 7469958977)."""
+    plans/2026-12-06-pr-guard-quoting-scanner.md (AEC PM ruling, ops#218 comment 7469958977)."""
     code = strip_comments_and_heredocs(cmd)
     if ANSI in code:
         return False
@@ -1086,8 +1086,8 @@ NOT_GREEN_UNTIL = datetime.date(2026, 12, 31)  # last UTC day the waiver and the
 # 1.11.2: PRs whose base is main, each named at one head sha, and only those. A main-based PR is outside the staging
 # pattern above, so it is covered only when (repo, PR number) is a key here and its live head equals the value.
 # 1.11.3: the one entry is nevar-platform-ops #466 (ci/ubicloud-runners into main, which carries the review-gate 5.4.1
-# re-vendor that main needs before any agent merge there passes review-gate's vendored-skill check). Basis: the Program
-# Cop's ruling at nevar-platform-ops issue 384 comment 8050713584, quoting Matt on #478: "For #478, the nevar service
+# re-vendor that main needs before any agent merge there passes review-gate's vendored-skill check). Basis: the program
+# manager's ruling at nevar-platform-ops issue 384 comment 8050713584, quoting Matt on #478: "For #478, the nevar service
 # template - we are a go on moving that forward. Do the needful to keep that moving forward." (her reading: the prerequisite
 # is the needful). #478 itself is no longer named: after #466 lands it syncs main and merges on green checks, no marker.
 # 1.11.4: the 14 held main-based ci/ubicloud-runners PRs, each at its head as of 2026-12-25 03:48Z. Basis: the program manager's
@@ -1769,12 +1769,12 @@ def _check(cmd, cwd, notes=None):
         marker = waiver_sha(cmd)
         if marker and waiver_expired():
             return (f"Blocked: the ask#463 not-green-ok waiver and --admin exception expired after {NOT_GREEN_UNTIL} (UTC). "
-                    "Its retirement is owned by the AEC project manager (PM) (tracked on ask#463): drop the marker and merge the "
+                    "Its retirement is owned by the AEC project manager, PM (tracked on ask#463): drop the marker and merge the "
                     "plain way, or ask the AEC PM to extend it in a new pr-merge-flow release.")
         doc_marker = doctor_sha(cmd)
         if doc_marker and waiver_expired():
             return (f"Blocked: the doctor-only not-green-ok waiver expired after {NOT_GREEN_UNTIL} (UTC). Its retirement "
-                    "is owned by the AEC project manager (PM) (tracked on ask#463): drop the marker and merge the plain way, or "
+                    "is owned by the AEC project manager, PM (tracked on ask#463): drop the marker and merge the plain way, or "
                     "ask the AEC PM to extend it in a new pr-merge-flow release.")
         why = not_green(ref, repo, d, kept, seen, marker if heads[-1] == marker else None,
                         admin=flag_on(toks, ("--admin",)), doctor=doc_marker if heads[-1] == doc_marker else None)

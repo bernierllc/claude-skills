@@ -1,12 +1,12 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-31T08:46:40.716637+00:00",
+  "generatedAt": "2026-12-31T08:49:35.074367+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.1.2",
       "description": "Run the adversarial PR review loop with Codex-first spend and inline line-item PR comments. Use whenever you open or push a PR, say a PR is ready, hand work to a project manager (PM), need a code review, or fall through reviewers after Codex/Cursor quota failures. Prefer this skill over remembering review order from AGENTS.md prose.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:9ecba86605f8e0f7990b6ebc277537aba746b47dc22e22f722eccf0d160de2a6"
+      "contentDigest": "sha256:0b2d8852f880e8bc16aa094c7f1507b30a641b12fc83ae8f5da140369511ec2a"
     },
     "algorithmic-art": {
       "version": "1.2.0",
@@ -212,7 +212,7 @@
       "version": "1.11.9",
       "description": "Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's project manager (PM) (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:d9451c8517041b1ac0ec8a852e7c9530239da7faa77b91fbeee228831b47cb44"
+      "contentDigest": "sha256:0392128b7cd741ff7c0b2a83041f9f4519e17070800d3ce25844e86500c35983"
     },
     "prompter": {
       "version": "1.6.0",

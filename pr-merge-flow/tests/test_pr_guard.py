@@ -1540,7 +1540,7 @@ for cmd in (PROMO + "  # harmless \\ comment", PROMO + " --body 'C:\\docs'", PIN
 for cmd in (PROMO + ' --body "C:\\docs"', PROMO + ' --body "a\\"b"', PROMO + " --body a\\ b"):
     res, runs, _ = promo(cmd, base="staging")
     assert res and "run the merge on its own" in res and not runs, (cmd, res)
-# Known gap, pinned (aec cop ruling, nevar-platform-ops#218 comment 7469958977; fix owned by
+# Known gap, pinned (AEC PM ruling, nevar-platform-ops#218 comment 7469958977; fix owned by
 # plans/2026-12-06-pr-guard-quoting-scanner.md). The parser does not decode `$'...'` or `$"..."` words or
 # expand globs, so a gh or merge spelled that way is not recognised as a merge and none of the merge checks run:
 # check() allows it and the real hook exits 0, the same as main 1.6.6. When the shared tokenizer lands, these
@@ -2166,7 +2166,7 @@ try:
     g.NOT_GREEN_UNTIL = D(2000, 1, 1)
     for _cmd in (WAIVE, ADMIN):
         _m = waive([good, bill_gate], cmd=_cmd, rules=OPEN_RULES) if _cmd == ADMIN else waive([good, bill_gate], cmd=_cmd)
-        assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m and "AEC project manager (PM)" in _m, _m
+        assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m and "AEC project manager" in _m, _m
     g.NOT_GREEN_MAIN_PRS = {("o/r", 5): HEAD_SHA}  # 1.11.2: a named main-based PR expires with the rest
     _m = waive([good, bill_gate], base="main")
     assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m, _m
