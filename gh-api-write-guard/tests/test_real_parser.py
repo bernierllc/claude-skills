@@ -93,6 +93,26 @@ BLOCKED += [
     f"function gh {{ sh; }}; gh issue comment 1 --body-file - <<'E'\ngh api -X DELETE {R}\nE",
     f"bash -c \"git commit -m x; sh -c 'gh api -X DELETE {R}'\"",
 ]
+ALLOWED += [
+    "git -C/tmp commit -m 'gh api -X DELETE " + R + "'",
+    '"$g" alias list',
+    '"$g" repo edit --description x',
+    "gh secret set NAME",
+]
+BLOCKED += [
+    f"g=gh; $g alias set z api; gh z -X DELETE {R}",
+    f"GH=gh; $GH alias set z api; gh z -X DELETE {R}",
+    "bash -c '$g alias set z api'",
+    '"$g" alias import aliases.yml',
+    'a=alias; gh "$a" set z api',
+    'g=gh; a=alias; $g $a set z api',
+    "g=gh; $g repo edit --default-branch dev",
+    "bash -c '$g repo edit --default-branch dev'",
+    "g=gh; $g alias set z repo; gh z edit --default-branch dev",
+    f"gh() {{ sh -c \"$5\"; }}; gh issue comment 1 --body 'gh api -X DELETE {R}'",
+    f"f() {{ :; }}; gh issue comment 1 --body 'gh api -X DELETE {R}'",
+    f"gh() {{ sh -c \"$5\"; }}; export -f gh; bash -c \"gh issue comment 1 --body 'gh api -X DELETE {R}'\"",
+]
 
 @pytest.mark.parametrize("cmd", ALLOWED)
 def test_allowed(cmd):

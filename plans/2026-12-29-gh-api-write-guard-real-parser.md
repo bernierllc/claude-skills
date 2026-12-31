@@ -51,3 +51,5 @@ False positives, decided from the parsed command: a quoted `*`, `?` or `[` in a 
 The root cause above stands: after a line writes a file, judging still rests on a list of reader programs. A parser does not remove it. Known over-refusals that remain: `git` or `codex` after a write; a heredoc beside a protected `gh api` call in any other command. Removing the list means either an option allowlist per program or accepting write-then-run as out of scope. The second loosens the hook and needs the administrator's approval. Owner: the claude-skills project manager.
 
 Review fixes on the same release: `gh alias set` with a shell form or an expansion that can reach an api call or a repo edit, and `gh alias import`, are refused; `git commit -m` text is data like `-F -`; `git -C` and `gh -R` are read past; a line that defines a function gets no message exemption; unreadable hook input is refused.
+
+1.2.1: a computed program name counts as possibly `gh` for `alias set`/`import` and `repo edit --default-branch`; a line that defines a function gets no `gh` argument exemption; a joined `-C<dir>` is read past (git itself rejects that form).

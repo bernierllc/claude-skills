@@ -51,7 +51,7 @@ import sys
 import time
 from urllib.parse import unquote
 
-HOOK_VERSION = "1.2.0"
+HOOK_VERSION = "1.2.1"
 
 VALUE_FLAGS = {"-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "--input",
                "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"}
@@ -872,7 +872,8 @@ def _subcommand(carrier, args):
     while args:
         if args[0] in flags and len(args) > 1 and getattr(args[1], "split", False) is not True:  # a plain str has a .split method
             del args[:2]
-        elif carrier == "gh" and args[0].startswith("--repo="):
+        elif (carrier == "git" and len(args[0]) > 2 and args[0].startswith("-C") and not getattr(args[0], "dynamic", False)
+              or carrier == "gh" and args[0].startswith("--repo=")):
             del args[:1]
         else:
             break
@@ -1138,7 +1139,7 @@ def indirect_refusal(command, depth):
     return None
 
 
-def violations(cmd, depth=0):
+def violations(cmd, depth=0, defined=False):
     if depth > 5:
         return ["shell nesting too deep to inspect"]
     try:
@@ -1160,7 +1161,7 @@ def violations(cmd, depth=0):
     all_cmds = [c for c, _ in commands_with_ops(items)] + [c for b in subs for c in commands(b)]
     strict = bool(re.search(r"[<>]\(", cmd)) or _runs_a_file(all_cmds) or _runs_written_file(items, all_cmds)
     # a line that defines a function can redefine git or gh, so their message text is no longer known to be data
-    defines = any(isinstance(a, Op) and isinstance(b, Op) and str(a) == "(" and str(b) == ")"
+    defines = defined or any(isinstance(a, Op) and isinstance(b, Op) and str(a) == "(" and str(b) == ")"
                   for a, b in zip(items, items[1:])) or any(_head_name(c) == "function" for c in all_cmds)
     text, cut, body_subs = strip_inert_heredocs(cmd, [] if strict else bodies,
                                                 frozenset() if defines else message_substitutions(all_cmds), not defines)
@@ -1172,7 +1173,7 @@ def violations(cmd, depth=0):
         return [HEREDOC_NEAR_MSG]
     found = []
     for t in body_subs:
-        found += violations(t, depth + 1)
+        found += violations(t, depth + 1, defines)
     pairs = commands_with_ops(items)
     cmds = [c for c, _ in pairs]
     # Only the submitted line can earn the exemption: a nested body is judged without the context (an earlier
@@ -1196,10 +1197,10 @@ def violations(cmd, depth=0):
     for k, (c, op) in enumerate(pairs):
         if k not in judged:
             found += check_command(c, depth, single, readers_only, op in ("|", "&") or strict,
-                                   depth == 0 and not defines)
+                                   depth == 0, defines)
     for body in subs:  # a substitution runs too; its output only ever reaches the line as a dynamic word
         for c in commands(body):
-            found += check_command(c, depth + 1, False, False, True)
+            found += check_command(c, depth + 1, False, False, True, defines=defines)
     return found
 
 
@@ -1393,10 +1394,16 @@ def client_write_refusals(words):
     return []
 
 
+def _may_be_gh(w):
+    """gh by name, or a program name computed at run time, which could be gh."""
+    return w.dynamic or os.path.basename(w) == "gh"
+
+
 def repo_edit_default_branch(words):
-    """`gh repo edit ... --default-branch` anywhere in the words (gh found by name, never through a wrapper's data)."""
+    """`gh repo edit ... --default-branch` anywhere in the words (gh by name or computed, never through a wrapper's data)."""
     for k, w in enumerate(words):
-        if not w.dynamic and os.path.basename(w) == "gh" and words[k + 1:k + 3] == ["repo", "edit"]:
+        sub = words[k + 1:k + 3]
+        if _may_be_gh(w) and len(sub) == 2 and all(a.dynamic or a == b for a, b in zip(sub, ("repo", "edit"))):
             if any(a == "--default-branch" or a.startswith("--default-branch=") for a in words[k + 3:]):
                 return True
     return False
@@ -1406,9 +1413,12 @@ def alias_refusal(words):
     """gh stores an alias and runs it later under a name the guard never sees, so what it can expand to is judged here:
     no import, no shell form, and nothing that is or can be completed into an api call or a repo edit."""
     for k, w in enumerate(words):
-        if w.dynamic or os.path.basename(w) != "gh" or words[k + 1:k + 2] != ["alias"]:
+        group, verb = words[k + 1:k + 2], words[k + 2:k + 3]
+        if not _may_be_gh(w) or not group or not (group[0] == "alias" or group[0].dynamic):
             continue
-        verb = words[k + 2:k + 3]
+        if group[0].dynamic:  # `gh "$a" set`; with both words computed, only a `set` that names api or repo
+            if verb != ["set"] or w.dynamic and not {"api", "repo"} & set(" ".join(words[k + 3:]).split()):
+                continue
         if verb and verb[0].dynamic:
             return "a gh alias command built at run time cannot be inspected"
         if verb == ["import"]:
@@ -1447,7 +1457,7 @@ def repo_root_refusal(method, body):
     return None
 
 
-def check_command(command, depth, single, readers_only=False, feeds_pipe=False, messages=False):
+def check_command(command, depth, single, readers_only=False, feeds_pipe=False, top=False, defines=False):
     words = words_of(command)
     if not words:
         return []
@@ -1463,7 +1473,7 @@ def check_command(command, depth, single, readers_only=False, feeds_pipe=False, 
     # When the command itself is gh (after NAME= assignments), its arguments are data (--body, --title, -f ...):
     # gh never runs them as shell. Any wrapper (env, doppler, sudo) keeps the recursion.
     head = next((k for k, w in enumerate(words) if not ASSIGNMENT.match(w)), len(words))
-    is_gh = head < len(words) and not words[head].dynamic and words[head] in BARE_GH
+    is_gh = not defines and head < len(words) and not words[head].dynamic and words[head] in BARE_GH
     found += client_write_refusals(words)
     alias = alias_refusal(words)
     if alias:
@@ -1472,7 +1482,7 @@ def check_command(command, depth, single, readers_only=False, feeds_pipe=False, 
         found.append("gh repo edit --default-branch (the default branch is an administrator's to change)")
     # A plain reader (grep, cat, ...) never runs its arguments either; a quoted pattern naming `api` is data.
     is_reader = readers_only and head < len(words) and not words[head].dynamic and str(words[head]) in READ_ONLY_EXES
-    text_words = {id(w) for w in _commit_messages(words)} if messages and not feeds_pipe else set()
+    text_words = {id(w) for w in _commit_messages(words)} if top and not defines and not feeds_pipe else set()
     for w in ([] if is_gh or data_only else words):  # nested shell body, e.g. sh -c '...' or doppler run -- bash -c '...'
         if id(w) in text_words:
             continue
@@ -1481,7 +1491,7 @@ def check_command(command, depth, single, readers_only=False, feeds_pipe=False, 
                 or re.search(r"\b(curl|wget)\b|\brepo\s+edit\b|\balias\s+(set|import)\b", _flat(w))) and re.search(r"\s", w):
             if POSITIONAL.search(w) and PROTECTED_HINT.search(text):  # bash -c 'gh api "$@"' _ <protected args>
                 found.append("a nested shell reading its arguments near a protected path cannot be inspected")
-            found += violations(w, depth + 1)
+            found += violations(w, depth + 1, defines)
     if data_only:
         return found
     i = next((k for k, w in enumerate(words) if w == "api" and not w.dynamic), None)
