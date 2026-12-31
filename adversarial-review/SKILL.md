@@ -1,7 +1,7 @@
 ---
 name: adversarial-review
 description: Run the adversarial PR review loop with Codex-first spend and inline line-item PR comments. Use whenever you open or push a PR, say a PR is ready, hand work to a project manager (PM), need a code review, or fall through reviewers after Codex/Cursor quota failures. Prefer this skill over remembering review order from AGENTS.md prose.
-version: 3.1.3
+version: 3.1.4
 author: Bernier LLC
 ---
 
@@ -14,7 +14,7 @@ Durable form of `~/.claude/references/pr-review-loop.md`. Agents forget prose; i
 | Role | Model | Notes |
 |------|--------|------|
 | Coding | Claude Opus → Cursor Auto | Not this skill |
-| Project managers (PMs), formerly traffic cops | Codex mid (`gpt-6-astra`) | See `traffic-cop.md` |
+| Project managers (PMs), formerly traffic cops | Codex mid (`gpt-6-astra`) | See `project-manager.md` |
 | **Adversarial review (this skill)** | **Codex high first** | Burn OpenAI review budget here |
 | Fallthrough | Cursor → Claude Sonnet last | Record which ran. Never Antigravity (`agy`) |
 

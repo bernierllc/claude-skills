@@ -4,7 +4,7 @@ SKILL.md	## Spend posture (Matt, 2026-11-07)
 SKILL.md	| Role | Model | Notes |
 SKILL.md	|------|--------|------|
 SKILL.md	| Coding | Claude Opus → Cursor Auto | Not this skill |
-SKILL.md	| Project managers (PMs), formerly traffic cops | Codex mid (`gpt-6-astra`) | See `traffic-cop.md` |
+SKILL.md	| Project managers (PMs), formerly traffic cops | Codex mid (`gpt-6-astra`) | See `project-manager.md` |
 SKILL.md	| **Adversarial review (this skill)** | **Codex high first** | Burn OpenAI review budget here |
 SKILL.md	| Fallthrough | Cursor → Claude Sonnet last | Record which ran. Never Antigravity (`agy`) |
 SKILL.md	## When to run
