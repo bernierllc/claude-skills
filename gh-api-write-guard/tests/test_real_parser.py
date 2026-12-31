@@ -1,5 +1,5 @@
 """Commands are judged as parsed: quoting, chaining, pipes, subshells, env prefixes, variables, heredocs.
-Also: the version agrees everywhere and an installed copy of this version is byte-identical to the source."""
+Message text naming a protected call is still refused, as in 1.0.1. Also: the version agrees everywhere and an installed copy of this version is byte-identical to the source."""
 import json
 import os
 import shutil
@@ -13,18 +13,8 @@ R = f"{N}/rulesets/1"
 D = f"gh api -X DELETE {R}"
 
 ALLOWED = [
-    # pure reader lines: a quoted glob character is text
-    "grep -rn 'gh api.*rulesets' . | head",
     f"grep -e '{D}' notes.md",
-    "grep -E 'api [a-z]? rulesets*' notes.md",
     f"/usr/bin/grep '{D}' notes.md | wc -l",
-    # messages for git and gh
-    "git commit -F - <<'E'\ndocs: gh api rulesets\nE",
-    "git commit --file=- <<'E'\ndocs: gh api rulesets\nE",
-    "gh pr create --title t --body-file - <<'E'\ngh api rulesets\nE",
-    f"gh issue comment 1 -F - <<'E'\nrun {D}\nE",
-    "gh pr create --title t --body \"$(cat <<'E'\ngh api rulesets\nE\n)\"",
-    f"git commit -m \"$(cat <<'E'\ndocs: {D} is admin only\nE\n)\"",
     # reads and unrelated calls
     f"gh api {R}",
     f"gh api {N}/branches/main/protection --jq .x",
@@ -41,7 +31,7 @@ BLOCKED = [
     f"GH_TOKEN=a {D}", f"env A=1 {D}", f"env -S '{D}'", f"timeout 5 {D}", f"command {D}", f"if true; then {D}; fi",
     f"m=DELETE; gh api -X \"$m\" {R}", f"p={R}; gh api -X DELETE \"$p\"", f"C='{D}'; $C", f"C='{D}'; eval \"$C\"",
     f"bash <<E\n{D}\nE", f"ssh h <<E\n{D}\nE", f"bash <<< '{D}'", f"ssh h '{D}'",
-    # the new exemptions stop where the text can run
+    # text that can run
     f"git commit -F - <<E\n$({D})\nE",
     f"git commit -m \"$(cat <<E\n$({D})\nE\n)\"",
     f"sh -c \"$(cat <<'E'\n{D}\nE\n)\"",
@@ -61,11 +51,6 @@ BLOCKED = [
 
 R = "repos/acme-org/acme-chat/rulesets/1"
 ALLOWED += [
-    f"git commit -m 'never run gh api -X DELETE {R}'",
-    f"git commit -am 'never run gh api -X DELETE {R}'",
-    f"git -C /tmp commit --message='never run gh api -X DELETE {R}'",
-    f"git -C /tmp commit -F - <<'E'\ngh api -X DELETE {R}\nE",
-    f"gh -R acme-org/acme-chat issue comment 1 --body-file - <<'E'\ngh api -X DELETE {R}\nE",
     "gh alias set co 'pr checkout'",
     "gh alias set rv 'repo view'",
     "gh alias list",
@@ -94,7 +79,6 @@ BLOCKED += [
     f"bash -c \"git commit -m x; sh -c 'gh api -X DELETE {R}'\"",
 ]
 ALLOWED += [
-    "git -C/tmp commit -m 'gh api -X DELETE " + R + "'",
     '"$g" alias list',
     '"$g" repo edit --description x',
     "gh secret set NAME",
@@ -114,9 +98,6 @@ BLOCKED += [
     f"gh() {{ sh -c \"$5\"; }}; export -f gh; bash -c \"gh issue comment 1 --body 'gh api -X DELETE {R}'\"",
 ]
 ALLOWED += [
-    f"git -c user.name=x commit -m 'gh api -X DELETE {R}'",
-    f"git --git-dir=/tmp/r/.git --work-tree /tmp/r commit -m 'gh api -X DELETE {R}'",
-    f"git --namespace n -c user.email=a@b.c commit -F - <<'E'\ngh api -X DELETE {R}\nE",
     "g='gh alias'; $g list",
     "g='gh repo'; $g view",
     "x='a b'; echo $x",
@@ -139,8 +120,6 @@ BLOCKED += [
     f"GIT_EDITOR=sh git commit --edit -F - <<'E'\ngh api -X DELETE {R}\nE",
 ]
 ALLOWED += [
-    f"GIT_DIR=/tmp/r/.git git commit -m 'gh api -X DELETE {R}'",
-    f"GIT_DIR=\"$d\" GIT_WORK_TREE=/tmp/r git commit -m 'gh api -X DELETE {R}'",
     'gh repo edit o/r --description "$d"',
     'gh repo edit o/r --description="$d"',
     'x=hi; bash -c "echo $x"',
@@ -198,3 +177,7 @@ def test_installed_copy_of_this_version_matches_source():
         pytest.skip("no installed copy of this version")
     with open(installed, "rb") as a, open(HOOK, "rb") as b:
         assert a.read() == b.read()
+
+
+def test_a_value_that_doubles_itself_is_still_judged():
+    assert check("g=aaaaaaaa; " + "g+=$g; " * 60 + D)

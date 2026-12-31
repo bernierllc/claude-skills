@@ -51,7 +51,7 @@ import sys
 import time
 from urllib.parse import unquote
 
-HOOK_VERSION = "1.2.4"
+HOOK_VERSION = "1.1.0"
 
 VALUE_FLAGS = {"-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "--input",
                "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"}
@@ -93,7 +93,6 @@ class Word(str):
     """One shell word after quote removal. dynamic: part of it is computed at run time ($x, ${..}, $(..), $'..').
     split: bash may turn it into several words (an unquoted expansion, "$@", or brace expansion {a,b})."""
     dynamic = split = False
-    subs = ()  # item lists of the $(..) inside this word
 
 
 class Op(str):
@@ -112,26 +111,10 @@ def lex(cmd):
     """-> (items, subs): the line as Words/Ops/Redirs/Marks, and the item list of every command substitution
     ($(..), `..`, <(..), >(..)), which runs too and is checked like the line. Raises ValueError when it cannot
     follow the line (unbalanced quotes, NUL, ${..} holding quotes or substitutions)."""
-    items, subs, _ = lex_full(cmd)
-    return items, subs
-
-
-# Heredoc bodies the lexer skipped on the submitted line: (start, end, carrier, args, ndelims, sub). carrier is the
-# program the heredoc feeds when it is the last command on its line, else None; sub is the item list of the $(..)
-# holding the heredoc, or None at top level.
-_TOP = [None]
-_BODIES = []
-
-
-def lex_full(cmd):
-    """-> (items, subs, bodies): lex() plus where each top-level heredoc body sits in cmd and which command it feeds."""
     if "\x00" in cmd:
         raise ValueError("NUL in command")
     subs = []
-    _TOP[0] = cmd
-    _BODIES.clear()
-    items = _lex(cmd, 0, False, subs)[0]
-    return items, subs, list(_BODIES)
+    return _lex(cmd, 0, False, subs)[0], subs
 
 
 def _brace(cmd, j):
@@ -154,7 +137,7 @@ def _brace(cmd, j):
 def _lex(cmd, i, in_sub, subs):
     """Lex from i. in_sub: inside $(..) / <(..), so an unmatched ')' ends it -> (items, index after it)."""
     items, buf, n, depth = [], [], len(cmd), 0
-    st = {"word": False, "dyn": False, "split": False, "subs": []}
+    st = {"word": False, "dyn": False, "split": False}
     heredocs, want_delim = [], [False]
 
     def add(text, dyn=False, split=False):
@@ -166,18 +149,17 @@ def _lex(cmd, i, in_sub, subs):
     def end_word():
         if st["word"]:
             w = Word("".join(buf))
-            w.dynamic, w.split, w.subs = st["dyn"], st["split"], st["subs"]
+            w.dynamic, w.split = st["dyn"], st["split"]
             if want_delim[0]:
                 heredocs.append(w)
                 want_delim[0] = False
             items.append(w)
         buf.clear()
-        st.update(word=False, dyn=False, split=False, q=False, subs=[])
+        st.update(word=False, dyn=False, split=False, q=False)
 
     def subst(j, split):  # j just after "$(" / "<(" / ">(": its body is its own command list
         body, j = _lex(cmd, j, True, subs)
         subs.append(body)
-        st["subs"].append(body)
         add("$(..)", dyn=True, split=split)
         return j
 
@@ -293,8 +275,7 @@ def _lex(cmd, i, in_sub, subs):
             depth += (c == "(") - (c == ")")
             items.append(Op(c))
             i += 1
-            if c == "\n" and heredocs:  # skip heredoc bodies; violations() decides which are inert data
-                start, ndelims = i, len(heredocs)
+            if c == "\n" and heredocs:  # skip heredoc bodies; only reached when no protected write is near (violations)
                 for delim in heredocs:
                     while i < n:
                         end = cmd.find("\n", i)
@@ -302,16 +283,7 @@ def _lex(cmd, i, in_sub, subs):
                         line, i = cmd[i:end], end + 1
                         if line.lstrip("\t") == delim:
                             break
-                plain = all(not d.dynamic and re.fullmatch(r"[\w-]+", str(d)) for d in heredocs)  # bash reads these as written
                 heredocs.clear()
-                if cmd is _TOP[0]:
-                    last_op = max((k for k, x in enumerate(items[:-1]) if isinstance(x, Op)), default=-1)
-                    seg_items = items[last_op + 1:-1]
-                    seg = words_of(seg_items)
-                    # the heredoc must belong to this last command (`sh <<E; cat` feeds sh, not cat)
-                    mine = sum(isinstance(x, Redir) and x in ("<<", "<<-") for x in seg_items) == ndelims
-                    carrier = str(seg[0]) if mine and plain and seg and not seg[0].dynamic else None
-                    _BODIES.append((start, min(i, n), carrier, [str(w) for w in seg[1:]], ndelims, items if in_sub else None))
             continue
         # brace expansion {a,b} makes several words (round-6 redesign); an unquoted glob character may match files,
         # so the word the program sees is unknowable here (GAWG-02)
@@ -790,436 +762,54 @@ def _only_readers(cmds, subs, cmd):
     heredoc or here-string, and every command is a reader spelled exactly. Anything mixed keeps the strict check on the
     whole flattened text, so a redefined reader name or a quoted indirect word can never ride on the exemption."""
     # `&` covers `|&` (implicit 2>&1) and background stdin redirects; a continuation can hide either (rounds 6-7)
-    # newlines, history and variable expansion all leave the lexer's static view (round 8); an unquoted glob makes its
-    # word dynamic, refused below, while a quoted one is only text. `~/` alone is
+    # newlines, globs, history and variable expansion all leave the lexer's static view (round 8). `~/` alone is
     # kept: it is plain $HOME (the very case this fix exists for, `grep -n xargs ~/.claude/hooks/...`), while
     # `~user`, `~+` and `~-` are refused. A HOME inherited from the environment is the accepted environment case.
     # `||` is a conditional list the lexer reads as two pipes (round 9)
     # an empty segment (`| |`, `; ;`, a leading or trailing separator) is a syntax error bash rejects but commands() drops
-    if subs or re.search(r"[<>#(){}`\r\n&$!]|~(?!/)|\\\n|\|\||;;|[|;]\s*[|;]|^\s*[|;]|[|;]\s*$", cmd):  # a CR stays in bash's command name but the lexer drops it (round 4 P2)  # redirects and comments carry text that is not reader argv (Codex round 3 P2)
+    if subs or re.search(r"[<>#(){}`\r\n&*?\[\]$!]|~(?!/)|\\\n|\|\||;;|[|;]\s*[|;]|^\s*[|;]|[|;]\s*$", cmd):  # a CR stays in bash's command name but the lexer drops it (round 4 P2)  # redirects and comments carry text that is not reader argv (Codex round 3 P2)
         return False
     return bool(cmds) and all(
         (ws := words_of(c)) and not any(w.dynamic for w in ws) and str(ws[0]) in READ_ONLY_EXES for c in cmds)
 
 
-HEREDOC_NEAR_MSG = ("a heredoc near a gh api call on a protected path cannot be inspected; "
-                    "write the body to a file and run the literal command")
-GH_TEXT_PAIRS = frozenset((noun, verb) for noun in ("issue", "pr") for verb in ("create", "comment", "edit", "review"))
-DATA_HEREDOC_EXES = frozenset(("cat", "/bin/cat", "/usr/bin/cat", "tee", "/usr/bin/tee", "/bin/tee"))
-PYTHON_EXES = frozenset(("python", "python3", "/usr/bin/python3"))
-# A python heredoc counts as inert data-reading only when its body cannot start a process, reach the network, or
-# build a name at run time: a small import allowlist and none of these words.
-PY_SAFE_IMPORTS = frozenset(("json", "sys", "re", "yaml", "csv", "datetime", "collections", "itertools", "textwrap",
-                             "hashlib", "base64", "time", "math", "pathlib"))
-PY_BAD_WORDS = re.compile(r"__|\b(?:api|gh|curl|wget|subprocess|system|popen|exec\w*|eval|compile|spawn\w*|getattr|"
-                          r"setattr|globals|locals|vars|chr|urllib|http\w*|socket|requests|pty|fork|importlib|"
-                          r"ctypes|os|posix|shutil|input)\b")
-INDIRECT_WORDS = frozenset(("xargs", "parallel", "eval", "exec", "source", "-exec", "-execdir"))
-XARGS_FLAGS = set("0trpxo")  # xargs options without a value
-XARGS_VALUE_FLAGS = set("nPdLsEa")  # xargs options that take a value (attached or the next word)
-
-
-def _body_subs(body):
-    """Texts of the $(..) and `..` substitutions an unquoted-delimiter heredoc body would run, or None when they
-    cannot be read simply (arithmetic, quotes, backslashes or unbalanced parens inside)."""
-    out, i, n = [], 0, len(body)
-    while i < n:
-        if body.startswith("$((", i):
-            return None
-        if body.startswith("$(", i):
-            depth, j = 1, i + 2
-            while j < n and depth:
-                depth += (body[j] == "(") - (body[j] == ")")
-                j += 1
-            if depth:
-                return None
-            sub = body[i + 2:j - 1]
-            if re.search(r"[\"'\\`]", sub):
-                return None
-            out.append(sub)
-            i = j
-            continue
-        i += 1
-    ticks = body.count("`")
-    if ticks % 2:
-        return None
-    if ticks:
-        parts = body.split("`")[1::2]
-        if any(re.search(r"[\"'\\$]", p) for p in parts):
-            return None
-        out += parts
-    return out
-
-
-def _python_body_ok(body):
-    if PY_BAD_WORDS.search(body):
-        return False
-    lines = re.findall(r"(?m)^[ \t]*(?:import|from)\b.*$", body)
-    if len(re.findall(r"\bimport\b", body)) != len(lines):  # an import anywhere but the start of a line
-        return False
-    for line in lines:
-        head, _, tail = line.strip().partition(" ")
-        mods = [tail.split()[0].rstrip(",")] if head == "from" else [m.split()[0] for m in tail.split(",") if m.split()]
-        if any(m not in PY_SAFE_IMPORTS for m in mods):
-            return False
-    return True
-
-
-GIT_INERT_CONFIG = ("user.name", "user.email", "commit.gpgsign", "core.quotepath")
-
-
-def _edits_message(args):
-    """git commit -e opens the message in an editor, which can be any program (GIT_EDITOR=sh)."""
-    return any(a.startswith("--ed") or re.match(r"-[asvqn]*e", a) for a in args)
-
-
-def _subcommand(carrier, args):
-    """args from the subcommand on, past git's location flags, its harmless -c settings and `gh -R <repo>`."""
-    flags = {"git": ("-C", "--git-dir", "--work-tree", "--namespace"), "gh": ("-R", "--repo")}.get(carrier, ())
-    args = list(args)
-    while args:
-        value = len(args) > 1 and getattr(args[1], "split", False) is not True  # a plain str has a .split method
-        if value and args[0] in flags:
-            del args[:2]
-        # only these -c keys: core.editor, gpg.program and the like would run something on the message
-        elif value and carrier == "git" and args[0] == "-c" and str(args[1]).split("=")[0].lower() in GIT_INERT_CONFIG:
-            del args[:2]
-        elif carrier == "git" and args[0].startswith(("--git-dir=", "--work-tree=", "--namespace=")) \
-                and getattr(args[0], "split", False) is not True:
-            del args[:1]
-        elif (carrier == "git" and len(args[0]) > 2 and args[0].startswith("-C") and not getattr(args[0], "dynamic", False)
-              or carrier == "gh" and args[0].startswith("--repo=")):
-            del args[:1]
-        else:
-            break
-    return args
-
-
-def _commit_messages(words):
-    """The literal -m / --message values of a git commit: git records them and never runs them."""
-    # only these two prefixes: GIT_EDITOR, GIT_CONFIG and the like can run something on the message
-    while words and words[0].startswith(("GIT_DIR=", "GIT_WORK_TREE=")):
-        words = words[1:]
-    carrier = str(words[0]) if words else ""
-    args = _subcommand(carrier, words[1:])
-    if carrier != "git" or args[:1] != ["commit"] or _edits_message(args):
-        return []
-    out = []
-    for k, a in enumerate(args):
-        if re.fullmatch(r"-[asvqn]*m|--message", a):
-            out += args[k + 1:k + 2]
-        elif re.match(r"-[asvqn]*m.|--message=", a):
-            out.append(a)
-    return [w for w in out if not w.dynamic]
-
-
-def _stdin_message(carrier, args):
-    """git commit / gh issue|pr writes that take their message from stdin: the body is text, never run."""
-    args = _subcommand(carrier, args)
-    if carrier == "git" and args[:1] == ["commit"] and not _edits_message(args):
-        flags, joined = ("-F", "--file"), ("-F-", "--file=-")
-    elif carrier == "gh" and tuple(args[:2]) in GH_TEXT_PAIRS:
-        flags, joined = ("-F", "--body-file"), ("-F-", "--body-file=-")
-    else:
-        return False
-    return any(a in joined or (a in flags and args[k + 1:k + 2] == ["-"]) for k, a in enumerate(args))
-
-
-def message_substitutions(cmds):
-    """ids of the $(cat <<E ..) item lists that are an argument of git commit or a gh issue|pr write."""
-    out = set()
-    for c in cmds:
-        ws = words_of(c)
-        carrier = str(ws[0]) if ws else ""
-        args = [str(w) for w in _subcommand(carrier, ws[1:])]
-        if not (carrier == "git" and args[:1] == ["commit"] and not _edits_message(args) or carrier == "gh" and tuple(args[:2]) in GH_TEXT_PAIRS):
-            continue
-        for body in (b for w in ws for b in w.subs):
-            inner = commands(body)
-            if len(inner) == 1 and [str(w) for w in words_of(inner[0])] == ["cat"] \
-                    and all(x in ("<<", "<<-") for x in inner[0] if isinstance(x, Redir)):
-                out.add(id(body))
-    return out
-
-
-def strip_inert_heredocs(cmd, bodies, messages=frozenset(), stdin_text=True):
-    """-> (text, cut, subs): cmd without the heredoc bodies that are data for cat/tee (or a python reader that cannot
-    run anything), how many heredoc operators those account for, and the substitution texts the bodies would run."""
-    text, cut, subs, last = [], 0, [], 0
-    for start, end, carrier, args, ndelims, holder in bodies:
-        if holder is not None and id(holder) not in messages:  # any other $(..): its output may be run
-            continue
-        body = cmd[start:end]
-        if re.search(r"(?:^|\n)[ \t]+\S+[ \t]*\n?\Z", body):  # an indented terminator: only <<- strips tabs, and the lexer may be wrong about which
-            continue
-        if "\\\n" in body:  # a continuation can join lines into the terminator or out of the body; bash and the lexer diverge
-            continue
-        if carrier in DATA_HEREDOC_EXES or (stdin_text and _stdin_message(carrier, args)):
-            ok = True
-        elif carrier in PYTHON_EXES and args == ["-"]:
-            ok = _python_body_ok(body)
-        else:
-            ok = False
-        inner = _body_subs(body) if ok else None
-        if inner is None:
-            continue
-        text.append(cmd[last:start])
-        last, cut = end, cut + ndelims
-        subs += inner
-    text.append(cmd[last:])
-    return "".join(text), cut, subs
-
-
-def commands_with_ops(items):
-    """commands(items), each with the operator that follows it (None at the end)."""
-    out, cur = [], []
-    for x in items:
-        if isinstance(x, Op):
-            if cur:
-                out.append((cur, str(x)))
-            cur = []
-        else:
-            cur.append(x)
-    if cur:
-        out.append((cur, None))
-    return out
-
-
-def _head_name(command):
-    head = next((w for w in words_of(command) if not ASSIGNMENT.match(w)), None)
-    return None if head is None or head.dynamic else str(head)
-
-
-def _print_head(command, feeds_pipe):
-    """echo/printf that feed no pipe only print their arguments; they never run them."""
-    return not feeds_pipe and _head_name(command) in ("echo", "printf", "/bin/echo", "/usr/bin/echo", "/bin/printf", "/usr/bin/printf")
-
-
-SHELL_HEADS = frozenset(("sh", "bash", "zsh", "dash", "ksh", "source", ".", "eval", "exec"))
-INTERPRETER_RE = re.compile(r"(python[\d.]*|node|perl|ruby|php)$")
-
-
-def _runs_a_file(cmds):
-    """True when a command line runs a shell, `source`/`.`, a script path, or an interpreter on a file (not `-`/`-c`)."""
-    for c in cmds:
-        name = _head_name(c)
-        if name is None:
-            continue
-        base = os.path.basename(name)
-        if base in SHELL_HEADS or name.startswith(("./", "../", "~/")):
-            return True
-        if INTERPRETER_RE.match(base):
-            args = [str(w) for w in words_of(c)][1:]
-            if any(a != "-" and not a.startswith("-") for a in args):
-                return True
-    return False
-
-
-# Programs that only read a file they are given. After a line writes a file, any other program makes the line strict,
-# whether or not it names the file (it may run it through an alias, a hook, a makefile or an -e string).
-FILE_CONSUMERS = frozenset((
-    "cat", "head", "tail", "grep", "jq", "wc", "ls", "rm", "diff", "chmod", "stat", "touch", "mkdir", "tee",
-    "echo", "printf", "test", "[", "cut", "tr", "cd", "date", "true", "false", "sleep", "read",
-    "done", "fi", "esac", "}", ")",
-))
-# Variables that change which program a later command runs or what a tool starts (search path, editors, pagers, git and
-# gh settings, loader and interpreter paths). The two gh token names are plain credentials.
-EXEC_STEERING = re.compile(
-    r"(?:PATH|ENV|BASH_ENV|IFS|SHELL|SHELLOPTS|BASHOPTS|PS4|PROMPT_COMMAND|CDPATH|FPATH|HOME|TMPDIR|EDITOR|VISUAL|PAGER|"
-    r"BROWSER|LD_\w*|DYLD_\w*|XDG_\w*|GIT_\w*|PYTHON\w*|NODE_\w*|PERL\w*|RUBY\w*|DOPPLER\w*|BASH_FUNC\w*|"
-    r"GH_(?!TOKEN=)\w*)=")
-SHELL_WORDS = frozenset(("then", "do", "else", "elif", "if", "while", "until", "!", "{", "(", "time"))
-# `for x in a b` and `case x in` name variables and values, not programs: the commands inside are checked on their own.
-LOOP_WORDS = frozenset(("for", "case", "select"))
-GH_SAFE_PAIRS = frozenset((
-    ("issue", "view"), ("issue", "list"), ("issue", "comment"), ("pr", "view"), ("pr", "list"), ("pr", "diff"),
-    ("pr", "checks"), ("pr", "status"), ("run", "view"), ("run", "list"),
-))
-SED_SAFE = re.compile(r"s(.)(?:(?!\1).)*\1(?:(?!\1).)*\1[gIiMmp0-9]*|\d*(,\d+|,\$)?p|\$p|/[^/]*/p")
-
-
-def _is_reader(ws):
-    """ws: the words of one command, assignments and leading shell keywords removed."""
-    # a bare name only: `/tmp/true` or `./cat` is a file the shell runs, which may be the one this line just wrote
-    base = str(ws[0])
-    args = [str(w) for w in ws[1:] if not str(w).startswith("-")]
-    if base.startswith(("/bin/", "/usr/bin/")):  # the system copies; a file a line can write is not there
-        base = os.path.basename(base)
-    # git (external diff, textconv, hooks, $EDITOR) and codex can run a program from a file or setting this line
-    # wrote, so neither is a reader after a write
-    if base in FILE_CONSUMERS:
-        return True
-    if base in ("export", "unset"):  # only a token name; `export PATH=/tmp` would make the next bare name run a written file
-        return all(re.fullmatch(r"(GH_TOKEN|GITHUB_TOKEN)(=.*)?", str(w)) for w in ws[1:]) and len(ws) > 1
-    if base == "doppler":  # `secrets get` is an API read; `doppler run` starts a program and is not listed
-        return tuple(args[:2]) == ("secrets", "get")
-    if base == "gh":
-        # these subcommands read or post a comment; checkout, edit, alias, extension and the like are not listed.
-        # --editor and --web start a program, so any short or long form of them refuses the command
-        if any(re.fullmatch(r"-[A-Za-z]*[ew]|--editor|--web", str(w)) for w in ws[1:]):
-            return False
-        return tuple(args[:2]) in GH_SAFE_PAIRS
-    if base == "sed":
-        # GNU sed runs text through `e`, `1e`, `s///e`, `-f file`: only a plain substitution or print script is a reader
-        # any long option is refused: GNU sed accepts unique prefixes (--fi, --fil load a script file)
-        if any(re.match(r"-[a-zA-Z]*[efl]|--", str(w)) for w in ws[1:]):
-            return False
-        script = next((str(w) for w in ws[1:] if not str(w).startswith("-") and str(w)), "")
-        return bool(SED_SAFE.fullmatch(script))
-    return False
-
-
-def _runs_written_file(items, cmds):
-    """True when this line writes a file (a redirect to a path, `&>`, `>&` or tee) and any command after it is not a
-    plain reader: `echo '..' > x; env sh x`, `$SHELL x`, `{ sh x; }`, a function body, `cp x y; ./y`, `make`, `git`."""
-    wrote = False
-    for a, b in zip(items, items[1:]):
-        if isinstance(a, Redir) and ">" in a and not isinstance(b, (Op, Redir, Mark)):
-            fd_dup = a.endswith("&") and a != "&>" and a != "&>>" and a != ">&" or re.fullmatch(r"\d+|-", str(b))
-            if not fd_dup and str(b) != "/dev/null":
-                wrote = True
-    wrote = wrote or any(os.path.basename(_head_name(c) or "") == "tee" and len(words_of(c)) > 1 for c in cmds)
-    if not wrote:
-        return False
-    for c in cmds:
-        ws = words_of(c)
-        while ws and not ws[0].dynamic and str(ws[0]) in SHELL_WORDS:
-            ws = ws[1:]
-        lead = 0
-        while lead < len(ws) and ASSIGNMENT.match(ws[lead]):
-            lead += 1
-        # `PATH=/tmp true`, `EDITOR=x cmd`: a prefix assignment changes what the command runs, and a bare `PATH=/tmp;`
-        # changes what the next bare name runs. A bare assignment of a name that does not steer execution is inert.
-        if any(EXEC_STEERING.match(str(w)) for w in ws[:lead]) or (lead and ws[lead:]):
-            return True
-        ws = ws[lead:]
-        if not ws or (not ws[0].dynamic and str(ws[0]) in LOOP_WORDS):
-            continue
-        if ws[0].dynamic or not _is_reader(ws):
-            return True
-    return False
-
-
-def _data_head(command, feeds_pipe):
-    """True when the command's arguments are data it never runs: gh itself, or echo/printf not feeding a pipe."""
-    return _head_name(command) in BARE_GH or _print_head(command, feeds_pipe)
-
-
-def indirect_refusal(command, depth):
-    """None when the command has no indirect word; else a list of reasons (empty = judged safe). An indirect word
-    is matched as a word of its own, so quoted prose that merely says xargs or source is not one."""
-    words = words_of(command)
-    for k, w in enumerate(words):
-        if w.dynamic or os.path.basename(str(w)) not in INDIRECT_WORDS and str(w) not in INDIRECT_WORDS:
-            continue
-        if os.path.basename(str(w)) != "xargs":
-            return ["gh api fed by xargs/eval/exec/source cannot be inspected"]
-        repl, j, rest = None, k + 1, words
-        while j < len(rest) and str(rest[j]).startswith("-") and not rest[j].dynamic:
-            o = str(rest[j])
-            if o in ("-i", "--replace"):
-                repl = "{}"
-            elif o.startswith("-i") and not o.startswith("--"):
-                repl = o[2:]
-            elif o.startswith("--replace="):
-                repl = o[len("--replace="):]
-            elif o.startswith("-I"):
-                if len(o) > 2:
-                    repl = o[2:]
-                else:
-                    j += 1
-                    if j >= len(rest) or rest[j].dynamic:
-                        return ["gh api fed by xargs/eval/exec/source cannot be inspected"]
-                    repl = str(rest[j])
-            elif len(o) == 2 and o[1] in XARGS_FLAGS or o in ("--null", "--no-run-if-empty", "--verbose"):
-                pass
-            elif len(o) >= 2 and o[1] in XARGS_VALUE_FLAGS and not o.startswith("--"):
-                if len(o) == 2:
-                    j += 1
-            else:
-                return ["gh api fed by xargs/eval/exec/source cannot be inspected"]
-            j += 1
-        inner = rest[j:]
-        if repl is None or not repl or not inner:  # args appended from stdin: they could be anything
-            return ["gh api fed by xargs/eval/exec/source cannot be inspected"]
-        swapped = []
-        for x in inner:
-            if repl in str(x):  # one stdin line fills the whole word; it never adds words
-                y = Word(str(x).replace(repl, "$(..)"))
-                y.dynamic, y.split = True, False
-                swapped.append(y)
-            else:
-                swapped.append(x)
-        return check_command(swapped, depth + 1, False)
-    # An argument that is itself shell text (bash -c 'e"val" "$@"', a here-string) keeps the strict whole-text match.
-    if any(not w.dynamic and re.search(r"\s", str(w)) and INDIRECT_ALWAYS.search(_flat(str(w))) for w in words):
-        return ["gh api fed by xargs/eval/exec/source cannot be inspected"]
-    return None
-
-
 def violations(cmd, depth=0, defined=False, env=None):
     if depth > 5:
         return ["shell nesting too deep to inspect"]
+    flat = _flat(cmd)
+    near = re.search(r"\bapi\b", flat) and PROTECTED_HINT.search(flat)
+    if near and HEREDOC.search(cmd.replace("\\\n", "")):  # `<\`-newline`<` is still << (Codex round 10 P1)
+        # DESIGN RESET option (a): heredoc bodies, delimiters and their expansion rules kept diverging from bash,
+        # so a heredoc anywhere near a protected gh api path fails closed instead of being parsed.
+        return ["a heredoc near a gh api call on a protected path cannot be inspected; "
+                "write the body to a file and run the literal command"]
     try:
-        items, subs, bodies = lex_full(cmd)
+        items, subs = lex(cmd)
     except ValueError as e:  # bash cannot run most of these either; fail closed only near a protected write
-        flat = _flat(cmd)
-        near = re.search(r"\bapi\b", flat) and PROTECTED_HINT.search(flat)
-        if near and HEREDOC.search(cmd.replace("\\\n", "")):
-            return [HEREDOC_NEAR_MSG]
         # a curl/wget aimed at a repository or GraphQL URL is protected too (GAWG-07)
         client = re.search(r"\b(curl|wget)\b", flat) and re.search(r"repos/|graphql|rulesets", flat)
         if near or client:
             return [f"a gh api or curl/wget call near a protected path cannot be parsed ({e}); run the literal command alone"]
         return []
-    # Heredoc bodies that are plain data (cat/tee, or a python reader that cannot run anything) are judged on their own
-    # substitutions, not as part of the line: a heredoc is only uninspectable when it could feed a shell.
-    # The exemptions assume nothing later runs what was printed or written. A process substitution, or a command that
-    # runs a file (sh x.sh, source x, python x.py, ./x), can do exactly that, so then nothing is treated as data.
-    all_cmds = [c for c, _ in commands_with_ops(items)] + [c for b in subs for c in commands(b)]
-    strict = bool(re.search(r"[<>]\(", cmd)) or _runs_a_file(all_cmds) or _runs_written_file(items, all_cmds)
-    # a line that defines a function can redefine git or gh, so their message text is no longer known to be data
-    defines = defined or any(isinstance(a, Op) and isinstance(b, Op) and str(a) == "(" and str(b) == ")"
-                  for a, b in zip(items, items[1:])) or any(_head_name(c) == "function" for c in all_cmds)
+    cmds = commands(items)
+    all_cmds = cmds + [c for body in subs for c in commands(body)]
+    # a line that defines a function can redefine gh, so gh's arguments are no longer known to be data
+    defines = defined or any(isinstance(a, Op) and isinstance(b, Op) and a == "(" and b == ")"
+                             for a, b in zip(items, items[1:])) \
+        or any(words_of(c)[:1] == ["function"] for c in all_cmds)
     env = _assigned(all_cmds, env or {})
-    text, cut, body_subs = strip_inert_heredocs(cmd, [] if strict else bodies,
-                                                frozenset() if defines else message_substitutions(all_cmds), not defines)
-    flat = _flat(text)
-    near = re.search(r"\bapi\b", flat) and PROTECTED_HINT.search(flat)
-    if near and len(HEREDOC.findall(text.replace("\\\n", ""))) > cut:  # `<\`-newline`<` is still << (Codex round 10 P1)
-        # DESIGN RESET option (a): heredoc bodies, delimiters and their expansion rules kept diverging from bash,
-        # so a heredoc anywhere near a protected gh api path fails closed instead of being parsed.
-        return [HEREDOC_NEAR_MSG]
-    found = []
-    for t in body_subs:
-        found += violations(t, depth + 1, defines, env)
-    pairs = commands_with_ops(items)
-    cmds = [c for c, _ in pairs]
     # Only the submitted line can earn the exemption: a nested body is judged without the context (an earlier
     # function definition, say) that could change what its words run, so it stays strict (round 5 P1).
     readers_only = depth == 0 and _only_readers(cmds, subs, cmd)
-    judged = set()  # commands indirect_refusal already judged safe (an xargs -I over a literal GET)
-    if re.search(r"\bapi\b", flat) and not readers_only:
-        checks = [(c, op in ("|", "&") or strict) for c, op in pairs] + [(c, strict) for b in subs for c in commands(b)]
-        for k, (c, feeds) in enumerate(checks):
-            if not _data_head(c, feeds):
-                # redirect targets and comments are not words of the command, so the strict whole-text match covers them
-                if any(isinstance(x, Redir) and str(x).lstrip("0123456789") in ("<", "<<<", "<>") for x in c) \
-                        and INDIRECT_ALWAYS.search(flat):
-                    return found + ["gh api fed by xargs/eval/exec/source cannot be inspected"]
-                why = indirect_refusal(c, depth)
-                if why:
-                    return found + why
-                if why is not None and k < len(pairs):
-                    judged.add(k)  # safe on its own; the other commands of the line are still checked
+    if re.search(r"\bapi\b", flat) and INDIRECT_ALWAYS.search(flat) and not readers_only:
+        return ["gh api fed by xargs/eval/exec/source cannot be inspected"]
     single = len(cmds) == 1 and not subs  # allowance: the gh api call is the whole line
-    for k, (c, op) in enumerate(pairs):
-        if k not in judged:
-            found += check_command(c, depth, single, readers_only, op in ("|", "&") or strict,
-                                   depth == 0, defines, env)
+    found = []
+    for c in cmds:
+        found += check_command(c, depth, single, readers_only, defines, env)
     for body in subs:  # a substitution runs too; its output only ever reaches the line as a dynamic word
         for c in commands(body):
-            found += check_command(c, depth + 1, False, False, True, defines=defines, env=env)
+            found += check_command(c, depth + 1, False, defines=defines, env=env)
     return found
 
 
@@ -1489,6 +1079,8 @@ def alias_refusal(words):
 
 VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
 MAX_READINGS = 64
+# `g+=$g` doubles a value each time: unbounded, the hook would outlast its timeout, and a timed-out hook allows
+MAX_VALUE = 65536
 
 
 def _assigned(cmds, env):
@@ -1502,7 +1094,7 @@ def _assigned(cmds, env):
             name, append, value = m.groups()
             values = _fill(value, env) or [value]
             if append:
-                values = [old + new for old in env.get(name, [""]) for new in values]
+                values = [(old + new)[:MAX_VALUE] for old in env.get(name, [""]) for new in values]
             env[name] = list(dict.fromkeys(env.get(name, []) + values))[:MAX_READINGS]
     return env
 
@@ -1513,7 +1105,7 @@ def _fill(text, env):
     out = [parts[0]]
     for k in range(1, len(parts), 3):
         values = env.get(parts[k] or parts[k + 1], [])
-        out = [head + v + parts[k + 2] for head in out for v in values][:MAX_READINGS]
+        out = [(head + v + parts[k + 2])[:MAX_VALUE] for head in out for v in values][:MAX_READINGS]
     return out
 
 
@@ -1546,12 +1138,10 @@ def repo_root_refusal(method, body):
     return None
 
 
-def check_command(command, depth, single, readers_only=False, feeds_pipe=False, top=False, defines=False, env=None):
+def check_command(command, depth, single, readers_only=False, defines=False, env=None):
     words = words_of(command)
     if not words:
         return []
-    # echo/printf that feed no pipe only print their arguments: they are data, never a gh call or a nested shell
-    data_only = _print_head(command, feeds_pipe)
     marker = command[-1] if isinstance(command[-1], Mark) else None
     if marker in _used_markers:  # one marker covers one command
         marker = None
@@ -1576,18 +1166,13 @@ def check_command(command, depth, single, readers_only=False, feeds_pipe=False, 
         found += violations(t, depth + 1, defines, env)
     # A plain reader (grep, cat, ...) never runs its arguments either; a quoted pattern naming `api` is data.
     is_reader = readers_only and head < len(words) and not words[head].dynamic and str(words[head]) in READ_ONLY_EXES
-    text_words = {id(w) for w in _commit_messages(words)} if top and not defines and not feeds_pipe else set()
-    for w in ([] if is_gh or data_only else words):  # nested shell body, e.g. sh -c '...' or doppler run -- bash -c '...'
-        if id(w) in text_words:
-            continue
+    for w in ([] if is_gh else words):  # nested shell body, e.g. sh -c '...' or doppler run -- bash -c '...'
         # a verified reader skips only the bare `api` trigger; curl/wget and `repo edit` words still recurse (round 4 P2)
         if (("api" in _flat(w) and not is_reader) or re.search(r"\b(curl|wget)\b|\brepo\s+edit\b", w)
                 or re.search(r"\b(curl|wget)\b|\brepo\s+edit\b|\balias\s+(set|import)\b", _flat(w))) and re.search(r"\s", w):
             if POSITIONAL.search(w) and PROTECTED_HINT.search(text):  # bash -c 'gh api "$@"' _ <protected args>
                 found.append("a nested shell reading its arguments near a protected path cannot be inspected")
             found += violations(w, depth + 1, defines, env)
-    if data_only:
-        return found
     i = next((k for k, w in enumerate(words) if w == "api" and not w.dynamic), None)
     if i is None:
         head = next((w for w in words if not ASSIGNMENT.match(w)), None)

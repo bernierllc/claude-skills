@@ -1,6 +1,6 @@
 # gh-api-write-guard: replace the hand-written reader list with a real shell parse
 
-Status: partly shipped in 1.2.0 (see Outcome). Priority P2. Owner: the claude-skills project manager thread. Context: PR https://github.com/bernierllc/claude-skills/pull/254 (per-command judging), review rounds 1 to 8.
+Status: planned. The per-command judging it describes was never merged (see Outcome). Priority P2. Owner: the claude-skills project manager thread. Context: PR https://github.com/bernierllc/claude-skills/pull/254 (per-command judging), review rounds 1 to 8.
 
 ## What happened
 
@@ -32,7 +32,7 @@ Judging by program name needs a complete model of what each program can execute.
 
 ## Interim
 
-Until this ships, PR 254 keeps the default-deny shape with the shortened reader list, and known over-refusals are written in SKILL.md.
+Until this ships, the guard keeps the 1.0.1 judging of the whole line.
 
 ## Outcome (1.2.0, 2026-12-31)
 
@@ -42,16 +42,6 @@ The incumbent asked for was the parser destructive-guard ships, `destructive-gua
 
 `2026-12-03-destructive-guard-parser-split-threat-model.md` plans one shared shell reader for the guards. That reader must keep per-word quoting state before this guard can join it.
 
-### Fixed
+### Held out
 
-False positives, decided from the parsed command: a quoted `*`, `?` or `[` in a pure reader line (for example `grep 'gh api.*rulesets' . | head`), `git commit` and `gh issue|pr` messages from stdin or `$(cat <<EOF)`.
-
-### Still open
-
-The root cause above stands: after a line writes a file, judging still rests on a list of reader programs. A parser does not remove it. Known over-refusals that remain: `git` or `codex` after a write; a heredoc beside a protected `gh api` call in any other command. Removing the list means either an option allowlist per program or accepting write-then-run as out of scope. The second loosens the hook and needs the administrator's approval. Owner: the claude-skills project manager.
-
-Review fixes on the same release: `gh alias set` with a shell form or an expansion that can reach an api call or a repo edit, and `gh alias import`, are refused; `git commit -m` text is data like `-F -`; `git -C` and `gh -R` are read past; a line that defines a function gets no message exemption; unreadable hook input is refused.
-
-1.2.1: a computed program name counts as possibly `gh` for `alias set`/`import` and `repo edit --default-branch`; a line that defines a function gets no `gh` argument exemption; a joined `-C<dir>` is read past (git itself rejects that form).
-
-1.2.2: unquoted variables assigned on the line are expanded for the alias and `repo edit` checks; `git -c` is read past only for a few inert keys; `git commit -e` gets no message exemption. Not resolved: values set by `read`, `for`, arrays or a changed `IFS`.
+PR 254 first built per-command judging and message, `echo` and heredoc allowances (commit 25b7c37). They loosen the hook against 1.0.1, so they did not ship. They are listed in `2026-12-31-gh-api-write-guard-fail-closed.md`. The false positives that motivated them remain. 1.1.0 ships only added refusals.
