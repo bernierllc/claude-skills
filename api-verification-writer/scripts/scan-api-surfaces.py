@@ -52,52 +52,27 @@ EXPRESS_RE = re.compile(
     r"""\b(?:app|router|server|fastify)\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"`]([^'"`]+)['"`]""")
 PY_RE = re.compile(r"""@\s*\w+\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"]([^'"]+)['"]""")
 FLASK_RE = re.compile(r"""@\s*\w+\s*\.route\s*\(\s*['"]([^'"]+)['"](?:[^)]*methods\s*=\s*\[([^\]]*)\])?""")
+# Both anchor at a line start, so a `//` line, or `export` text inside a string or regex earlier on
+# a line, cannot match, and no lexer is needed.
+# shortcut: an `export` at a line start inside a multi-line string or block comment still matches; upgrade to a tokenizer if seen
 NEXT_METHOD_RE = re.compile(
-    r"export\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b")
-EXPORT_LIST_RE = re.compile(r"export\s*\{([^}]*)\}")  # `export { A, B as C }`, with or without `from`
+    r"^[ \t]*export\s+(?:async\s+)?(?:function|const|let|var)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b", re.M)
+EXPORT_LIST_RE = re.compile(r"^[ \t]*export\s*\{([^}]*)\}", re.M)  # `export { A, B as C }`, with or without `from`
+LIST_COMMENT_RE = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 
 
-def blank_comments_and_strings(text: str) -> str:
-    """Drop comments and empty out string/template literal bodies (quotes stay), so code
-    inside a comment or a string can neither add nor hide a route method."""
-    # shortcut: regex literals and `${}` inside templates are not parsed; fine for route files, upgrade to a real tokenizer if seen
-    out, i, n = [], 0, len(text)
-    while i < n:
-        two = text[i:i + 2]
-        if two == "//":
-            while i < n and text[i] != "\n":
-                i += 1
-        elif two == "/*":
-            end = text.find("*/", i + 2)
-            i = n if end < 0 else end + 2
-            out.append(" ")
-        elif text[i] in "'\"`":
-            quote = text[i]
-            out.append(quote)
-            i += 1
-            while i < n and text[i] != quote:
-                i += 2 if text[i] == "\\" else 1
-            out.append(quote)
-            i += 1
-        else:
-            out.append(text[i])
-            i += 1
-    return "".join(out)
-
-
 def next_methods(text: str) -> list[str]:
-    """HTTP methods a Next route file exports: declared (function/const) or listed in
-    `export { GET, X as POST }` (with or without `from`; the name after `as` is the exported
-    one; `type` specifiers are not values)."""
-    code = blank_comments_and_strings(text)
-    found = NEXT_METHOD_RE.findall(code)
-    for names in EXPORT_LIST_RE.findall(code):
-        for part in names.split(","):
+    """HTTP methods a Next route file exports: declared (function/const/let/var) or listed in
+    `export { GET, X as POST, h as "PUT" }` (with or without `from`; the name after `as` is the
+    exported one; `type` specifiers are not values)."""
+    found = NEXT_METHOD_RE.findall(text)
+    for names in EXPORT_LIST_RE.findall(text):
+        for part in LIST_COMMENT_RE.sub(" ", names).split(","):  # comments only inside the list body
             part = part.strip()
             if re.match(r"type\s", part):
                 continue
-            name = re.split(r"\s+as\s+", part)[-1]
+            name = re.split(r"\s+as\s+", part)[-1].strip("'\"")
             if name in HTTP_METHODS:
                 found.append(name)
     return list(dict.fromkeys(found))

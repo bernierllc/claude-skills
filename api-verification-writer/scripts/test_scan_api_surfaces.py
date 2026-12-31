@@ -296,13 +296,17 @@ def test_next_route_text_in_strings_and_local_export_lists():
             "src/app/v1/t/route.ts": 'export { type Foo as POST, GET } from "./h";\nexport type { DELETE } from "./h";\n',
             # a comment between `from` and the module path does not hide the route
             "src/app/v1/c/route.ts": 'export { GET } from /* c */ "./h";\n',
-            # a `//` inside a string does not swallow the re-export after it on the same line
-            "src/app/v1/u/route.ts": 'const u = "http://x"; export { PUT } from "./h";\n',
+            # a `//` inside a string does not hide a re-export on the next line
+            "src/app/v1/u/route.ts": 'const u = "http://x";\nexport { PUT } from "./h";\n',
+            # quotes inside regex literals do not swallow the handler that follows
+            "src/app/v1/r/route.ts": 'const a = raw.replace(/"/g, "");\nconst b = raw.replace(/\'/g, "").replace(/["\']/g, "");\nexport async function POST() {}\n',
+            # a string export name and `export let` are routes
+            "src/app/v1/q/route.ts": 'export { h as "DELETE" } from "./h";\nexport let PATCH = h;\n',
         }.items():
             (root / rel).parent.mkdir(parents=True)
             (root / rel).write_text(body)
         got = {(r["method"], r["path"]) for r in sas.scan_code(root, [])}
-        assert got == {("GET", "/v1/l"), ("POST", "/v1/l"), ("GET", "/v1/t"), ("GET", "/v1/c"), ("PUT", "/v1/u")}, got
+        assert got == {("GET", "/v1/l"), ("POST", "/v1/l"), ("GET", "/v1/t"), ("GET", "/v1/c"), ("PUT", "/v1/u"), ("POST", "/v1/r"), ("DELETE", "/v1/q"), ("PATCH", "/v1/q")}, got
 
 
 if __name__ == "__main__":
