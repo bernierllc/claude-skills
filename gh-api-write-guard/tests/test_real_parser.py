@@ -221,3 +221,17 @@ def test_a_line_that_hits_an_expansion_cap_is_refused(pad, tail):
 
 def test_a_cap_hit_on_a_line_that_never_names_gh_stays_allowed():
     assert not check(DUMMIES + "g=last; echo $g")
+
+
+@pytest.mark.parametrize("cmd", [
+    "echo ${X:-$(date)}; gh alias set z api",
+    "D=${1:-$(pwd)}; gh alias set e 'repo edit'",
+    "D=${1:-$(pwd)}; gh alias import x.yml",
+    "D=${1:-$(pwd)}; gh repo edit o/r --default-branch main",
+])
+def test_an_unparsable_line_with_alias_or_repo_edit_is_refused(cmd):
+    assert check(cmd)
+
+
+def test_an_unparsable_line_that_only_reads_stays_allowed():
+    assert not check("echo ${X:-$(date)}; gh pr view 1")

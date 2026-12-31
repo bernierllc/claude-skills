@@ -24,7 +24,7 @@ All need only one command line.
 - Options between `-c` and the script: `bash -c -e "$C"`.
 - Reading past `GIT_DIR=` or `GIT_WORK_TREE=` before `git commit -F -` (see the allowances below; it widens, so it is not in 1.1.0).
 
-Closed in 1.1.0: `bash -c -- "$C"`, `sh -c -- "$C"`, `eval "$C"` with variables set on the line, computed `gh repo edit` flags, `gh alias` definitions that can reach a protected write, and hook input that is not valid JSON, and a line naming gh whose variables exceed the expansion caps (64 readings, 65536 characters), which is now refused.
+Closed in 1.1.0: `bash -c -- "$C"`, `sh -c -- "$C"`, `eval "$C"` with variables set on the line, computed `gh repo edit` flags, `gh alias` definitions that can reach a protected write, and hook input that is not valid JSON, and a line naming gh whose variables exceed the expansion caps (64 readings, 65536 characters), which is now refused, and a line naming gh that the hook cannot parse and that holds `alias` or `repo edit`.
 
 ## Skill review findings (at e6293914)
 
@@ -35,7 +35,7 @@ Numbers are that review's. It reproduced 1, 2, 3, 5, 6 and 7 by judging command 
 | 1 | The numeric `organizations/<id>` path was not protected. | fixed in PR 254 | PR 254 author | done |
 | 2 | GitHub Enterprise `api/v3/` URLs passed, ruleset delete included. | fixed in PR 254 | PR 254 author | done |
 | 3 | Brace expansion passes, ruleset delete included: `gh {api,-XDELETE} repos/o/r/rulesets/1`, `{gh,api} ...`, `gh {repo,edit} ...`. | open | claude-skills project manager thread | 2027-01-08 |
-| 4 | A line the lexer cannot parse is allowed for default-branch changes: `D=${1:-$(pwd)}; gh repo edit o/r --default-branch main`, or the same prefix before `gh api -X PATCH repos/o/r --input "$D/b.json"`. | open | claude-skills project manager thread | 2027-01-08 |
+| 4 | A line the lexer cannot parse is allowed for default-branch changes: `D=${1:-$(pwd)}; gh api -X PATCH repos/o/r --input "$D/b.json"`. The `gh repo edit` and `gh alias` forms are refused in PR 254. | open | claude-skills project manager thread | 2027-01-08 |
 | 5 | Flags before the subcommand skip two checks: `gh repo --default-branch=main edit o/r`, `gh alias --clobber=true set ...`. | open | claude-skills project manager thread | 2027-01-08 |
 | 6 | Renaming the default branch passes: `gh api -X POST repos/o/r/branches/main/rename`. | open | claude-skills project manager thread | 2027-01-08 |
 | 7 | By reading and probe: a `tool_input` that is not an object raises outside the `try`, so the hook does not block. | open | claude-skills project manager thread | 2027-01-08 |

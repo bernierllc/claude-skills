@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PreToolUse guard: block an agent's `gh api` writes to GitHub objects an authorized human administrator owns.
 
-Blocks any non-GET/HEAD `gh api` call whose path is one of:
+When the hook can read the call, blocks a non-GET/HEAD `gh api` call whose path is one of:
   repos/<o>/<r>/environments/<name>[/...]      (except PUT/DELETE of .../secrets/<NAME>)
   repos/<o>/<r>/rulesets[/...]
   repos/<o>/<r>/branches/<b>/protection[/...]
@@ -802,6 +802,9 @@ def _violations(cmd, depth, defined, env):
         client = re.search(r"\b(curl|wget)\b", flat) and re.search(r"repos/|graphql|rulesets", flat)
         if near or client:
             return [f"a gh api or curl/wget call near a protected path cannot be parsed ({e}); run the literal command alone"]
+        # an alias definition or repo edit on an unparsable line would otherwise run unjudged
+        if GH_HINT.search(flat) and re.search(r"\balias\b|\brepo\s+edit\b", flat):
+            return [f"a line with gh alias or repo edit cannot be parsed ({e}); run the literal command alone"]
         return []
     cmds = commands(items)
     all_cmds = cmds + [c for body in subs for c in commands(body)]
