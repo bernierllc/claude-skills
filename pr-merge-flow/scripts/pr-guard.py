@@ -27,8 +27,8 @@ text is what the agent sees.
 5. No polling: `sleep` plus a `gh pr checks|view|status` / `gh run view|watch|list` query in
    one command. Use `gh pr checks <n> --watch --fail-fast` in the background instead.
 6. No Codex mention in a posted comment (`gh pr comment`, `gh issue comment`, `gh pr review`,
-   `gh api` fields or `--input`): it spends Matt's Codex quota. Later heads get a fallback review and attestation.
-   Override only on Matt's explicit ask: a `# codex-review-ok: <reason>` comment.
+   `gh api` fields or `--input`): it spends the repo owner's Codex quota. Later heads get a fallback review and attestation.
+   Override only on the repo owner's explicit ask: a `# codex-review-ok: <reason>` comment.
 
 Every tool call passes through here, so non-Bash input exits at once.
 """
@@ -466,7 +466,7 @@ def gh_pr(argv):
     return GH_ALIASES.get(words[0][1], words[0][1]), words[1]
 
 
-# Any at-mention of the Codex bot starts a Codex task on Matt's quota (program manager (PgM), 2026-11-19).
+# Any at-mention of the Codex bot starts a Codex task on the repo owner's quota (program manager (PgM), 2026-11-19).
 CODEX_MENTION = re.compile(r"(?<![\w.+-])@codex(?![\w-])", re.I)  # not an email like bob@codex.io
 # Commands that post a comment body: (words, flags whose value is a file holding the body).
 COMMENT_POSTS = {("pr", "comment"): ("-F", "--body-file"), ("issue", "comment"): ("-F", "--body-file"),
@@ -1713,10 +1713,10 @@ def _check(cmd, cwd, notes=None):
         return ("Blocked: never poll: run `gh pr checks <n> --watch --fail-fast` in the background "
                 "and let the harness wake you.")
     if (codex_mention_post(cmd, cwd) or codex_mention_post(raw, cwd)) and not has_override(cmd, "codex-review-ok"):
-        return ("Blocked: this comment mentions the Codex bot, which starts a Codex review on Matt's quota. "
+        return ("Blocked: this comment mentions the Codex bot, which starts a Codex review on the repo owner's quota. "
                 "Codex reviews a PR's first head only. For a later head, run a fallback reviewer and add "
                 "`Fallback review: <reviewer> on <sha> — verdict: <clean|findings fixed>` to the PR's "
-                "## Review section. Only when Matt explicitly asked for a Codex review here, add "
+                "## Review section. Only when the repo owner explicitly asked for a Codex review here, add "
                 "`# codex-review-ok: <reason>` (the colon is optional) to the command.")
     block = body_file_block(cmd, cwd)
     if block and not has_override(cmd, "codex-review-ok"):
@@ -1742,7 +1742,7 @@ def _check(cmd, cwd, notes=None):
                     "ask#463 marker: use one marker, without --admin.")
         # The --admin exception (admin_refusal) is vetted after the lookups; a `--disable-auto` call skips those, so it gets none.
         if flag_on(toks, ("--admin",)) and (not waiver_sha(cmd) or flag_on(toks, ("--disable-auto",))):
-            return "Blocked: never bypass required checks with --admin; fix the red check or ask Matt."
+            return "Blocked: never bypass required checks with --admin; fix the red check or ask the repo owner."
 
         if flag_on(toks, ("--auto",)):
             return ("Blocked: never `--auto`: Review Gate does not re-run on late review or thread events, "
@@ -1781,7 +1781,7 @@ def _check(cmd, cwd, notes=None):
         if not why and flag_on(toks, ("--admin",)):
             denied = admin_refusal(seen["head"], seen["view"], marker if heads[-1] == marker else None, seen.get("waived"))
             if denied:
-                return f"Blocked: never bypass required checks with --admin ({denied}); fix the red check or ask Matt."
+                return f"Blocked: never bypass required checks with --admin ({denied}); fix the red check or ask the repo owner."
             kept.append(f"ADMIN merge (--admin) of {ref or 'this branch'} on head {heads[-1]} under not-green-ok "
                         f"{NOT_GREEN_REASON}: log it on ask#463")
         if notes is not None and not why:
