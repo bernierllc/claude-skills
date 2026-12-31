@@ -35,37 +35,43 @@ An absent field means undeclared. Undeclared is flagged only once `org.supported
 ## The check
 
 `check-org-projects.py` (stdlib only, run whole-tree in CI and on the index at pre-commit, with `--report`):
+
 0. A manifest with `org.supported` or `projects.supported` absent: inventory line `[not-declared]` naming the service and the missing top-level field. It is non-blocking in every mode and is what lets the report name every service still undeclared.
 1. `org.supported` or `projects.supported` true (the service opted in): every operation and every `surfaces.ingress[]` entry must declare both `orgScoped` and `projectScoped`. Any missing one is finding `[undeclared]`, naming the operation or ingress entry and the missing field. Blocking.
 2. For an opted-in service, when any of the three predicates is explicitly false (`orgScoped: false`, `projectScoped: false`, `projects.supported: false`) and `projectReason` is missing or empty: one `[reason]` finding per operation or ingress entry, however many predicates are false. Blocking.
 3. An MCP tool or REST route present in the source but missing from the manifest: left to `register-service-endpoints`; this check does not duplicate it.
-4. Two modes. Default (CI and pre-commit): lists every finding with the file and operation and exits non-zero only for blocking findings (`[undeclared]`, `[reason]`), which exist only for services that opted in; `[not-declared]` never fails. `--report`: prints counts per service, including `[not-declared]`, and always exits zero. While no service has opted in, the default mode cannot fail, so landing it is report-only in effect; a service leaves that state by setting its flags, with no later switch to schedule.
+4. Two modes. Default (CI and pre-commit): lists every finding with the file and operation and exits non-zero only for blocking findings (`[undeclared]`, `[reason]`), which exist only for services that opted in; `[not-declared]` never fails. `--report`: prints counts per service, including `[not-declared]`, and exits zero whatever the findings are; it exits non-zero only when the run itself is invalid or incomplete: an empty or unreadable `--fleet` list, or any repo whose manifest could not be retrieved for a reason other than confirmed absence (an API error, a rate limit, a timeout). A run that inspected fewer services than the list names is never a success. While no service has opted in, the default mode cannot fail, so landing it is report-only in effect; a service leaves that state by setting its flags, with no later switch to schedule.
 
-Inputs. The check takes manifest paths as arguments (a repo's own `nevar.service.json` in CI and pre-commit). `claude-skills` tracks no manifests, so the fleet report has its own input: `--fleet <file>`, a list of `<owner>/<repo>` names. The Program Manager supplies that list from the service list it already keeps; the report reads each repo's default-branch `nevar.service.json` with `gh api` and prints `[no-manifest]` for a repo without one, so a repo that never declared anything is still named. The claude-skills PM runs the first fleet report and hands the list and command to the Program Manager, who runs it weekly after that (to confirm with the Program Manager when the check PR opens). The blocking check is installed in each service repo by the nevar-service-template (a CI step and a pre-commit entry, vendored the way `register-service-endpoints` is), so an existing service gets it when its PM re-syncs from the template.
+Inputs. The check takes manifest paths as arguments (a repo's own `nevar.service.json` in CI and pre-commit). `claude-skills` tracks no manifests, so the fleet report has its own input: `--fleet <file>`, a list of `<owner>/<repo>` names. The Program Manager supplies that list from the service list it already keeps; the report reads each repo's default-branch `nevar.service.json` with `gh api` and prints `[no-manifest]` only when the API confirms the file is absent (a 404), so a repo that never declared anything is still named. The claude-skills PM runs the first fleet report and hands the list and command to the Program Manager, who runs it weekly after that (to confirm with the Program Manager when the check PR opens). The blocking check reaches a service repo through the nevar-service-template (a CI step and a pre-commit entry, vendored the way `register-service-endpoints` is). A template re-sync alone does not install it: the template manages `scripts/vendor/` and keeps a repo's existing workflows and `package.json`, and its approved plan names no pre-commit install. So the stub must add both entry points (the template PM's work, to confirm with them), and each service PM's adoption step is explicit: install the CI step and the pre-commit entry, then run the check against that repo's manifest and see it fail on a manifest with one `orgScoped` removed. A service PM does not set a support flag true before that run.
 
-Tests: a real manifest fixture per rule (pass and fail), and a mutation test with these exact outcomes on one opted-in fixture:
-- delete an optional `projectReason` where all three predicates are true: zero findings, exit 0;
-- delete the only `true` top-level support flag of an opted-in service (the other flag is `false`): the service is no longer opted in, so exactly one non-blocking `[not-declared]` line and exit 0;
-- delete one required `orgScoped` or `projectScoped` on an operation or ingress entry: exactly one `[undeclared]` finding, exit 1;
-- blank `projectReason` where a predicate is false: exactly one `[reason]` finding, exit 1;
-- the fixture that fails in default mode (exit 1) run with `--report`: exit 0, counts printed.
+Declared is not enforced. The check proves a service declares its scope on every operation; it cannot prove a handler calls the Projects access seam. The hub's service-template plan (its T8) assigns AEC the gate that verifies services call that seam. Until that gate exists, the fleet count below is a count of declared support, and the report labels it that way; a service counts as verified only when the T8 gate passes for it.
+
+Tests: a real manifest fixture per rule (pass and fail), and a mutation test. Two named starting states:
+- Fixture A: `org.supported` true, `projects.supported` true, every operation and ingress entry declares `orgScoped` true and `projectScoped` true, one operation also carries a non-empty `projectReason`.
+- Fixture B: `org.supported` true, `projects.supported` false, every operation and ingress entry declares both predicates, every one carries a non-empty `projectReason`.
+
+Outcomes:
+- A, delete the optional `projectReason`: zero findings, exit 0;
+- B, delete `org.supported` (the only `true` flag): the service is no longer opted in, so exactly one non-blocking `[not-declared]` line and exit 0;
+- A, delete one `orgScoped` or `projectScoped` on an operation or ingress entry: exactly one `[undeclared]` finding, exit 1;
+- B, blank the `projectReason` on one operation (a predicate is false): exactly one `[reason]` finding, exit 1;
+- the exit-1 fixture run with `--report`: exit 0, counts printed; `--report` with an empty fleet file: exit non-zero; `--report` with a repo that returns an API error rather than 404: exit non-zero and that repo named.
 
 ## Rollout
 
 Order, with the dependency named: the check ships first, the template stub after, because the template's approved plan starts its stub only once the check exists and the hub has published revision 18 and the template pin has moved.
 
-1. This repo lands the check in its default mode (blocking only for opted-in services, so non-failing until the first opt-in) with the `--fleet` report and a skill paragraph that says "declare org and project scope".
-2. The hub publishes ServiceManifest revision 18; the template PM moves its pin and lands the stub and the vendored CI step (their date, after step 1 and the hub date).
-3. Each service PM sets `org.supported` and `projects.supported` true when ready; the check becomes blocking for that service from that moment.
-4. The program manager tracks the count of services with both true.
+1. This repo lands the check in its default mode (blocking only for opted-in services, so non-failing until the first opt-in) with the `--fleet` report and a skill paragraph that says "declare org and project scope". The template PM's plan needs the checker before it starts the stub, so the handoff to them is the check PR's head, which they can vendor before it merges.
+2. The hub publishes ServiceManifest revision 18; the template PM moves its pin and lands the stub, the vendored CI step and the pre-commit entry (their date, after step 1 and the hub date).
+3. Each service PM installs and exercises both entry points (see "The check"), then sets `org.supported` and `projects.supported` true when ready; the check becomes blocking for that service from that moment.
+4. The program manager tracks two counts: services with both flags true (declared) and services that also pass the hub's T8 access-seam gate (verified), the second only once that gate exists.
 
 ## Dates
 
-Each date answers: effort, wait, what blocks earlier, earliest.
-- This plan file: PR open 2026-12-31 14:30Z. Effort about 2 hours. No wait. Blocked earlier only by queue. Earliest 14:10Z.
-- Check in report-only mode, with tests: PR open 2027-01-02 18:00Z. Effort about 5 hours. Wait: the template PM confirming revision 18 field names (they confirm by 12:00Z today; if the names move this date moves). Earliest 2027-01-01 18:00Z.
-- Skill paragraph and the fleet report: with the check PR.
-- Template stub and vendored CI step: the template PM's date, after the check PR and the hub's revision 18 (due 2027-01-02 12:00Z) and the pin move.
+Each date gives four lines: effort; wait or queue, named separately; what blocks an earlier date; the earliest date if that blocker is removed.
+- This plan file, PR open: 2026-12-31 13:55Z, done. Merge: the claude-skills PM merges after my HANDOFF, due 15:00Z. Effort about 2 hours (spent). Review wait: Codex rounds, about 15 minutes each. Queue: the claude-skills PM's check-in at 15:05Z. Blocker for an earlier merge: Review Gate stays red until the review attestation and label are in. Earliest: right after a clean review round.
+- Check PR with tests, skill paragraph and the fleet report: PR open 2027-01-01 18:00Z, which is also the handoff date to the template PM. Effort about 5 hours. Wait: none (the template PM confirmed the field names and the pinned template plan clears that wait). Queue: my other dated work for 2026-12-31 and 2027-01-01 (promotion-owner rules 19:00Z, lease-handoffs 22:00Z, stub-pointer sort 2027-01-01 12:00Z). Blocker for an earlier date: that queue. Earliest 2027-01-01 12:00Z if those items move. Merge by 2027-01-02 12:00Z (review rounds and the claude-skills PM's queue).
+- Template stub, vendored CI step and pre-commit entry: the template PM's date (their plan targets a 2027-01-02 merge around 14:00Z); it depends on the check handoff above and the hub's revision 18 (due 2027-01-02 12:00Z) and the pin move. Their date is theirs to confirm, with those three dependencies named.
 
 ## Done when
 
