@@ -1,6 +1,6 @@
 ---
 name: gh-api-write-guard
-description: Use when installing or changing the PreToolUse hook that stops an agent's honest or accidental changes to GitHub objects an administrator owns (repository rulesets, branch protection, environments, the default branch, and anything under an orgs/, organizations/ or enterprises/ path) through gh api, gh repo edit, curl or wget, when switching on its one allowed write (creating a branch ruleset under a verified ask), or when a command was just refused with a gh-api-write-guard message. Ships the hook, the installation-file writer and its tests.
+description: Use when installing or changing the PreToolUse hook aimed at an agent's honest or accidental changes to GitHub objects an administrator owns (repository rulesets, branch protection, environments, the default branch, and anything under an orgs/, organizations/ or enterprises/ path) through gh api, gh repo edit, curl or wget (it refuses the forms it can read; some get past), when switching on its one allowed write (creating a branch ruleset under a verified ask), or when a command was just refused with a gh-api-write-guard message. Ships the hook, the installation-file writer and its tests.
 version: 1.1.0
 ---
 
@@ -61,7 +61,7 @@ doppler run --only-secrets GH_TOKEN -p <project> -c <config> -- gh api -X POST r
 
 ## Trust
 
-`gh`, `aec` and the installation file all pass one trust check on every call. At install the writer checks the installation file, and checks `gh` and `aec` only when `--gh-path` or `--aec-path` is given. The check is: owned by root or the current user, no group or other write bit, and no write-granting ACL on the file or any directory above it (`ls -lde` on macOS, `getfacl` where present; an unreadable ACL means refuse). A configured `gh` or `aec` path inside a git working tree or the working directory is also refused. They are found only by the absolute paths in the installation file, or in a fixed system list. Never through `PATH`. A configured path that fails the check is not replaced by a fallback.
+`gh`, `aec` and the installation file all pass one trust check on every call. At install the writer checks the installation file, and checks `gh` and `aec` only when `--gh-path` or `--aec-path` is given. The check is: owned by root or the current user, no group or other write bit, and no write-granting ACL on the file or any directory above it (`ls -lde` on macOS, `getfacl` where present; an unreadable ACL means refuse). A configured `gh` or `aec` path inside a git working tree or the working directory is also refused; the one exception is that a `.git` at `/opt/homebrew` or `/usr/local` itself does not count. They are found only by the absolute paths in the installation file, or in a fixed system list. Never through `PATH`. A configured path that fails the check is not replaced by a fallback.
 
 ## Wiring it
 

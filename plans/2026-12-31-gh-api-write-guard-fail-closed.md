@@ -61,7 +61,7 @@ Numbers are that review's. It reproduced 1, 2, 3, 5, 6 and 7 by judging command 
 | 12 | From the Cursor review of 1c00218: GraphQL organization mutations pass (`updateOrganization`, `deleteOrganization`). `SKILL.md` now says so. | open | claude-skills project manager thread | 2027-01-08 |
 | 13 | Organization and environment variables and organization secrets pass through `gh variable set --env` or `--org` and `gh secret set --org`. 1.0.1 allows these too. | open | claude-skills project manager thread | 2027-01-08 |
 
-From the earlier review at 9351406b: its computed flag name finding is closed in 1.1.0; the rest are rows above. Findings 5, 6, 7, 12 and 13 are not closed by the literal-command fix; see "Correct fix".
+From the earlier review at 9351406b: its computed flag name finding is closed in 1.1.0; the rest are rows above. Findings 4, 5, 6, 7, 12 and 13 are not closed by the literal-command fix; see "Correct fix".
 
 ## Allowances held out of 1.1.0
 
@@ -82,9 +82,9 @@ The fail-closed design must say which of these classes it widens.
 
 ## Correct fix
 
-Stop expanding. When a line could resolve to `gh api` (write), `gh alias set|import` or `gh repo edit`, require the program, the subcommand and every argument that could carry a method, path or flag to be literal, and refuse otherwise with a message that names the fix: write the literal command. A shell fed by a heredoc, a here-string or a pipe counts as non-literal, and an `xargs`-fed `gh repo edit` is refused. Remove `readings`, `_assigned`, `_fill` and `shell_text` once this covers their rows.
+Stop expanding. When a line could resolve to `gh api` (write), `gh alias set|import` or `gh repo edit`, require the program, the subcommand and every argument that could carry a method, path or flag to be literal, and refuse otherwise with a message that names the fix: write the literal command. A shell fed by a heredoc, a here-string or a pipe counts as non-literal, and an `xargs`-fed `gh repo edit` is refused. `curl` and `wget` are outside this rule: their rows above stay open, and today's refusals of them stay, for example `C='curl -X DELETE https://api.github.com/orgs/o'; bash -c "$C"`. Remove `readings`, `_assigned`, `_fill` or `shell_text` only once no `gh`, `curl` or `wget` refusal depends on it.
 
-That rule is aimed only at commands built by expansion or fed indirectly. It does not fix literal commands: findings 5 (`gh repo --default-branch=main edit o/r`), 6, 12 and 13, the other organization and enterprise path roots, globbed hosts, a non-ASCII path, a GitHub URL after other text in a word, a destination the hook does not see (`Host:`, `--resolve`, `--connect-to`, URLs from a file, `curl -K`), other clients, or hook input of the wrong shape (finding 7). Each of those needs its own refusal rule or stays a documented limit.
+That rule is aimed only at commands built by expansion or fed indirectly. It does not fix finding 4: a line the lexer cannot parse, such as `D=${1:-$(pwd)}; gh api -X PATCH repos/o/r --input "$D/b.json"`, still passes unless unparseable lines get their own refusal. Nor does it fix literal commands: findings 5 (`gh repo --default-branch=main edit o/r`), 6, 12 and 13, the other organization and enterprise path roots, globbed hosts, a non-ASCII path, a GitHub URL after other text in a word, a destination the hook does not see (`Host:`, `--resolve`, `--connect-to`, URLs from a file, `curl -K`), other clients, or hook input of the wrong shape (finding 7). Each of those needs its own refusal rule or stays a documented limit.
 
 ## Design questions to settle first
 
