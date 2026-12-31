@@ -284,6 +284,27 @@ def test_next_route_reexporting_its_handlers_counts_as_a_route():
         assert got == {("GET", "/v1/x"), ("POST", "/v1/x"), ("DELETE", "/v1/y"), ("PATCH", "/v1/y"), ("GET", "/v1/c"), ("POST", "/v1/c"), ("GET", "/v1/d"), ("DELETE", "/v1/m")}, got
 
 
+def test_next_route_text_in_strings_and_local_export_lists():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        for rel, body in {
+            # code-looking text inside a string or template literal is not a route
+            "src/app/v1/s/route.ts": 'const s = "export { DELETE } from \\"./h\\"";\nconst t = `export async function POST() {}`;\n',
+            # an import followed by a local export list (no `from`) is a route
+            "src/app/v1/l/route.ts": 'import { GET, POST } from "./h";\nexport { GET, POST };\n',
+            # a type-only specifier is not a value export, and neither is an `export type {}` list
+            "src/app/v1/t/route.ts": 'export { type Foo as POST, GET } from "./h";\nexport type { DELETE } from "./h";\n',
+            # a comment between `from` and the module path does not hide the route
+            "src/app/v1/c/route.ts": 'export { GET } from /* c */ "./h";\n',
+            # a `//` inside a string does not swallow the re-export after it on the same line
+            "src/app/v1/u/route.ts": 'const u = "http://x"; export { PUT } from "./h";\n',
+        }.items():
+            (root / rel).parent.mkdir(parents=True)
+            (root / rel).write_text(body)
+        got = {(r["method"], r["path"]) for r in sas.scan_code(root, [])}
+        assert got == {("GET", "/v1/l"), ("POST", "/v1/l"), ("GET", "/v1/t"), ("GET", "/v1/c"), ("PUT", "/v1/u")}, got
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

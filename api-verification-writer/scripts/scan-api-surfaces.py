@@ -54,18 +54,52 @@ PY_RE = re.compile(r"""@\s*\w+\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"]([^
 FLASK_RE = re.compile(r"""@\s*\w+\s*\.route\s*\(\s*['"]([^'"]+)['"](?:[^)]*methods\s*=\s*\[([^\]]*)\])?""")
 NEXT_METHOD_RE = re.compile(
     r"export\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b")
-REEXPORT_RE = re.compile(r"export\s*\{([^}]*)\}\s*from\s*['\"]")
+EXPORT_LIST_RE = re.compile(r"export\s*\{([^}]*)\}")  # `export { A, B as C }`, with or without `from`
 HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 
 
+def blank_comments_and_strings(text: str) -> str:
+    """Drop comments and empty out string/template literal bodies (quotes stay), so code
+    inside a comment or a string can neither add nor hide a route method."""
+    # shortcut: regex literals and `${}` inside templates are not parsed; fine for route files, upgrade to a real tokenizer if seen
+    out, i, n = [], 0, len(text)
+    while i < n:
+        two = text[i:i + 2]
+        if two == "//":
+            while i < n and text[i] != "\n":
+                i += 1
+        elif two == "/*":
+            end = text.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            out.append(" ")
+        elif text[i] in "'\"`":
+            quote = text[i]
+            out.append(quote)
+            i += 1
+            while i < n and text[i] != quote:
+                i += 2 if text[i] == "\\" else 1
+            out.append(quote)
+            i += 1
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
 def next_methods(text: str) -> list[str]:
-    """HTTP methods a Next route file exports: declared (function/const) or re-exported
-    (`export { GET, X as POST } from "..."`, the name after `as` is the exported one)."""
-    # shortcut: a `//` inside a string literal strips the rest of its line, hiding a re-export on that line; fine for route files, upgrade to a tokenizer if seen
-    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)  # a comment must not hide or add a method
+    """HTTP methods a Next route file exports: declared (function/const) or listed in
+    `export { GET, X as POST }` (with or without `from`; the name after `as` is the exported
+    one; `type` specifiers are not values)."""
+    code = blank_comments_and_strings(text)
     found = NEXT_METHOD_RE.findall(code)
-    for names in REEXPORT_RE.findall(code):
-        found += [n for n in (re.split(r"\s+as\s+", part.strip())[-1] for part in names.split(",")) if n in HTTP_METHODS]
+    for names in EXPORT_LIST_RE.findall(code):
+        for part in names.split(","):
+            part = part.strip()
+            if re.match(r"type\s", part):
+                continue
+            name = re.split(r"\s+as\s+", part)[-1]
+            if name in HTTP_METHODS:
+                found.append(name)
     return list(dict.fromkeys(found))
 
 
