@@ -181,3 +181,26 @@ def test_installed_copy_of_this_version_matches_source():
 
 def test_a_value_that_doubles_itself_is_still_judged():
     assert check("g=aaaaaaaa; " + "g+=$g; " * 60 + D)
+
+
+@pytest.mark.parametrize("cmd", [
+    "gh api -X DELETE organizations/123/rulesets/1",
+    "gh api -X PUT organizations/123/actions/permissions",
+    "gh api -X DELETE https://api.github.com/organizations/123/rulesets/1",
+    f"gh api -X DELETE https://ghe.example.com/api/v3/{R}",
+    f"gh api -X DELETE api/v3/{R}",
+    f"gh api -X DELETE API/V3/{R}",
+    "gh api https://ghe.example.com/api/graphql -f query='mutation { deleteRepositoryRuleset(input: {}) { x } }'",
+    "gh api -X POST api/v3//x",
+])
+def test_path_aliases_are_protected(cmd):
+    assert check(cmd)
+
+
+@pytest.mark.parametrize("cmd", [
+    "gh api organizations/123/rulesets",
+    f"gh api https://ghe.example.com/api/v3/{R}",
+    f"gh api -X POST https://ghe.example.com/api/v3/{N}/issues/1/comments -f body=hi",
+])
+def test_path_alias_reads_and_unrelated_writes_stay_allowed(cmd):
+    assert not check(cmd)

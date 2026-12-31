@@ -1,6 +1,6 @@
 ---
 name: gh-api-write-guard
-description: Use when installing or changing the PreToolUse hook that stops an agent from changing GitHub objects an administrator owns (repository and organization rulesets, branch protection, environments, the default branch) through gh api, gh repo edit, curl or wget, when switching on its one allowed write (creating a branch ruleset under a verified ask), or when a command was just refused with a gh-api-write-guard message. Ships the hook, the installation-file writer and its tests.
+description: Use when installing or changing the PreToolUse hook that stops an agent's honest or accidental changes to GitHub objects an administrator owns (repository and organization rulesets, branch protection, environments, the default branch) through gh api, gh repo edit, curl or wget, when switching on its one allowed write (creating a branch ruleset under a verified ask), or when a command was just refused with a gh-api-write-guard message. Ships the hook, the installation-file writer and its tests.
 version: 1.1.0
 ---
 
@@ -10,8 +10,8 @@ A Claude Code `PreToolUse` hook on `Bash`, in `scripts/gh-api-write-guard.py`. E
 
 ## What it refuses
 
-- Any change to GitHub objects an administrator owns: ruleset paths, branch protection, environments (except a secret set or delete), every `orgs/` path, GraphQL mutations on those objects.
-- **Every PUT, PATCH and DELETE of a ruleset**, through `gh api`, `curl` and `wget`, whatever else is on the line. An agent cannot change or remove an existing ruleset.
+- Any change to GitHub objects an administrator owns: ruleset paths, branch protection, environments (except a secret set or delete), every `orgs/` and `organizations/` path, GraphQL mutations on those objects.
+- **PUT, PATCH and DELETE of a ruleset** through `gh api`, `curl` and `wget`, GitHub Enterprise `api/v3/` URLs included, when the hook can read the call. The forms under "Not closed" below get past it.
 - **Default-branch changes**: a repository PATCH that sets `default_branch` or whose body cannot be inspected, and `gh repo edit --default-branch`, also in their `curl` and `wget` forms.
 - `curl` and `wget` writes of any method to a rulesets URL, and GraphQL writes through them that name a ruleset mutation or whose body cannot be read.
 
@@ -21,7 +21,7 @@ Known limits of that check: a computed last segment that expands to `../repos/o/
 
 `gh alias` is judged when the alias is set, because it runs later under a name the hook never sees: `gh alias import`, a shell alias (`!` or `--shell`), an expansion the hook cannot read, and an expansion that is or can be completed into an `api` call or a `repo edit` are all refused. A program name computed at run time (`$g`) is treated as possibly `gh` for `alias` and `repo edit --default-branch`, and on a line that defines a function `gh` arguments are not taken as data. Unquoted variables assigned on the same line are expanded for the `alias` and `repo edit` checks. Quoted ones are filled in for `eval` and for the first argument after `-c` (or after `-c --`) of `sh`, `bash`, `zsh`, `dash` or `ksh`, and only when every variable in that text is assigned on the line. When `gh repo edit` is written literally, an argument computed at run time is refused unless it is the quoted value of a text flag such as `--description`, or joined to a literal long flag with `=` and quoted. Hook input that is not valid JSON is refused.
 
-Not closed, among others: an extra unset variable in the nested text (`eval "$C" "$x"`), a computed `repo` or `edit` word, options between `-c` and the script, a here-string, heredoc or pipe into a shell, flags before the subcommand, brace expansion, a branch rename through the API, and other expansion forms.
+Not closed, among others: a default-branch change behind an extra unset variable (`eval "$C" "$x"`), a computed `repo` or `edit` word, options between `-c` and the script, a here-string, heredoc or pipe into a shell, flags before the subcommand, brace expansion, a branch rename through the API, and other expansion forms.
 
 Scope: it stops honest and accidental writes. Obfuscated spellings, and a process that holds an administrator credential, are out of scope; the real control is credential permissions. A same-user process can also replace the hook.
 
@@ -70,6 +70,7 @@ A machine counts as rolled out only when all hold: the settings' own command ans
 
 `pytest gh-api-write-guard/tests` (`guardlib.py` is the shared harness, `ported_rows.json` the earlier guard's rows):
 
+- `test_rule_quoted_words.py`: an `xargs`, `eval`, `exec` or `source` word inside a reader's own arguments is data; where the shell would run it, it is refused.
 - `test_review_round1.py`, `test_review_round2.py`: regression rows pinned from the adversarial review rounds, one test per finding.
 - `test_rule_ported_table.py`: the earlier guard's refusal and allowance tables on synthetic names; the creates it allowed that this version refuses are pinned.
 - `test_rule_ruleset_writes.py`: ruleset PUT, PATCH, DELETE, GraphQL, curl, wget and default-branch rows.

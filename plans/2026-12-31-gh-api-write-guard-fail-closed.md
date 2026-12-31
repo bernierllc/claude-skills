@@ -19,7 +19,7 @@ All need only one command line.
 - A shell reading a heredoc or a pipe: `bash <<'E'` or `cat <<E | bash` around `gh alias set` or `gh repo edit --default-branch`.
 - Values set by `read`, `for`, `printf -v`, positional parameters, `$(...)`, arrays or a changed `IFS`.
 - More than 64 assignments to one name, or a value longer than 65536 characters, pushes the dangerous text out of what is checked.
-- One unset extra variable makes `_fill` return nothing, so `eval "$C" "$x"` and `bash -c "$C $x"` are allowed.
+- One unset extra variable makes `_fill` return nothing, so a default-branch change in `eval "$C" "$x"` or `bash -c "$C $x"` is allowed (a ruleset delete and an alias definition are still refused).
 - A computed or split `repo` or `edit` word: `e=edit; gh repo "$e" "$f" dev`. `repo_edit_computed` reads the words as written, not expanded.
 - A here-string into a shell: `bash <<< "$C"`.
 - Options between `-c` and the script: `bash -c -e "$C"`.
@@ -27,20 +27,25 @@ All need only one command line.
 
 Closed in 1.1.0: `bash -c -- "$C"`, `sh -c -- "$C"`, `eval "$C"` with variables set on the line, computed `gh repo edit` flags, `gh alias` definitions that can reach a protected write, and hook input that is not valid JSON.
 
-## Skill review findings (at 9351406b)
+## Skill review findings (at e6293914)
 
-Findings 1 to 5 are also allowed by 1.0.1. Checked against 1.1.0 by judging the command strings.
+Numbers are that review's. It reproduced 1, 2, 3, 5, 6 and 7 by judging command strings, and 4 with the `repo edit` form. The target dates were set by the author of PR 254 on 2026-12-31; the owner may re-date them.
 
-| # | Finding | State in 1.1.0 |
-|---|---|---|
-| 1 | A line the lexer cannot parse is allowed for default-branch changes: `D=${1:-$(pwd)}; gh repo edit o/r --default-branch main`, or the same prefix before `gh api -X PATCH repos/o/r --input "$D/b.json"`. Ruleset and environment deletes stay refused. | open |
-| 2 | Flags before the subcommand skip two checks: `gh repo --default-branch=main edit o/r`, `gh alias --clobber=true set ...`. | open |
-| 3 | Brace expansion passes, ruleset delete included: `gh {api,-XDELETE} repos/o/r/rulesets/1`, `{gh,api} ...`, `gh {repo,edit} ...`. | open |
-| 4 | A computed flag name: `gh repo edit o/r --"$FLAG" main`, `--$FLAG=main`. | closed |
-| 5 | Renaming the default branch: `gh api -X POST repos/o/r/branches/main/rename`. | open |
-| 6 | SKILL.md pointed installed users at a plan they do not have, and the description promises more than the guard does given the bypasses. | pointer removed; description open |
-| 7 | The module docstring does not mention the `gh alias` refusal. | open |
-| 8 | By reading only: a `tool_input` that is not an object raises outside the `try`, so the hook does not block. | open |
+| # | Finding | State | Owner | Target |
+|---|---|---|---|---|
+| 1 | The numeric `organizations/<id>` path was not protected. | fixed in PR 254 | PR 254 author | done |
+| 2 | GitHub Enterprise `api/v3/` URLs passed, ruleset delete included. | fixed in PR 254 | PR 254 author | done |
+| 3 | Brace expansion passes, ruleset delete included: `gh {api,-XDELETE} repos/o/r/rulesets/1`, `{gh,api} ...`, `gh {repo,edit} ...`. | open | claude-skills project manager thread | 2027-01-08 |
+| 4 | A line the lexer cannot parse is allowed for default-branch changes: `D=${1:-$(pwd)}; gh repo edit o/r --default-branch main`, or the same prefix before `gh api -X PATCH repos/o/r --input "$D/b.json"`. | open | claude-skills project manager thread | 2027-01-08 |
+| 5 | Flags before the subcommand skip two checks: `gh repo --default-branch=main edit o/r`, `gh alias --clobber=true set ...`. | open | claude-skills project manager thread | 2027-01-08 |
+| 6 | Renaming the default branch passes: `gh api -X POST repos/o/r/branches/main/rename`. | open | claude-skills project manager thread | 2027-01-08 |
+| 7 | By reading and probe: a `tool_input` that is not an object raises outside the `try`, so the hook does not block. | open | claude-skills project manager thread | 2027-01-08 |
+| 8 | Other expansion forms pass (the list above). | open | claude-skills project manager thread | 2027-01-08 |
+| 9 | Absolute claims in `SKILL.md` and the docstring, and no `gh alias` refusal in the docstring. | fixed in PR 254 | PR 254 author | done |
+| 10 | The Tests list omitted `test_rule_quoted_words.py`. | fixed in PR 254 | PR 254 author | done |
+| 11 | The real-parser plan's Outcome heading said 1.2.0. | fixed in PR 254 | PR 254 author | done |
+
+From the earlier review at 9351406b: its computed flag name finding is closed in 1.1.0; the rest are rows above. Findings 3 to 8 are not closed by the literal-command fix alone where they concern API paths or hook input (6 and 7).
 
 ## Allowances held out of 1.1.0
 

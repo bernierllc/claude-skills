@@ -34,7 +34,7 @@ Judging by program name needs a complete model of what each program can execute.
 
 Until this ships, the guard keeps the 1.0.1 judging of the whole line.
 
-## Outcome (1.2.0, 2026-12-31)
+## Outcome (1.1.0, 2026-12-31)
 
 ### Parser choice
 
