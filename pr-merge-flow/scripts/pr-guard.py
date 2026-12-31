@@ -635,7 +635,7 @@ def merge_alone(cmd):
     shortcut: only a merge the parser recognises reaches this check. A `gh` or `merge` spelled with `$'...'` or
     `$"..."` quoting (`$'\\x67h' pr merge`), or built at run time (`g[h]`, `g?`, `$G`, eval), is not recognised,
     so none of the merge checks run on it, the same as main 1.6.6. The fix is the shared tokenizer:
-    plans/2026-12-06-pr-guard-quoting-scanner.md (AEC PM ruling, ops#218 comment 7469958977)."""
+    plans/2026-12-06-pr-guard-quoting-scanner.md (a recorded project manager ruling)."""
     code = strip_comments_and_heredocs(cmd)
     if ANSI in code:
         return False
@@ -1082,7 +1082,7 @@ NOT_GREEN_EXTRA_PRS = frozenset({("bernierllc/nevar-plan", 178, "ci/ubicloud-run
 # to do what you need to do to get the repos working on ubicloud" and "roll this out to all the repos" as covering the
 # hub-runner re-vendor PRs; the ruling logs that reading as owed to Matt, so it is not his naming of this branch.
 NOT_GREEN_STAGING_BRANCHES = frozenset({"ci/hub-runner-revendor"})
-NOT_GREEN_UNTIL = datetime.date(2026, 12, 31)  # last UTC day the waiver and the --admin exception work; the AEC PM retires or extends it
+NOT_GREEN_UNTIL = datetime.date(2026, 12, 31)  # last UTC day the waiver and the --admin exception work; the waiver's owner, the PM, retires or extends it
 # 1.11.2: PRs whose base is main, each named at one head sha, and only those. A main-based PR is outside the staging
 # pattern above, so it is covered only when (repo, PR number) is a key here and its live head equals the value.
 # 1.11.3: the one entry is nevar-platform-ops #466 (ci/ubicloud-runners into main, which carries the review-gate 5.4.1

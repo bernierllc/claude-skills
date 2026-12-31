@@ -1543,7 +1543,7 @@ for cmd in (PROMO + "  # harmless \\ comment", PROMO + " --body 'C:\\docs'", PIN
 for cmd in (PROMO + ' --body "C:\\docs"', PROMO + ' --body "a\\"b"', PROMO + " --body a\\ b"):
     res, runs, _ = promo(cmd, base="staging")
     assert res and "run the merge on its own" in res and not runs, (cmd, res)
-# Known gap, pinned (a recorded AEC PM ruling; fix owned by
+# Known gap, pinned (a recorded project manager ruling; fix owned by
 # plans/2026-12-06-pr-guard-quoting-scanner.md). The parser does not decode `$'...'` or `$"..."` words or
 # expand globs, so a gh or merge spelled that way is not recognised as a merge and none of the merge checks run:
 # check() allows it and the real hook exits 0, the same as main 1.6.6. When the shared tokenizer lands, these
