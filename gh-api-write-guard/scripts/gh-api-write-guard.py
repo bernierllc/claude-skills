@@ -51,7 +51,7 @@ import sys
 import time
 from urllib.parse import unquote
 
-HOOK_VERSION = "1.2.1"
+HOOK_VERSION = "1.2.2"
 
 VALUE_FLAGS = {"-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "--input",
                "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"}
@@ -865,13 +865,28 @@ def _python_body_ok(body):
     return True
 
 
+GIT_INERT_CONFIG = ("user.name", "user.email", "commit.gpgsign", "core.quotepath")
+
+
+def _edits_message(args):
+    """git commit -e opens the message in an editor, which can be any program (GIT_EDITOR=sh)."""
+    return any(a.startswith("--ed") or re.match(r"-[asvqn]*e", a) for a in args)
+
+
 def _subcommand(carrier, args):
-    """args from the subcommand on, past `git -C <dir>` and `gh -R <repo>`."""
-    flags = {"git": ("-C",), "gh": ("-R", "--repo")}.get(carrier, ())
+    """args from the subcommand on, past git's location flags, its harmless -c settings and `gh -R <repo>`."""
+    flags = {"git": ("-C", "--git-dir", "--work-tree", "--namespace"), "gh": ("-R", "--repo")}.get(carrier, ())
     args = list(args)
     while args:
-        if args[0] in flags and len(args) > 1 and getattr(args[1], "split", False) is not True:  # a plain str has a .split method
+        value = len(args) > 1 and getattr(args[1], "split", False) is not True  # a plain str has a .split method
+        if value and args[0] in flags:
             del args[:2]
+        # only these -c keys: core.editor, gpg.program and the like would run something on the message
+        elif value and carrier == "git" and args[0] == "-c" and str(args[1]).split("=")[0].lower() in GIT_INERT_CONFIG:
+            del args[:2]
+        elif carrier == "git" and args[0].startswith(("--git-dir=", "--work-tree=", "--namespace=")) \
+                and getattr(args[0], "split", False) is not True:
+            del args[:1]
         elif (carrier == "git" and len(args[0]) > 2 and args[0].startswith("-C") and not getattr(args[0], "dynamic", False)
               or carrier == "gh" and args[0].startswith("--repo=")):
             del args[:1]
@@ -884,7 +899,7 @@ def _commit_messages(words):
     """The literal -m / --message values of a git commit: git records them and never runs them."""
     carrier = str(words[0])
     args = _subcommand(carrier, words[1:])
-    if carrier != "git" or args[:1] != ["commit"]:
+    if carrier != "git" or args[:1] != ["commit"] or _edits_message(args):
         return []
     out = []
     for k, a in enumerate(args):
@@ -898,7 +913,7 @@ def _commit_messages(words):
 def _stdin_message(carrier, args):
     """git commit / gh issue|pr writes that take their message from stdin: the body is text, never run."""
     args = _subcommand(carrier, args)
-    if carrier == "git" and args[:1] == ["commit"]:
+    if carrier == "git" and args[:1] == ["commit"] and not _edits_message(args):
         flags, joined = ("-F", "--file"), ("-F-", "--file=-")
     elif carrier == "gh" and tuple(args[:2]) in GH_TEXT_PAIRS:
         flags, joined = ("-F", "--body-file"), ("-F-", "--body-file=-")
@@ -914,7 +929,7 @@ def message_substitutions(cmds):
         ws = words_of(c)
         carrier = str(ws[0]) if ws else ""
         args = [str(w) for w in _subcommand(carrier, ws[1:])]
-        if not (carrier == "git" and args[:1] == ["commit"] or carrier == "gh" and tuple(args[:2]) in GH_TEXT_PAIRS):
+        if not (carrier == "git" and args[:1] == ["commit"] and not _edits_message(args) or carrier == "gh" and tuple(args[:2]) in GH_TEXT_PAIRS):
             continue
         for body in (b for w in ws for b in w.subs):
             inner = commands(body)
@@ -1139,7 +1154,7 @@ def indirect_refusal(command, depth):
     return None
 
 
-def violations(cmd, depth=0, defined=False):
+def violations(cmd, depth=0, defined=False, env=None):
     if depth > 5:
         return ["shell nesting too deep to inspect"]
     try:
@@ -1163,6 +1178,7 @@ def violations(cmd, depth=0, defined=False):
     # a line that defines a function can redefine git or gh, so their message text is no longer known to be data
     defines = defined or any(isinstance(a, Op) and isinstance(b, Op) and str(a) == "(" and str(b) == ")"
                   for a, b in zip(items, items[1:])) or any(_head_name(c) == "function" for c in all_cmds)
+    env = _assigned(all_cmds, env or {})
     text, cut, body_subs = strip_inert_heredocs(cmd, [] if strict else bodies,
                                                 frozenset() if defines else message_substitutions(all_cmds), not defines)
     flat = _flat(text)
@@ -1173,7 +1189,7 @@ def violations(cmd, depth=0, defined=False):
         return [HEREDOC_NEAR_MSG]
     found = []
     for t in body_subs:
-        found += violations(t, depth + 1, defines)
+        found += violations(t, depth + 1, defines, env)
     pairs = commands_with_ops(items)
     cmds = [c for c, _ in pairs]
     # Only the submitted line can earn the exemption: a nested body is judged without the context (an earlier
@@ -1197,10 +1213,10 @@ def violations(cmd, depth=0, defined=False):
     for k, (c, op) in enumerate(pairs):
         if k not in judged:
             found += check_command(c, depth, single, readers_only, op in ("|", "&") or strict,
-                                   depth == 0, defines)
+                                   depth == 0, defines, env)
     for body in subs:  # a substitution runs too; its output only ever reaches the line as a dynamic word
         for c in commands(body):
-            found += check_command(c, depth + 1, False, False, True, defines=defines)
+            found += check_command(c, depth + 1, False, False, True, defines=defines, env=env)
     return found
 
 
@@ -1438,6 +1454,46 @@ def alias_refusal(words):
     return None
 
 
+VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+MAX_READINGS = 64
+
+
+def _assigned(cmds, env):
+    """env plus every literal NAME=value (or NAME+=value) on the line: name -> the values it may hold."""
+    env = {k: list(v) for k, v in env.items()}
+    for c in cmds:
+        for w in words_of(c):
+            m = re.match(r"(?s)^([A-Za-z_]\w*)(\+?)=(.*)$", w)
+            if not m:
+                continue
+            name, append, value = m.groups()
+            values = _fill(value, env) or [value]
+            if append:
+                values = [old + new for old in env.get(name, [""]) for new in values]
+            env[name] = list(dict.fromkeys(env.get(name, []) + values))[:MAX_READINGS]
+    return env
+
+
+def _fill(text, env):
+    """Every way to fill the variables of text from env; [] when one of them is not set on the line."""
+    parts = VARIABLE.split(text)
+    out = [parts[0]]
+    for k in range(1, len(parts), 3):
+        values = env.get(parts[k] or parts[k + 1], [])
+        out = [head + v + parts[k + 2] for head in out for v in values][:MAX_READINGS]
+    return out
+
+
+def readings(words, env):
+    """words as written, then as bash would split them after expanding the unquoted variables set on the line."""
+    out = [[]]
+    for w in words:
+        filled = _fill(str(w), env) if w.dynamic and w.split else []
+        options = [[Word(p) for p in f.split()] for f in filled if "$" not in f] or [[w]]
+        out = [head + o for head in out for o in options][:MAX_READINGS]
+    return [words] + [r for r in out if r != words]
+
+
 def repo_root_refusal(method, body):
     """A repository write (PATCH, or an unknown method) is refused when it sets default_branch or its body cannot be read."""
     if method in READ_METHODS or method == "DELETE":
@@ -1457,7 +1513,7 @@ def repo_root_refusal(method, body):
     return None
 
 
-def check_command(command, depth, single, readers_only=False, feeds_pipe=False, top=False, defines=False):
+def check_command(command, depth, single, readers_only=False, feeds_pipe=False, top=False, defines=False, env=None):
     words = words_of(command)
     if not words:
         return []
@@ -1475,10 +1531,11 @@ def check_command(command, depth, single, readers_only=False, feeds_pipe=False, 
     head = next((k for k, w in enumerate(words) if not ASSIGNMENT.match(w)), len(words))
     is_gh = not defines and head < len(words) and not words[head].dynamic and words[head] in BARE_GH
     found += client_write_refusals(words)
-    alias = alias_refusal(words)
+    read = readings(words, env or {})
+    alias = next(filter(None, map(alias_refusal, read)), None)
     if alias:
         found.append(alias)
-    if repo_edit_default_branch(words):
+    if any(map(repo_edit_default_branch, read)):
         found.append("gh repo edit --default-branch (the default branch is an administrator's to change)")
     # A plain reader (grep, cat, ...) never runs its arguments either; a quoted pattern naming `api` is data.
     is_reader = readers_only and head < len(words) and not words[head].dynamic and str(words[head]) in READ_ONLY_EXES
@@ -1491,7 +1548,7 @@ def check_command(command, depth, single, readers_only=False, feeds_pipe=False, 
                 or re.search(r"\b(curl|wget)\b|\brepo\s+edit\b|\balias\s+(set|import)\b", _flat(w))) and re.search(r"\s", w):
             if POSITIONAL.search(w) and PROTECTED_HINT.search(text):  # bash -c 'gh api "$@"' _ <protected args>
                 found.append("a nested shell reading its arguments near a protected path cannot be inspected")
-            found += violations(w, depth + 1, defines)
+            found += violations(w, depth + 1, defines, env)
     if data_only:
         return found
     i = next((k for k, w in enumerate(words) if w == "api" and not w.dynamic), None)

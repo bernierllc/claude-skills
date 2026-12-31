@@ -53,3 +53,5 @@ The root cause above stands: after a line writes a file, judging still rests on 
 Review fixes on the same release: `gh alias set` with a shell form or an expansion that can reach an api call or a repo edit, and `gh alias import`, are refused; `git commit -m` text is data like `-F -`; `git -C` and `gh -R` are read past; a line that defines a function gets no message exemption; unreadable hook input is refused.
 
 1.2.1: a computed program name counts as possibly `gh` for `alias set`/`import` and `repo edit --default-branch`; a line that defines a function gets no `gh` argument exemption; a joined `-C<dir>` is read past (git itself rejects that form).
+
+1.2.2: unquoted variables assigned on the line are expanded for the alias and `repo edit` checks; `git -c` is read past only for a few inert keys; `git commit -e` gets no message exemption. Not resolved: values set by `read`, `for`, arrays or a changed `IFS`.

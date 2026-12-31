@@ -113,6 +113,31 @@ BLOCKED += [
     f"f() {{ :; }}; gh issue comment 1 --body 'gh api -X DELETE {R}'",
     f"gh() {{ sh -c \"$5\"; }}; export -f gh; bash -c \"gh issue comment 1 --body 'gh api -X DELETE {R}'\"",
 ]
+ALLOWED += [
+    f"git -c user.name=x commit -m 'gh api -X DELETE {R}'",
+    f"git --git-dir=/tmp/r/.git --work-tree /tmp/r commit -m 'gh api -X DELETE {R}'",
+    f"git --namespace n -c user.email=a@b.c commit -F - <<'E'\ngh api -X DELETE {R}\nE",
+    "g='gh alias'; $g list",
+    "g='gh repo'; $g view",
+    "x='a b'; echo $x",
+]
+BLOCKED += [
+    f"g='gh alias'; $g set z api; gh z -X DELETE {R}",
+    "g='gh alias set z api'; $g",
+    "g='gh repo edit'; $g --default-branch dev",
+    "cmd='gh repo edit --default-branch dev'; $cmd",
+    "cmd='gh repo edit --default-branch dev'; ${cmd}",
+    "a=gh; g=\"$a alias\"; $g set z api",
+    "g=gh; g+=' alias'; $g set z api",
+    "a='alias set'; gh $a z api",
+    "f='--default-branch dev'; gh repo edit $f",
+    "export g='gh alias'; bash -c '$g set z api'",
+    "g=ls; [ -n \"$x\" ] && g='gh repo edit'; $g --default-branch dev",
+    f"git -c core.editor=sh commit -e -m 'gh api -X DELETE {R}'",
+    f"git -c gpg.program=sh commit -S -m 'gh api -X DELETE {R}'",
+    f"GIT_EDITOR=sh git commit -e -m 'gh api -X DELETE {R}'",
+    f"GIT_EDITOR=sh git commit --edit -F - <<'E'\ngh api -X DELETE {R}\nE",
+]
 
 @pytest.mark.parametrize("cmd", ALLOWED)
 def test_allowed(cmd):
