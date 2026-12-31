@@ -21,6 +21,7 @@ Where sources disagree the disagreement is a finding, not something to hide:
   undocumented-route    route in code, absent from the spec
   spec-without-route    spec operation with no matching route in code
   no-security-declared  spec operation with no security at all (confirm it is public)
+  unparsed-route-call   JS/TS route-looking call the code scan could not read
   mcp-no-description / mcp-no-annotations / mcp-no-output-schema
 
 Output: JSON on stdout {operations, mcp_tools, findings}. Exit 0 always unless a
@@ -53,14 +54,18 @@ EXPRESS_RE = re.compile(
 
 # Typed shorthand and app.route({...}) are read from tokens, in addition to EXPRESS_RE: comments and strings
 # are real tokens there, so a commented-out key, a "}" inside a string or a "<" comparison cannot fake a route.
-# shortcut: the lexer is not a parser (division, `/[/*]/`, JSX), so it can silently miss a typed or object
-# route; plain ones still come from EXPRESS_RE. Upgrade: plans/2026-12-28-scan-api-surfaces-real-parser.md.
+# shortcut: the lexer is not a parser (division, `/[/*]/`, JSX), so it can miss a route. CALL_RE finds call
+# sites without it, and any site that neither reader understood is reported as `unparsed-route-call`.
+# Upgrade: plans/2026-12-28-scan-api-surfaces-real-parser.md.
 _TOKEN_RE = re.compile(r"""
     (?P<ws>\s+) | (?P<lc>//[^\n]*) | (?P<bc>/\*.*?\*/)
   | (?P<str>'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*")
   | (?P<id>[A-Za-z_$][\w$]*) | (?P<arrow>=>) | (?P<p>.)""", re.X | re.S)
 ROUTE_OWNERS = ("app", "router", "server", "fastify")
 GENERIC_MAX_TOKENS = 2000
+CALL_RE = re.compile(r"\b(?:%s)\s*\.\s*(?:%s|route)\s*[<(]" % ("|".join(ROUTE_OWNERS), "|".join(METHODS)))
+_LITERAL_END_RE = re.compile(r"\s*(?:[,)]|(?:as|satisfies)\b)")  # what may follow a whole-literal URL argument
+_CASTS = (("id", "as"), ("id", "satisfies"))
 _REGEX_AFTER_ID = {"return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "else", "do"}
 _GENERIC_BAD = set("+-*/%!~^=")  # operators that mean "comparison", not a type-argument list
 
@@ -111,13 +116,15 @@ def _regex_end(text: str, i: int) -> int | None:
     return None
 
 
-def js_tokens(text: str) -> list[tuple[str, str]]:
+def js_tokens(text: str, starts: list[int] | None = None) -> list[tuple[str, str]]:
     """(kind, value): kind is id, str (literal text), dyn (template with ${}), arrow or p (punctuation)."""
     toks, pos, n = [], 0, len(text)
+    starts = [] if starts is None else starts  # source offset of each token
     while pos < n:
         if text[pos] == "`":
             end, dyn = _skip_template(text, pos)
             toks.append(("dyn", "") if dyn else ("str", text[pos + 1:end - 1]))
+            starts.append(pos)
             pos = end
             continue
         m = _TOKEN_RE.match(text, pos)
@@ -130,9 +137,11 @@ def js_tokens(text: str) -> list[tuple[str, str]]:
                 end = _regex_end(text, pos - 1)
                 if end:
                     toks.append(("dyn", ""))  # a regex literal is an opaque value
+                    starts.append(pos - 1)
                     pos = end
                     continue
         toks.append((kind, m.group()[1:-1] if kind == "str" else m.group()))
+        starts.append(m.start())
     return toks
 
 
@@ -180,9 +189,10 @@ def _route_object(toks: list[tuple[str, str]], k: int) -> list[tuple[str, str]]:
         if not (_is(toks[i - 1], "{") or _is(toks[i - 1], ",")) or not _is(toks[i + 1], ":"):
             continue
         first, after = toks[i + 2], toks[i + 3]
-        if val == "url" and first[0] == "str" and (_is(after, ",") or _is(after, "}")):
+        ends = _is(after, ",") or _is(after, "}") or after in _CASTS
+        if val == "url" and first[0] == "str" and ends:
             url = first[1]
-        elif val == "method" and first[0] == "str" and (_is(after, ",") or _is(after, "}")):
+        elif val == "method" and first[0] == "str" and ends:
             methods = [first[1]]
         elif val == "method" and _is(first, "["):
             found, j = [], i + 3
@@ -191,14 +201,17 @@ def _route_object(toks: list[tuple[str, str]], k: int) -> list[tuple[str, str]]:
                 j += 1
                 if j < len(toks) and _is(toks[j], ","):
                     j += 1
-            closes = j + 1 < len(toks) and _is(toks[j], "]") and (_is(toks[j + 1], ",") or _is(toks[j + 1], "}"))
+            closes = j + 1 < len(toks) and _is(toks[j], "]") and (
+                _is(toks[j + 1], ",") or _is(toks[j + 1], "}") or toks[j + 1] in _CASTS)
             methods = found if closes else []
     return [(m, url) for m in methods] if url else []
 
 
-def js_routes(text: str) -> list[tuple[str, str]]:
-    """(method, path) for app.get<T>('/x', h) shorthand and app.route({ method, url }) calls."""
-    toks, out = js_tokens(text), []
+def js_routes(text: str, parsed: set[int] | None = None) -> list[tuple[str, str]]:
+    """(method, path) for app.get<T>('/x', h) shorthand and app.route({ method, url }) calls.
+    `parsed` collects the source offset of every call that yielded a route."""
+    starts: list[int] = []
+    toks, out = js_tokens(text, starts), []
     for i in range(len(toks) - 3):
         if toks[i][0] != "id" or toks[i][1] not in ROUTE_OWNERS or not _is(toks[i + 1], ".") or toks[i + 2][0] != "id":
             continue
@@ -208,12 +221,32 @@ def js_routes(text: str) -> list[tuple[str, str]]:
         j = _skip_generic(toks, i + 3)
         if j is None or j + 1 >= len(toks) or not _is(toks[j], "("):
             continue
+        found = []
         if name == "route":
-            out += _route_object(toks, j + 1)
+            found = _route_object(toks, j + 1)
         elif toks[j + 1][0] == "str" and j + 2 < len(toks) and (
-                _is(toks[j + 2], ",") or _is(toks[j + 2], ")") or toks[j + 2] == ("id", "as")):
-            out.append((name, toks[j + 1][1]))
+                _is(toks[j + 2], ",") or _is(toks[j + 2], ")") or toks[j + 2] in _CASTS):
+            found = [(name, toks[j + 1][1])]
+        out += found
+        if found and parsed is not None:
+            parsed.add(starts[i])
     return out
+
+
+def express_routes(text: str, findings: list[dict], rel: str) -> list[tuple[str, str]]:
+    """Routes from both readers. A call site neither one read in full becomes a finding, never a silent drop."""
+    parsed: set[int] = set()
+    routes = js_routes(text, parsed)
+    for m in EXPRESS_RE.finditer(text):
+        routes.append(m.groups())  # kept even when partial ('/a' + b), as before; the finding below flags it
+        if _LITERAL_END_RE.match(text, m.end()) and not (m.group().endswith("`") and "${" in m.group(2)):
+            parsed.add(m.start())
+    for m in CALL_RE.finditer(text):
+        if m.start() not in parsed:
+            line = text.count("\n", 0, m.start()) + 1
+            findings.append({"kind": "unparsed-route-call", "id": f"{rel}:{line}", "file": rel, "line": line,
+                             "detail": "looks like a route registration the scan could not read; check it by hand"})
+    return routes
 PY_RE = re.compile(r"""@\s*\w+\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"]([^'"]+)['"]""")
 FLASK_RE = re.compile(r"""@\s*\w+\s*\.route\s*\(\s*['"]([^'"]+)['"](?:[^)]*methods\s*=\s*\[([^\]]*)\])?""")
 # Both anchor at a line start or right after a `;`, a `}` or a closed `*/` on the same line, so a `//` line
@@ -426,8 +459,9 @@ def iter_code_files(root: Path, nested_repos: list[str]):
                 yield p
 
 
-def scan_code(root: Path, nested_repos: list[str]) -> list[dict]:
+def scan_code(root: Path, nested_repos: list[str], findings: list[dict] | None = None) -> list[dict]:
     routes: list[dict] = []
+    findings = [] if findings is None else findings
     for p in iter_code_files(root, nested_repos):
         rel = p.relative_to(root).as_posix()
         try:
@@ -441,7 +475,7 @@ def scan_code(root: Path, nested_repos: list[str]) -> list[dict]:
             for meth in methods:
                 routes.append({"method": meth, "path": path, "file": rel, "framework": "next"})
             continue
-        for meth, path in (EXPRESS_RE.findall(text) + js_routes(text) if p.suffix != ".py" else []):
+        for meth, path in (express_routes(text, findings, rel) if p.suffix != ".py" else []):
             if meth.lower() not in METHODS:
                 continue
             routes.append({"method": meth.upper(), "path": normalize(path), "file": rel, "framework": "express-style"})
@@ -527,7 +561,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     nested: list[str] = []
-    code_routes = [] if args.no_code_scan else scan_code(root, nested)
+    code_routes = [] if args.no_code_scan else scan_code(root, nested, findings)
     excluded = lambda path: any(path == e.rstrip("/") or path.startswith(e.rstrip("/") + "/") for e in args.exclude)
     code_routes = [r for r in code_routes if not excluded(r["path"])]
     if args.prefix:

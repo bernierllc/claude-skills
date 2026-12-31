@@ -214,6 +214,53 @@ def test_plain_shorthand_survives_text_the_lexer_misreads():
             assert got == {("GET", "/a")}, (src, got)
 
 
+def test_unreadable_route_calls_are_reported_and_fail_the_run():
+    cases = [
+        'const r = 10 / 2; app.get<P>("/typed", h)',
+        'const r = 10 / 2; app.route({ method: "GET", url: "/typed" })',
+        'const r = 10 / 2; app.head<P>("/typed", h)',
+        'if (a) /[/*]/.test(s);\napp.get<P>("/typed", h)\n/* c */',
+        'const x = <div>hi</div>; app.get<P>("/typed", h)',
+        "app.route({ method: 'GET', url: '/x', ...overrides })",
+        "app.route({ method: ['GET'].map(f), url: '/x' })",
+        "app.route({ method: 'GET', url: `/v1/${name}` })",
+        "app.route({ method: 'GET', path: '/x' })",
+        "app.route({ method: 'GET', url: base + '/x' })",
+        "app.route({ method, url })",
+        "app.get(`/v1/${name}`, h)",
+        "app.get('/a' + b, h)",
+        "app.get(PATHS.users, h)",
+        "router.route('/x').get(h)",
+        "app.get<G<T = any>>('/x', h)",
+    ]
+    for src in cases:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "r.ts").write_text(src + "\n")
+            code, res = scan(root, "--fail-on-findings")  # no spec, often no route either
+            found = [f for f in res["findings"] if f["kind"] == "unparsed-route-call"]
+            assert code == 2 and len(found) == 1 and found[0]["file"] == "r.ts", (src, code, res["findings"])
+
+
+def test_readable_route_calls_are_not_reported():
+    for src in (
+        "app.get('/a', h)",
+        "app.get<{ Params: P; Reply: R }>('/a', h)",
+        "app.route<{ Params: P; Reply: R }>({ method: 'GET', url: '/a', handler })",
+        "app.route({schema: {description: 'a } character'}, method: 'GET', url: '/a', handler})",
+        "app.route({ method: 'GET' as const, url: '/a' as const, handler })",
+        "app.route({ method: ['GET'] as const, url: '/a' satisfies string })",
+        "app.get('/a' satisfies string, h)",
+        "const r = 10 / 2; app.get('/a', h) // x/",
+    ):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "r.ts").write_text(src + "\n")
+            findings: list = []
+            got = {(r["method"], r["path"]) for r in sas.scan_code(root, [], findings)}
+            assert got == {("GET", "/a")} and findings == [], (src, got, findings)
+
+
 def test_param_names_next_groups_non_dict_spec_and_client_calls():
     assert sas.normalize("(api)/v1/users/[id]/@modal") == "/v1/users/{id}"
     assert sas.same_route("/v1/users/{userId}", "/v1/users/{id}")

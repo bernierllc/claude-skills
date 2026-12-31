@@ -4,7 +4,7 @@ Status: planned. Owner: `api-verification-writer` (the claude-skills cop). Propo
 
 ## Root cause
 
-`scan-api-surfaces.py` finds route calls with a token reader written in Python. JavaScript cannot be tokenised correctly without a parser: whether `/` starts a regex or divides depends on grammar context, a backtick inside a `${}` substitution depends on nested lexing, and generic type arguments (`app.get<...>(`) need real type-expression parsing. Each patch (PR 253 rounds 1 to 3) closed one form and a probe found the next. Round 3: `10 / 2` read as a regex opener drops a later route, `/[/*]/` read as a comment opener drops a later route, nested templates recurse, and `route({...defaults, method, url})` property order is guessed. The failure is silent: `--fail-on-findings` exits 0 while a route is missing from the inventory.
+`scan-api-surfaces.py` finds route calls with a token reader written in Python. JavaScript cannot be tokenised correctly without a parser: whether `/` starts a regex or divides depends on grammar context, a backtick inside a `${}` substitution depends on nested lexing, and generic type arguments (`app.get<...>(`) need real type-expression parsing. Each patch (PR 253 rounds 1 to 3) closed one form and a probe found the next. Round 3: `10 / 2` read as a regex opener drops a later route, `/[/*]/` read as a comment opener drops a later route, nested templates recurse, and a spread in `route({...})` made property order undecidable (the scan now reads no route from it). The failure was silent: `--fail-on-findings` exited 0 while a route was missing from the inventory.
 
 ## Correct fix
 
@@ -13,13 +13,29 @@ Status: planned. Owner: `api-verification-writer` (the claude-skills cop). Propo
 3. Tests: the full round 1 to 3 probe list becomes fixtures run against both the parser path and the fallback's fail-closed path; one performance fixture (4,000 repeated regex lines under 0.5 s).
 4. CI: `.github/workflows/ci.yml` runs `api-verification-writer/scripts/test_scan_api_surfaces.py` (it does not today).
 
-## Interim for PR 253
+## Interim shipped in PR 253 (fail closed)
 
-PR 253 stays as the typed-route fix only. Round 3 P1s (slash handling, template substitutions) stay open; PR 253 does not merge until either this plan's step 2 fail-closed behaviour is in it or the parser path lands. No interim claims the lexer is complete.
+The regex for plain shorthand stays, and the token reader adds typed generics and `route({...})`. A second pattern, independent of the lexer, finds every `app|router|server|fastify` `.method` or `.route` followed by `(` or `<`. A site that neither reader read in full is an `unparsed-route-call` finding, so `--fail-on-findings` exits 2. This meets the merge bar for PR 253: a misread is reported, not dropped. No interim claims the lexer is complete.
+
+## Open limits until the parser lands
+
+Reported as `unparsed-route-call` (loud, but the route is not inventoried):
+
+- `-` or `=` inside a generic (`G<T = any>`, `'a' | -1`).
+- JSX before a typed route.
+- A regex containing a quote or backtick after `)` or `}`.
+- Division after a number, and a regex such as `/[/*]/`, before a typed or object route.
+
+Not reported as a finding:
+
+- Nested template literals deep enough to raise `RecursionError` abort the whole scan (loud, non-zero exit, no inventory).
+- Other receivers or aliases, `app.get?.(`, a comment between the method and `(`, and a method chained onto another call are not seen.
+- The lexer is quadratic on repeated `/[/*]/` lines (measured in review: 0.2 s at 46 KB, 3.3 s at 184 KB).
+- The scanner tests are not run in CI (step 4 above).
 
 ## Date (four lines)
 
 - Effort: about 6 hours (helper 2, Python wiring and fallback 2, fixtures and CI 2).
 - Wait: review rounds, about 4 hours.
-- Blocks an earlier date: the Codex round cycle on the new helper; nothing else.
-- Earliest if unblocked: 2026-12-28 22:00Z for a PR, merge 2026-12-29 12:00Z.
+- Blocks an earlier date: PR 253 must merge first, and the work has no scheduled slot until the PM sets its tier.
+- Earliest if unblocked: 2027-01-01 12:00Z for a PR, merge 2027-01-01 16:00Z.
