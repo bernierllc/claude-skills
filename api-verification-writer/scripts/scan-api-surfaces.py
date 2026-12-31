@@ -54,10 +54,14 @@ PY_RE = re.compile(r"""@\s*\w+\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"]([^
 FLASK_RE = re.compile(r"""@\s*\w+\s*\.route\s*\(\s*['"]([^'"]+)['"](?:[^)]*methods\s*=\s*\[([^\]]*)\])?""")
 # Both anchor at a line start, so a `//` line, or `export` text inside a string or regex earlier on
 # a line, cannot match, and no lexer is needed.
-# shortcut: an `export` at a line start inside a multi-line string or block comment still matches; upgrade to a tokenizer if seen
+# shortcut: an `export` at a line start inside a multi-line string or block comment still matches, and a
+# same-line `export` after a \u2028 separator is missed; upgrade to a tokenizer if seen
 NEXT_METHOD_RE = re.compile(
-    r"^[ \t]*export\s+(?:async\s+)?(?:function|const|let|var)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b", re.M)
-EXPORT_LIST_RE = re.compile(r"^[ \t]*export\s*\{([^}]*)\}", re.M)  # `export { A, B as C }`, with or without `from`
+    r"^[^\S\n]*export\s+(?:async\s+)?(?:function|const|let|var)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b", re.M)
+# `export { A, B as C }`, with or without `from`. The body consumes whole comments, so a `}` inside one
+# does not end the list; a lone `/` is only taken when it starts no comment, and a `//` comment must run to its line end.
+EXPORT_LIST_RE = re.compile(
+    r"^[^\S\n]*export\s*\{((?:[^}/]|/\*(?s:.*?)\*/|//[^\n]*(?=\n|\Z)|/(?![/*]))*?)\}", re.M)
 LIST_COMMENT_RE = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 
@@ -223,7 +227,7 @@ def scan_code(root: Path, nested_repos: list[str]) -> list[dict]:
     for p in iter_code_files(root, nested_repos):
         rel = p.relative_to(root).as_posix()
         try:
-            text = p.read_text(errors="replace")
+            text = p.read_text(encoding="utf-8-sig", errors="replace")  # a BOM would hide a first-line export
         except OSError:
             continue  # unreadable file in a best-effort scan; the spec/tools sources still apply
         m = re.search(r"(?:^|/)app/(.*)/route\.(?:ts|js)$", rel) or re.search(r"(?:^|/)pages/(api/.*)\.(?:ts|js)$", rel)

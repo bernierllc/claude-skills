@@ -309,6 +309,25 @@ def test_next_route_text_in_strings_and_local_export_lists():
         assert got == {("GET", "/v1/l"), ("POST", "/v1/l"), ("GET", "/v1/t"), ("GET", "/v1/c"), ("PUT", "/v1/u"), ("POST", "/v1/r"), ("DELETE", "/v1/q"), ("PATCH", "/v1/q")}, got
 
 
+def test_next_export_list_comments_bom_and_unicode_space():
+    # a `}` inside a comment in the list body does not end the list
+    assert sas.next_methods('export {\n  GET, // GET /v1/mail/{id}\n  POST\n} from "./h";\n') == ["GET", "POST"]
+    assert sas.next_methods('export { GET, /* maps {id} */ POST } from "./h";\n') == ["GET", "POST"]
+    assert sas.next_methods('export { GET, h as PUT /* a / b */ } from "./h";\n') == ["GET", "PUT"]
+    # a lone `}` still closes the list, so a later export is not swallowed
+    assert sas.next_methods('export { GET };\nexport { POST };\n') == ["GET", "POST"]
+    # form feed and no-break space before `export` still match, as on main
+    assert sas.next_methods("\fexport async function GET() {}\n\u00a0export async function POST() {}\n") == ["GET", "POST"]
+    # a UTF-8 BOM does not hide the first handler
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        f = root / "src/app/v1/b/route.ts"
+        f.parent.mkdir(parents=True)
+        f.write_bytes(b"\xef\xbb\xbfexport async function GET() {}\nexport async function POST() {}\n")
+        got = {(r["method"], r["path"]) for r in sas.scan_code(root, [])}
+        assert got == {("GET", "/v1/b"), ("POST", "/v1/b")}, got
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
