@@ -11,7 +11,7 @@ surface: rest                       # rest | mcp
 method: get                         # rest only
 path: /v1/events                    # rest only; params as {id}
 # tool: send_email                  # mcp only
-generated_by: api-verification-writer@1.2.2
+generated_by: api-verification-writer@1.4.1
 generated_at: 2026-01-01
 affected_paths:                     # block list, every entry quoted: unquoted [id] route segments break YAML and flow lists are skipped by block-list readers
   - "src/routes/events.ts"

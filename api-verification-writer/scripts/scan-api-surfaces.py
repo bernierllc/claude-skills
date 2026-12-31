@@ -52,8 +52,74 @@ EXPRESS_RE = re.compile(
     r"""\b(?:app|router|server|fastify)\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"`]([^'"`]+)['"`]""")
 PY_RE = re.compile(r"""@\s*\w+\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"]([^'"]+)['"]""")
 FLASK_RE = re.compile(r"""@\s*\w+\s*\.route\s*\(\s*['"]([^'"]+)['"](?:[^)]*methods\s*=\s*\[([^\]]*)\])?""")
+# Both anchor at a line start or right after a `;`, a `}` or a closed `*/` on the same line, so a `//` line
+# or `export` text after other code earlier on a line cannot match, and no lexer is needed.
+# shortcut: an `export` that is really text can invent a route: at a line start inside a multi-line string,
+# template literal or block comment, or after a `;`, `}` or `*/` inside a string, template literal, regex
+# literal, `//` comment or block comment (on one line, or on an inner line of a multi-line one). The other limit:
+# a comment between the export tokens (`export /*c*/ async function GET() {}`) is missed. An ordinary handler is
+# never dropped, and a false positive is the safe direction for a verification-doc scanner, so there is no quote
+# or comment heuristic; upgrade to a tokenizer if seen
+_EXPORT_START = r"(?:^|(?<=[;}])|(?<=\*/))[^\S\n]*(export)"
 NEXT_METHOD_RE = re.compile(
-    r"export\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b")
+    _EXPORT_START + r"\s+(?:async\s+)?(?:function|const|let|var)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b", re.M)
+EXPORT_LIST_START_RE = re.compile(_EXPORT_START + r"\s*\{", re.M)
+_LIST_STOP_RE = re.compile(r"[}/]")
+LIST_COMMENT_RE = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+
+
+def _export_lists(text: str):
+    """Bodies of `export { A, B as C }` (with or without `from`), in one linear pass. The body skips
+    whole comments, so a `}` inside one does not end the list. A list or comment that runs to the end of
+    the file ends the scan: nothing after it can close, and a rescan per later `export {` would be quadratic."""
+    pos = 0
+    while True:
+        start = EXPORT_LIST_START_RE.search(text, pos)
+        if start is None:
+            return
+        pos = start.end()
+        body_start = i = pos
+        while True:
+            stop = _LIST_STOP_RE.search(text, i)
+            if stop is None:
+                return
+            i = stop.start()
+            if text[i] == "}":
+                yield text[body_start:i]
+                pos = i + 1
+                break
+            if text.startswith("/*", i):
+                end = text.find("*/", i + 2)
+                if end < 0:
+                    return
+                i = end + 2
+            elif text.startswith("//", i):
+                end = text.find("\n", i)
+                if end < 0:
+                    return
+                i = end
+            else:
+                i += 1
+
+
+def next_methods(text: str) -> list[str]:
+    """HTTP methods a Next route file exports: declared (function/const/let/var) or listed in
+    `export { GET, X as POST, h as "PUT" }` (with or without `from`; the name after `as` is the
+    exported one; `type` specifiers are not values)."""
+    found = [m.group(2) for m in NEXT_METHOD_RE.finditer(text)]
+    for names in _export_lists(text):
+        for part in LIST_COMMENT_RE.sub(" ", names).split(","):  # comments only inside the list body
+            part = part.strip()
+            words = part.split()
+            # `type X` and `type X as Y` are type-only; `type as Y` exports a value named `type`,
+            # and `type as as Y` is type-only again
+            if len(words) > 1 and words[0] == "type" and (words[1] != "as" or len(words) in (2, 4)):
+                continue
+            name = re.split(r"\s+as\s+", part)[-1].strip("'\"")
+            if name in HTTP_METHODS:
+                found.append(name)
+    return list(dict.fromkeys(found))
 
 
 def normalize(path: str) -> str:
@@ -201,13 +267,13 @@ def scan_code(root: Path, nested_repos: list[str]) -> list[dict]:
     for p in iter_code_files(root, nested_repos):
         rel = p.relative_to(root).as_posix()
         try:
-            text = p.read_text(errors="replace")
+            text = p.read_text(encoding="utf-8-sig", errors="replace")  # a BOM would hide a first-line export
         except OSError:
             continue  # unreadable file in a best-effort scan; the spec/tools sources still apply
         m = re.search(r"(?:^|/)app/(.*)/route\.(?:ts|js)$", rel) or re.search(r"(?:^|/)pages/(api/.*)\.(?:ts|js)$", rel)
         if m and p.suffix in (".ts", ".js"):
             path = normalize(m.group(1).removesuffix("/index"))
-            methods = NEXT_METHOD_RE.findall(text) or (["GET"] if "pages/api" in rel else [])
+            methods = next_methods(text) or (["GET"] if "pages/api" in rel else [])
             for meth in methods:
                 routes.append({"method": meth, "path": path, "file": rel, "framework": "next"})
             continue
