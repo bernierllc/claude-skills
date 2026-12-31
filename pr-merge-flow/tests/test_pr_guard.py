@@ -1628,6 +1628,17 @@ res, runs, paths = promo(rollup=[{"name": "pytest", "conclusion": "FAILURE"}, AP
 assert "not all green" in res and not runs and not any("/pulls" in x for x in paths), res
 g.FRESHNESS_SCRIPT = _real_script
 
+# --edit-last on an issue comment can overwrite another agent's comment (shared login); a new comment is fine
+_edit = lambda c: (g.check(c, "/r") or "").startswith("Blocked: `gh issue comment --edit-last`")
+for c in ("gh issue comment 549 -R x/y --edit-last --body-file /tmp/a.md", "gh issue comment 549 --edit-last -b hi",
+          "gh -R x/y issue comment 549 --edit-last=true -b hi", "cd wt && env X=1 gh issue comment 549 --edit-last -b hi",
+          "gh issue comment 549 --edit-last --create-if-none -b hi  # codex-review-ok: x"):
+    assert _edit(c), c
+for c in ("gh issue comment 549 -R x/y --body-file /tmp/a.md", "gh pr comment 549 --edit-last -b hi",
+          "gh pr comment 549 -b hi", "gh issue comment 549 --edit-last=false -b hi",
+          "gh issue comment 549 -b 'never use --edit-last'", "gh issue comment 549 -e"):
+    assert not _edit(c), c
+
 def test_pr_guard():
     """pytest entry point: the asserts above run at import, so a failure is a collection error."""
 

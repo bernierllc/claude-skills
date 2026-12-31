@@ -29,6 +29,8 @@ text is what the agent sees.
 6. No Codex mention in a posted comment (`gh pr comment`, `gh issue comment`, `gh pr review`,
    `gh api` fields or `--input`): it spends the repo owner's Codex quota. Later heads get a fallback review and attestation.
    Override only on the repo owner's explicit ask: a `# codex-review-ok: <reason>` comment.
+7. No `gh issue comment --edit-last`: agents share one login, so "my last comment" on a shared log
+   issue can be another agent's, and the edit overwrites it. Post a new comment.
 
 Every tool call passes through here, so non-Bash input exits at once.
 """
@@ -662,6 +664,14 @@ def draft_violation(cmd):
         if pr[0] == "create" and flag_on(argv, ("--draft", "-d")):
             return True
         if pr[0] == "ready" and flag_on(argv, ("--undo",)):
+            return True
+    return False
+
+
+def edits_last_issue_comment(cmd):
+    for argv in segments(cmd):
+        words = gh_words(argv)
+        if words and words[0][:2] == ["issue", "comment"] and flag_on(argv, ("--edit-last",)):
             return True
     return False
 
@@ -1712,6 +1722,10 @@ def _check(cmd, cwd, notes=None):
     if polls(cmd):
         return ("Blocked: never poll: run `gh pr checks <n> --watch --fail-fast` in the background "
                 "and let the harness wake you.")
+    if edits_last_issue_comment(cmd):
+        return ("Blocked: `gh issue comment --edit-last` edits the last comment of the shared login, which can be "
+                "another agent's, and overwrites it. Post a new comment instead: drop `--edit-last` (and "
+                "`--create-if-none`).")
     if (codex_mention_post(cmd, cwd) or codex_mention_post(raw, cwd)) and not has_override(cmd, "codex-review-ok"):
         return ("Blocked: this comment mentions the Codex bot, which starts a Codex review on the repo owner's quota. "
                 "Codex reviews a PR's first head only. For a later head, run a fallback reviewer and add "
