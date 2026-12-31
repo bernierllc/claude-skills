@@ -306,8 +306,8 @@ opens a window checks the ruleset's rule types first.
 Each allowed use adds an `ADMIN merge (--admin) …` line to the hook's `additionalContext`; the PM logs it on issue 463.
 
 Expiry (1.11.0): the waiver and the `--admin` exception stop working after `NOT_GREEN_UNTIL`, 2026-12-31 (UTC, inclusive).
-After that date a merge that carries the marker is blocked with a message naming the retirement owner (the AEC project manager
-(PM), tracked on ask#463); drop the marker and merge the plain way, or ask the AEC PM to extend it in a new release.
+After that date a merge that carries the marker is blocked with a message naming the retirement owner (the waiver's owner, the
+repo's project manager (PM)); drop the marker and merge the plain way, or ask the PM to extend it in a new release.
 
 Main-based PRs (1.11.2): the ask#463 marker also covers a PR whose base is `main`, but only when `NOT_GREEN_MAIN_PRS`
 names that (repo, PR number) at its full head sha, the PR is a `ubicloud_pr` (so it also needs its `NOT_GREEN_EXTRA_PRS`
