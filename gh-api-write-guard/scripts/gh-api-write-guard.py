@@ -777,6 +777,15 @@ def _only_readers(cmds, subs, cmd):
 
 
 def violations(cmd, depth=0, defined=False, env=None):
+    if depth == 0:
+        _capped.clear()
+    found = _violations(cmd, depth, defined, env)
+    if depth == 0 and _capped and GH_HINT.search(cmd):
+        found.append("this line's variables are too many or too long to expand in full; write the literal command")
+    return found
+
+
+def _violations(cmd, depth, defined, env):
     if depth > 5:
         return ["shell nesting too deep to inspect"]
     flat = _flat(cmd)
@@ -1084,6 +1093,13 @@ VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
 MAX_READINGS = 64
 # `g+=$g` doubles a value each time: unbounded, the hook would outlast its timeout, and a timed-out hook allows
 MAX_VALUE = 65536
+_capped = []  # non-empty once a cap has dropped part of a value: what was dropped was never judged
+
+
+def _cap(items, limit):
+    if len(items) > limit:
+        _capped.append(limit)
+    return items[:limit]
 
 
 def _assigned(cmds, env):
@@ -1097,8 +1113,8 @@ def _assigned(cmds, env):
             name, append, value = m.groups()
             values = _fill(value, env) or [value]
             if append:
-                values = [(old + new)[:MAX_VALUE] for old in env.get(name, [""]) for new in values]
-            env[name] = list(dict.fromkeys(env.get(name, []) + values))[:MAX_READINGS]
+                values = [_cap(old + new, MAX_VALUE) for old in env.get(name, [""]) for new in values]
+            env[name] = _cap(list(dict.fromkeys(env.get(name, []) + values)), MAX_READINGS)
     return env
 
 
@@ -1108,7 +1124,7 @@ def _fill(text, env):
     out = [parts[0]]
     for k in range(1, len(parts), 3):
         values = env.get(parts[k] or parts[k + 1], [])
-        out = [(head + v + parts[k + 2])[:MAX_VALUE] for head in out for v in values][:MAX_READINGS]
+        out = _cap([_cap(head + v + parts[k + 2], MAX_VALUE) for head in out for v in values], MAX_READINGS)
     return out
 
 
@@ -1118,7 +1134,7 @@ def readings(words, env):
     for w in words:
         filled = _fill(str(w), env) if w.dynamic and w.split else []
         options = [[Word(p) for p in f.split()] for f in filled if "$" not in f] or [[w]]
-        out = [head + o for head in out for o in options][:MAX_READINGS]
+        out = _cap([head + o for head in out for o in options], MAX_READINGS)
     return [words] + [r for r in out if r != words]
 
 

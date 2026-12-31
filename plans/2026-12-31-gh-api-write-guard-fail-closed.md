@@ -15,17 +15,16 @@ The guard models shell expansion to learn what a line will run. Bash has more wa
 
 All need only one command line.
 
-- Parameter expansion forms: `${g:-gh}`, `${g:2}`, `${g/GH/gh}`, `${!n}`.
+- Parameter expansion forms (`${g:-gh}`, `${g:2}`, `${g/GH/gh}`, `${!n}`) when the words after the program are computed too. With a literal tail (`${g:2} repo edit --default-branch main`, `${!n} alias set z api`, `${g:-gh} alias set z api`) the line is already refused.
 - A shell reading a heredoc or a pipe: `bash <<'E'` or `cat <<E | bash` around `gh alias set` or `gh repo edit --default-branch`.
 - Values set by `read`, `for`, `printf -v`, positional parameters, `$(...)`, arrays or a changed `IFS`.
-- More than 64 assignments to one name, or a value longer than 65536 characters, pushes the dangerous text out of what is checked.
 - One unset extra variable makes `_fill` return nothing, so a default-branch change in `eval "$C" "$x"` or `bash -c "$C $x"` is allowed (a ruleset delete and an alias definition are still refused).
 - A computed or split `repo` or `edit` word: `e=edit; gh repo "$e" "$f" dev`. `repo_edit_computed` reads the words as written, not expanded.
 - A here-string into a shell: `bash <<< "$C"`.
 - Options between `-c` and the script: `bash -c -e "$C"`.
 - Reading past `GIT_DIR=` or `GIT_WORK_TREE=` before `git commit -F -` (see the allowances below; it widens, so it is not in 1.1.0).
 
-Closed in 1.1.0: `bash -c -- "$C"`, `sh -c -- "$C"`, `eval "$C"` with variables set on the line, computed `gh repo edit` flags, `gh alias` definitions that can reach a protected write, and hook input that is not valid JSON.
+Closed in 1.1.0: `bash -c -- "$C"`, `sh -c -- "$C"`, `eval "$C"` with variables set on the line, computed `gh repo edit` flags, `gh alias` definitions that can reach a protected write, and hook input that is not valid JSON, and a line naming gh whose variables exceed the expansion caps (64 readings, 65536 characters), which is now refused.
 
 ## Skill review findings (at e6293914)
 

@@ -204,3 +204,20 @@ def test_path_aliases_are_protected(cmd):
 ])
 def test_path_alias_reads_and_unrelated_writes_stay_allowed(cmd):
     assert not check(cmd)
+
+
+DUMMIES = "".join(f"g=v{i}; " for i in range(64))
+LONG = "g=" + "a" * 65536 + "; "
+
+
+@pytest.mark.parametrize("pad", [DUMMIES, LONG])
+@pytest.mark.parametrize("tail", [
+    "a='gh alias'; b='set z api'; g+=\" $a $b\"; $g",
+    "a='gh alias'; b='set z api'; g=\"$a $b\"; $g",
+])
+def test_a_line_that_hits_an_expansion_cap_is_refused(pad, tail):
+    assert check(pad + tail)
+
+
+def test_a_cap_hit_on_a_line_that_never_names_gh_stays_allowed():
+    assert not check(DUMMIES + "g=last; echo $g")
