@@ -1,7 +1,0 @@
-{
-  "tests/test_rule_quoted_words.py::test_runner_with_indirect_words_still_blocks[printf %s 'grep \"gh api -X DELETE repos/example/demo/rulesets/1\"']": true,
-  "tests/test_rule_quoted_words.py::test_runner_with_indirect_words_still_blocks[grep() { sh -c \"$1\"; }; printf %s 'grep \"gh api -X DELETE repos/a/b/rulesets/1\"']": true,
-  "tests/test_rule_quoted_words.py::test_runner_with_indirect_words_still_blocks[cat notes.md # api eval]": true,
-  "tests/test_e2_scope.py::test_allowed[python3 - <<'PY'\\nimport json\\nprint(json.dumps({'note': 'gh api repos/acme-org/acme-chat/rulesets/1'}))\\nPY]": true,
-  "tests/test_e2_scope.py::test_blocked[printf '!sh /tmp/x.sh' | ed]": true
-}

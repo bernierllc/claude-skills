@@ -1,0 +1,96 @@
+"""Commands are judged as parsed: quoting, chaining, pipes, subshells, env prefixes, variables, heredocs.
+Also: the version agrees everywhere and an installed copy of this version is byte-identical to the source."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+import pytest
+from guardlib import HERE, HOME, HOOK, N, check
+
+R = f"{N}/rulesets/1"
+D = f"gh api -X DELETE {R}"
+
+ALLOWED = [
+    # pure reader lines: a quoted glob character is text
+    "grep -rn 'gh api.*rulesets' . | head",
+    f"grep -e '{D}' notes.md",
+    "grep -E 'api [a-z]? rulesets*' notes.md",
+    f"/usr/bin/grep '{D}' notes.md | wc -l",
+    # messages for git and gh
+    "git commit -F - <<'E'\ndocs: gh api rulesets\nE",
+    "git commit --file=- <<'E'\ndocs: gh api rulesets\nE",
+    "gh pr create --title t --body-file - <<'E'\ngh api rulesets\nE",
+    f"gh issue comment 1 -F - <<'E'\nrun {D}\nE",
+    "gh pr create --title t --body \"$(cat <<'E'\ngh api rulesets\nE\n)\"",
+    f"git commit -m \"$(cat <<'E'\ndocs: {D} is admin only\nE\n)\"",
+    # reads and unrelated calls
+    f"gh api {R}",
+    f"gh api {N}/branches/main/protection --jq .x",
+    f"r=rulesets; gh api \"{N}/$r\"",
+    f"gh api -X POST {N}/issues/1/comments -f body='see rulesets'",
+    f"for p in 1 2; do gh api {N}/pulls/$p; done",
+    f"# {D}\nls",
+]
+
+BLOCKED = [
+    f"'gh' \"api\" -X DELETE {R}",
+    f"gh api \\\n -X DELETE {R}",
+    f"true && {D}", f"true || {D}", f"ls; {D}", f"echo x | {D}", f"( {D} )", f"x=$({D})", f"echo \"$({D})\"", f"diff <({D}) f",
+    f"GH_TOKEN=a {D}", f"env A=1 {D}", f"env -S '{D}'", f"timeout 5 {D}", f"command {D}", f"if true; then {D}; fi",
+    f"m=DELETE; gh api -X \"$m\" {R}", f"p={R}; gh api -X DELETE \"$p\"", f"C='{D}'; $C", f"C='{D}'; eval \"$C\"",
+    f"bash <<E\n{D}\nE", f"ssh h <<E\n{D}\nE", f"bash <<< '{D}'", f"ssh h '{D}'",
+    # the new exemptions stop where the text can run
+    f"git commit -F - <<E\n$({D})\nE",
+    f"git commit -m \"$(cat <<E\n$({D})\nE\n)\"",
+    f"sh -c \"$(cat <<'E'\n{D}\nE\n)\"",
+    f"$(cat <<'E'\n{D}\nE\n)",
+    f"git -c core.editor=sh commit -F - <<'E'\n{D}\nE",
+    f"git commit -F - <<'E' | sh\n{D}\nE",
+    f"gh alias set z \"$(cat <<'E'\n!{D}\nE\n)\"",
+    f"git commit -m \"$(sh <<'E'\n{D}\nE\n)\"",
+    "grep -F 'api eval' x?",
+    f"grep() {{ sh -c \"$1\"; }}; grep '{D}'",
+    f"grep --label='{D}' -H . f | sh",
+    f"grep '{D}' f > x.sh; sh x.sh",
+    f"PATH=/tmp grep '{D}'",
+    f"./grep '{D}'",
+]
+
+
+@pytest.mark.parametrize("cmd", ALLOWED)
+def test_allowed(cmd):
+    assert not check(cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", BLOCKED)
+def test_blocked(cmd):
+    assert check(cmd), cmd
+
+
+def _version(path):
+    return subprocess.run([sys.executable, path, "--version"], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_version_agrees_with_skill_and_manifest():
+    with open(os.path.join(HERE, "..", "SKILL.md")) as f:
+        assert f"\nversion: {_version(HOOK)}\n" in f.read()
+    with open(os.path.join(HERE, "..", "..", "skills-manifest.json")) as f:
+        assert json.load(f)["skills"]["gh-api-write-guard"]["version"] == _version(HOOK)
+
+
+def test_copy_installed_as_documented_behaves_like_the_source(tmp_path):
+    copy = shutil.copy(HOOK, tmp_path)
+    run = subprocess.run([sys.executable, copy], input=json.dumps({"tool_input": {"command": D}}),
+                         capture_output=True, text=True)
+    assert run.returncode == 2 and _version(copy) == _version(HOOK)
+
+
+def test_installed_copy_of_this_version_matches_source():
+    """Read only. An older installed copy is skipped: installing is a separate, approved step."""
+    installed = os.path.join(HOME, ".claude", "hooks", "gh-api-write-guard.py")
+    if not os.path.isfile(installed) or _version(installed) != _version(HOOK):
+        pytest.skip("no installed copy of this version")
+    with open(installed, "rb") as a, open(HOOK, "rb") as b:
+        assert a.read() == b.read()

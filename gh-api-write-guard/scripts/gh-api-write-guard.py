@@ -51,7 +51,7 @@ import sys
 import time
 from urllib.parse import unquote
 
-HOOK_VERSION = "1.1.0"
+HOOK_VERSION = "1.2.0"
 
 VALUE_FLAGS = {"-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "--input",
                "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"}
@@ -93,6 +93,7 @@ class Word(str):
     """One shell word after quote removal. dynamic: part of it is computed at run time ($x, ${..}, $(..), $'..').
     split: bash may turn it into several words (an unquoted expansion, "$@", or brace expansion {a,b})."""
     dynamic = split = False
+    subs = ()  # item lists of the $(..) inside this word
 
 
 class Op(str):
@@ -115,8 +116,9 @@ def lex(cmd):
     return items, subs
 
 
-# Heredoc bodies the lexer skipped on the submitted line itself (not inside $(..)): (start, end, carrier, ndelims).
-# carrier is the program the heredoc feeds when it is the last command on its line, else None.
+# Heredoc bodies the lexer skipped on the submitted line: (start, end, carrier, args, ndelims, sub). carrier is the
+# program the heredoc feeds when it is the last command on its line, else None; sub is the item list of the $(..)
+# holding the heredoc, or None at top level.
 _TOP = [None]
 _BODIES = []
 
@@ -152,7 +154,7 @@ def _brace(cmd, j):
 def _lex(cmd, i, in_sub, subs):
     """Lex from i. in_sub: inside $(..) / <(..), so an unmatched ')' ends it -> (items, index after it)."""
     items, buf, n, depth = [], [], len(cmd), 0
-    st = {"word": False, "dyn": False, "split": False}
+    st = {"word": False, "dyn": False, "split": False, "subs": []}
     heredocs, want_delim = [], [False]
 
     def add(text, dyn=False, split=False):
@@ -164,17 +166,18 @@ def _lex(cmd, i, in_sub, subs):
     def end_word():
         if st["word"]:
             w = Word("".join(buf))
-            w.dynamic, w.split = st["dyn"], st["split"]
+            w.dynamic, w.split, w.subs = st["dyn"], st["split"], st["subs"]
             if want_delim[0]:
                 heredocs.append(w)
                 want_delim[0] = False
             items.append(w)
         buf.clear()
-        st.update(word=False, dyn=False, split=False, q=False)
+        st.update(word=False, dyn=False, split=False, q=False, subs=[])
 
     def subst(j, split):  # j just after "$(" / "<(" / ">(": its body is its own command list
         body, j = _lex(cmd, j, True, subs)
         subs.append(body)
+        st["subs"].append(body)
         add("$(..)", dyn=True, split=split)
         return j
 
@@ -301,14 +304,14 @@ def _lex(cmd, i, in_sub, subs):
                             break
                 plain = all(not d.dynamic and re.fullmatch(r"[\w-]+", str(d)) for d in heredocs)  # bash reads these as written
                 heredocs.clear()
-                if cmd is _TOP[0] and not in_sub:
+                if cmd is _TOP[0]:
                     last_op = max((k for k, x in enumerate(items[:-1]) if isinstance(x, Op)), default=-1)
                     seg_items = items[last_op + 1:-1]
                     seg = words_of(seg_items)
                     # the heredoc must belong to this last command (`sh <<E; cat` feeds sh, not cat)
                     mine = sum(isinstance(x, Redir) and x in ("<<", "<<-") for x in seg_items) == ndelims
                     carrier = str(seg[0]) if mine and plain and seg and not seg[0].dynamic else None
-                    _BODIES.append((start, min(i, n), carrier, [str(w) for w in seg[1:]], ndelims))
+                    _BODIES.append((start, min(i, n), carrier, [str(w) for w in seg[1:]], ndelims, items if in_sub else None))
             continue
         # brace expansion {a,b} makes several words (round-6 redesign); an unquoted glob character may match files,
         # so the word the program sees is unknowable here (GAWG-02)
@@ -787,12 +790,13 @@ def _only_readers(cmds, subs, cmd):
     heredoc or here-string, and every command is a reader spelled exactly. Anything mixed keeps the strict check on the
     whole flattened text, so a redefined reader name or a quoted indirect word can never ride on the exemption."""
     # `&` covers `|&` (implicit 2>&1) and background stdin redirects; a continuation can hide either (rounds 6-7)
-    # newlines, globs, history and variable expansion all leave the lexer's static view (round 8). `~/` alone is
+    # newlines, history and variable expansion all leave the lexer's static view (round 8); an unquoted glob makes its
+    # word dynamic, refused below, while a quoted one is only text. `~/` alone is
     # kept: it is plain $HOME (the very case this fix exists for, `grep -n xargs ~/.claude/hooks/...`), while
     # `~user`, `~+` and `~-` are refused. A HOME inherited from the environment is the accepted environment case.
     # `||` is a conditional list the lexer reads as two pipes (round 9)
     # an empty segment (`| |`, `; ;`, a leading or trailing separator) is a syntax error bash rejects but commands() drops
-    if subs or re.search(r"[<>#(){}`\r\n&*?\[\]$!]|~(?!/)|\\\n|\|\||;;|[|;]\s*[|;]|^\s*[|;]|[|;]\s*$", cmd):  # a CR stays in bash's command name but the lexer drops it (round 4 P2)  # redirects and comments carry text that is not reader argv (Codex round 3 P2)
+    if subs or re.search(r"[<>#(){}`\r\n&$!]|~(?!/)|\\\n|\|\||;;|[|;]\s*[|;]|^\s*[|;]|[|;]\s*$", cmd):  # a CR stays in bash's command name but the lexer drops it (round 4 P2)  # redirects and comments carry text that is not reader argv (Codex round 3 P2)
         return False
     return bool(cmds) and all(
         (ws := words_of(c)) and not any(w.dynamic for w in ws) and str(ws[0]) in READ_ONLY_EXES for c in cmds)
@@ -800,6 +804,7 @@ def _only_readers(cmds, subs, cmd):
 
 HEREDOC_NEAR_MSG = ("a heredoc near a gh api call on a protected path cannot be inspected; "
                     "write the body to a file and run the literal command")
+GH_TEXT_PAIRS = frozenset((noun, verb) for noun in ("issue", "pr") for verb in ("create", "comment", "edit", "review"))
 DATA_HEREDOC_EXES = frozenset(("cat", "/bin/cat", "/usr/bin/cat", "tee", "/usr/bin/tee", "/bin/tee"))
 PYTHON_EXES = frozenset(("python", "python3", "/usr/bin/python3"))
 # A python heredoc counts as inert data-reading only when its body cannot start a process, reach the network, or
@@ -860,17 +865,46 @@ def _python_body_ok(body):
     return True
 
 
-def strip_inert_heredocs(cmd, bodies):
+def _stdin_message(carrier, args):
+    """git commit / gh issue|pr writes that take their message from stdin: the body is text, never run."""
+    if carrier == "git" and args[:1] == ["commit"]:
+        flags, joined = ("-F", "--file"), ("-F-", "--file=-")
+    elif carrier == "gh" and tuple(args[:2]) in GH_TEXT_PAIRS:
+        flags, joined = ("-F", "--body-file"), ("-F-", "--body-file=-")
+    else:
+        return False
+    return any(a in joined or (a in flags and args[k + 1:k + 2] == ["-"]) for k, a in enumerate(args))
+
+
+def message_substitutions(cmds):
+    """ids of the $(cat <<E ..) item lists that are an argument of git commit or a gh issue|pr write."""
+    out = set()
+    for c in cmds:
+        ws = words_of(c)
+        head = [str(w) for w in ws[:3]]
+        if not (head[:2] == ["git", "commit"] or (head[:1] == ["gh"] and tuple(head[1:]) in GH_TEXT_PAIRS)):
+            continue
+        for body in (b for w in ws for b in w.subs):
+            inner = commands(body)
+            if len(inner) == 1 and [str(w) for w in words_of(inner[0])] == ["cat"] \
+                    and all(x in ("<<", "<<-") for x in inner[0] if isinstance(x, Redir)):
+                out.add(id(body))
+    return out
+
+
+def strip_inert_heredocs(cmd, bodies, messages=frozenset()):
     """-> (text, cut, subs): cmd without the heredoc bodies that are data for cat/tee (or a python reader that cannot
     run anything), how many heredoc operators those account for, and the substitution texts the bodies would run."""
     text, cut, subs, last = [], 0, [], 0
-    for start, end, carrier, args, ndelims in bodies:
+    for start, end, carrier, args, ndelims, holder in bodies:
+        if holder is not None and id(holder) not in messages:  # any other $(..): its output may be run
+            continue
         body = cmd[start:end]
         if re.search(r"(?:^|\n)[ \t]+\S+[ \t]*\n?\Z", body):  # an indented terminator: only <<- strips tabs, and the lexer may be wrong about which
             continue
         if "\\\n" in body:  # a continuation can join lines into the terminator or out of the body; bash and the lexer diverge
             continue
-        if carrier in DATA_HEREDOC_EXES:
+        if carrier in DATA_HEREDOC_EXES or _stdin_message(carrier, args):
             ok = True
         elif carrier in PYTHON_EXES and args == ["-"]:
             ok = _python_body_ok(body)
@@ -1094,7 +1128,7 @@ def violations(cmd, depth=0):
     # runs a file (sh x.sh, source x, python x.py, ./x), can do exactly that, so then nothing is treated as data.
     all_cmds = [c for c, _ in commands_with_ops(items)] + [c for b in subs for c in commands(b)]
     strict = bool(re.search(r"[<>]\(", cmd)) or _runs_a_file(all_cmds) or _runs_written_file(items, all_cmds)
-    text, cut, body_subs = strip_inert_heredocs(cmd, [] if strict else bodies)
+    text, cut, body_subs = strip_inert_heredocs(cmd, [] if strict else bodies, message_substitutions(all_cmds))
     flat = _flat(text)
     near = re.search(r"\bapi\b", flat) and PROTECTED_HINT.search(flat)
     if near and len(HEREDOC.findall(text.replace("\\\n", ""))) > cut:  # `<\`-newline`<` is still << (Codex round 10 P1)

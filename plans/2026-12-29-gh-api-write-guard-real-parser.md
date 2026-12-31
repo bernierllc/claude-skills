@@ -1,6 +1,6 @@
 # gh-api-write-guard: replace the hand-written reader list with a real shell parse
 
-Status: planned. Priority P2. Owner: the claude-skills project manager thread. Context: PR https://github.com/bernierllc/claude-skills/pull/254 (per-command judging), review rounds 1 to 8.
+Status: partly shipped in 1.2.0 (see Outcome). Priority P2. Owner: the claude-skills project manager thread. Context: PR https://github.com/bernierllc/claude-skills/pull/254 (per-command judging), review rounds 1 to 8.
 
 ## What happened
 
@@ -33,3 +33,19 @@ Judging by program name needs a complete model of what each program can execute.
 ## Interim
 
 Until this ships, PR 254 keeps the default-deny shape with the shortened reader list, and known over-refusals are written in SKILL.md.
+
+## Outcome (1.2.0, 2026-12-31)
+
+### Parser choice
+
+The incumbent asked for was the parser destructive-guard ships, `destructive-guard/scripts/vendored_pr_guard.py` (`segments()`). It is not used. It is built on `shlex` in POSIX mode, which drops quoting: `'$x'`, `"$x"` and `$x` come back as the same word, and `>` and `'>'` too. This guard decides on exactly those differences (computed endpoint, computed method, split word, redirect or argument). Its own `lex()` already records them and already handles quoting, operators, subshells, substitutions and redirects, so swapping would have weakened the guard. No new parser was written. Probes of chaining, pipes, subshells, wrappers, env prefixes, variables and shell heredocs found no missed write on the 1.1.0 lexer.
+
+`2026-12-03-destructive-guard-parser-split-threat-model.md` plans one shared shell reader for the guards. That reader must keep per-word quoting state before this guard can join it.
+
+### Fixed
+
+False positives, decided from the parsed command: a quoted `*`, `?` or `[` in a pure reader line (for example `grep 'gh api.*rulesets' . | head`), `git commit` and `gh issue|pr` messages from stdin or `$(cat <<EOF)`.
+
+### Still open
+
+The root cause above stands: after a line writes a file, judging still rests on a list of reader programs. A parser does not remove it. Known over-refusals that remain: `git` or `codex` after a write; a heredoc beside a protected `gh api` call in any other command. Removing the list means either an option allowlist per program or accepting write-then-run as out of scope. The second loosens the hook and needs the administrator's approval. Owner: the claude-skills project manager.
