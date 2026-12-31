@@ -26,6 +26,7 @@ All need only one command line.
 - A `curl` or `wget` host globbed with `*` or `?`: `curl -X PATCH https://*.github.com/orgs/o -d billing_email=a@b.c`, the `wget --method=PATCH` form, `curl -X DELETE https://*.github.com/organizations/1`. 1.0.1 allows these too.
 - A non-ASCII path (a non-ASCII host is refused): `curl -X DELETE https://example.com/répos/o/r/issues/1`.
 - `gh variable set --env` or `--org`, and `gh secret set --org` (finding 13).
+- Organization and enterprise objects under other path roots: `gh api -X DELETE teams/1`, `-X DELETE scim/v2/organizations/o/Users/1`, `-X DELETE scim/v2/enterprises/e/Users/1`, `-X DELETE admin/organizations/o` and `-X PATCH enterprise/announcement -f announcement=x` (the last two are GitHub Enterprise Server).
 - Valid JSON hook input whose `tool_input` is not an object (finding 7).
 - Options between `-c` and the script: `bash -c -e "$C"`.
 - Reading past `GIT_DIR=` or `GIT_WORK_TREE=` before `git commit -F -` (see the allowances below; it widens, so it is not in 1.1.0).

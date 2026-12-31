@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-31T20:00:02.407596+00:00",
+  "generatedAt": "2026-12-31T20:05:41.905996+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.1.4",
@@ -20,9 +20,9 @@
       "contentDigest": "sha256:5d87445cb1ea3f0172ae93d3bb3b4291642a909684434845e82c0ebeb7312a38"
     },
     "api-verification-writer": {
-      "version": "1.4.0",
+      "version": "1.4.1",
       "description": "Writes verification docs for REST endpoints and MCP tools, one operation per doc, under docs/verification/api/ and docs/verification/mcp/. Inventories surfaces from OpenAPI, an MCP tools/list dump and framework route scans, flags spec/code drift, missing auth declarations and thin MCP tool metadata, and records who may call each operation in access frontmatter. Use when an API route, OpenAPI spec or MCP server changes, when documenting API/MCP behavior for customers or agents, or when the access manifest needs API/MCP entries. Companion to verification-writer (UI) and api-verification (runs the access matrix).",
-      "contentDigest": "sha256:254baa447cdac4a0924f3d9db441100771ebd87a4f1162869235a4b0f83616c6"
+      "contentDigest": "sha256:0438bcc9b995ac6291f935f20596646f03bacabd6cc5d226e286e0c629a1cdbe"
     },
     "archviz-toolkit": {
       "version": "1.0.0",
@@ -127,8 +127,8 @@
     },
     "gh-api-write-guard": {
       "version": "1.1.0",
-      "description": "Use when installing or changing the PreToolUse hook that stops an agent's honest or accidental changes to GitHub objects an administrator owns (repository and organization rulesets, branch protection, environments, the default branch) through gh api, gh repo edit, curl or wget, when switching on its one allowed write (creating a branch ruleset under a verified ask), or when a command was just refused with a gh-api-write-guard message. Ships the hook, the installation-file writer and its tests.",
-      "contentDigest": "sha256:b483b1c75d04dc20cd51e78c4282f3332b2f8d7b9ada1464a220356ba03bd724"
+      "description": "Use when installing or changing the PreToolUse hook that stops an agent's honest or accidental changes to GitHub objects an administrator owns (repository, organization and enterprise rulesets and objects, branch protection, environments, the default branch) through gh api, gh repo edit, curl or wget, when switching on its one allowed write (creating a branch ruleset under a verified ask), or when a command was just refused with a gh-api-write-guard message. Ships the hook, the installation-file writer and its tests.",
+      "contentDigest": "sha256:0b53b4c89565b3b99f41ffa5553e73b057a5ae9a124ef8748365eb8df1adfd22"
     },
     "git-conventions": {
       "version": "1.1.0",

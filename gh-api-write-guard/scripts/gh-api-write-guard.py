@@ -17,7 +17,8 @@ refused when it is set. SKILL.md "Known limits" says what gets past.
 PUT, PATCH and DELETE of an existing ruleset are refused through gh api, curl and wget when the hook can read the
 call (see "Known limits"). The one such write it allows by design is CREATING a ruleset, and it is OFF BY DEFAULT: it
 needs an installation file (see CONFIG_PATH and the skill's SKILL.md) holding five values (secret-store project,
-secret-store config, repository owner, ask repository, authority key). Without that file every create is refused.
+secret-store config, repository owner, ask repository, authority key). Without that file the hook allows no create that it reads (SKILL.md
+"Known limits" says what it does not read).
 With it, a create is allowed only in exactly this single-command shape:
 
   doppler run --only-secrets GH_TOKEN -p <project> -c <config> -- gh api -X POST repos/<owner>/<repo>/rulesets --input <file>  # ask: <issue URL>
@@ -1271,7 +1272,7 @@ def main():
         return 0
     sys.stderr.write(
         "gh-api-write-guard: blocked " + "; ".join(found) + ".\n"
-        "Environments, rulesets, branch protection, org settings and the default branch are for the installation's "
+        "Environments, rulesets, branch protection, organization and enterprise objects and the default branch are for the installation's "
         "authorized human administrator to change. An agent may never change or delete an existing ruleset. "
         "When the installation enables it (see the skill's SKILL.md), the one allowed write is creating a branch ruleset "
         "as `doppler run --only-secrets GH_TOKEN -p <project> -c <config> -- gh api -X POST repos/<owner>/<repo>/rulesets "

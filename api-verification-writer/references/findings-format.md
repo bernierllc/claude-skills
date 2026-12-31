@@ -6,6 +6,8 @@ Scanner kinds (from `scan-api-surfaces.py`):
 |---|---|---|
 | `undocumented-route` | in code, not in spec | add to spec or confirm internal |
 | `spec-without-route` | in spec, scan found no route (scan is heuristic) | verify, then fix spec or code |
+| `spec-missing` | code routes exist but no spec operations were found | export or point at the spec |
+| `spec-code-mismatch` | no code route matches any spec operation | fix the spec, the `--prefix`, or the code |
 | `no-security-declared` | no operation or global `security` | a human states public or protected |
 | `mcp-no-description` | tool has no description | add; agents choose tools by it |
 | `mcp-no-annotations` | no `readOnlyHint`/`destructiveHint` | add so clients can gate destructive calls |

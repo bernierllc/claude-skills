@@ -1,6 +1,6 @@
 ---
 name: gh-api-write-guard
-description: Use when installing or changing the PreToolUse hook that stops an agent's honest or accidental changes to GitHub objects an administrator owns (repository and organization rulesets, branch protection, environments, the default branch) through gh api, gh repo edit, curl or wget, when switching on its one allowed write (creating a branch ruleset under a verified ask), or when a command was just refused with a gh-api-write-guard message. Ships the hook, the installation-file writer and its tests.
+description: Use when installing or changing the PreToolUse hook that stops an agent's honest or accidental changes to GitHub objects an administrator owns (repository, organization and enterprise rulesets and objects, branch protection, environments, the default branch) through gh api, gh repo edit, curl or wget, when switching on its one allowed write (creating a branch ruleset under a verified ask), or when a command was just refused with a gh-api-write-guard message. Ships the hook, the installation-file writer and its tests.
 version: 1.1.0
 ---
 
@@ -10,9 +10,9 @@ A Claude Code `PreToolUse` hook on `Bash`, in `scripts/gh-api-write-guard.py`. E
 
 ## What it refuses
 
-Every exception is in "Known limits", the one list.
+Known exceptions are in "Known limits".
 
-- A change to a ruleset, branch protection, an environment, an organization object or an enterprise object, when the hook can read the call.
+- A change to a ruleset, branch protection, an environment, or an object under an `orgs/`, `organizations/` or `enterprises/` path, when the hook can read the call.
 - A default-branch change, when the hook can read the call.
 - A `gh alias` definition that could make such a change later, when the hook can read the call.
 - A `curl` or `wget` write to a GitHub host, or to a destination that could be one of the above, when the hook can read the call. It over-refuses on purpose.
@@ -26,6 +26,7 @@ These pass, or can pass. They are classes, not a complete list; the open list, w
 - Words or scripts fed in indirectly: `xargs` into `gh repo edit`, `eval` or `sh -c` with extra variables, options between `-c` and the script, a here-string, heredoc or pipe into a shell.
 - Other spellings and commands: flags before the subcommand, a branch rename through the API, `gh variable` and `gh secret` with `--org` and `gh variable` with `--env`, GraphQL mutations other than branch protection, ruleset and environment ones (`updateOrganization`), lines the hook cannot parse.
 - `curl` and `wget` destinations the hook does not see: a globbed host using `*` or `?`, a non-ASCII path, a GitHub URL after other text in a word, a URL built at run time, a computed last segment, a host named only in `Host:`, `--resolve` or `--connect-to`, a GitHub Enterprise host without `github` in its name, URLs read from a file, `curl -K`.
+- Organization and enterprise objects reached by other path roots: `teams/`, `scim/`, `admin/` and `enterprise/`.
 - Other clients and scripts.
 - Hook input that is valid JSON of an unexpected shape.
 
