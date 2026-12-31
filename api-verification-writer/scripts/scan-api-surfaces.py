@@ -62,7 +62,8 @@ def next_methods(text: str) -> list[str]:
     """HTTP methods a Next route file exports: declared (function/const) or re-exported
     (`export { GET, X as POST } from "..."`, the name after `as` is the exported one)."""
     found = NEXT_METHOD_RE.findall(text)
-    for names in REEXPORT_RE.findall(text):
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)  # a comment must not hide or add a re-exported name
+    for names in REEXPORT_RE.findall(code):
         found += [n for n in (part.split(" as ")[-1].strip() for part in names.split(",")) if n in HTTP_METHODS]
     return list(dict.fromkeys(found))
 
