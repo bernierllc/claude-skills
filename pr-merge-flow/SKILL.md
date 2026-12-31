@@ -315,7 +315,7 @@ entry when its head is not `ci/ubicloud-runners`; a `ci/hub-runner-revendor` hea
 equal it. Every other rule above is unchanged: the same-repo head, the billing-failure proof, the live ruleset and classic
 protection reads under `--admin`, no `--auto`, one stand-alone merge call, and the 2026-12-31 expiry. A push to the PR
 moves its head, so the entry stops matching until a new release names the new sha. The table holds 15 PRs. 1.11.4 added the 14 held `ci/ubicloud-runners` PRs into main (the held PRs, one entry each),
-each at its head, per the program manager's ruling work:ubicloud-rollout-finish (nevar-platform-ops issue 479 comment 8055038977,
+each at its head, per the program manager's ruling work:ubicloud-rollout-finish (recorded comment 8055038977,
 quoting Matt: "Let's get the rest of the runners wrapped up, moved over to ubicloud please."). The 1.11.3 entry (1.11.3
 replaced the 1.11.2 entry for #478) is `bernierllc/nevar-platform-ops` #466 at `96f76f49e34a4fcc893654ce198a7b08344842f0`
 (head branch `ci/ubicloud-runners`, which carries the review-gate 5.4.1 re-vendor that main needs before any agent merge
@@ -331,7 +331,7 @@ Staging-only head branch (1.11.5): `NOT_GREEN_STAGING_BRANCHES` adds head branch
 `staging` base only. A PR with that head into `main` is never waived, even if `NOT_GREEN_MAIN_PRS` named it. Every other
 rule is unchanged: same-repo head, the billing-failure proof, exactly one ruleset on staging under `--admin`, the marker
 sha equal to the live head, no `--auto`, and the 2026-12-31 expiry. Basis: the program manager's ruling work:hub-runner-revendor
-(nevar-platform-ops issue 479 comment 8059504641), which reads Matt's "You are approved to do what you need to do to get the
+(recorded comment 8059504641), which reads Matt's "You are approved to do what you need to do to get the
 repos working on ubicloud" and "roll this out to all the repos" as covering these PRs and logs that reading as owed to
 Matt; the branch is not named in Matt's own words. The branch match is exact: `-v2`, a prefix, a suffix, a case change and
 another org are all refused.

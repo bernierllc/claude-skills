@@ -3,8 +3,8 @@
 Grep closure (1.11.15): this skill is shared, so its prose and block messages name roles ("the billing waiver", "the waiver's
 tracking issue", "the claude-skills project manager"), never one maintainer's issue numbers. The only allowed hits in
 SKILL.md and scripts/ are the marker DATA the guard matches byte for byte (the `not-green-ok: ask#463 <comment> <decision>`
-marker text and the constant that holds it). Tests pin that data too and are not scanned. A verbatim quote of a person or
-an agent would also be allowed, but none remains: add its exact line to ALLOWED_QUOTES with the reason if one is needed.
+marker text and the constant that holds it). Tests pin that data too and are not scanned. The cited comment URLs that
+source a verbatim Matt quote are allowed too. The pattern also catches "issue <n>" and "issues/<n>" under any number.
 """
 import re
 import sys
@@ -12,13 +12,15 @@ import unittest
 from pathlib import Path
 
 SKILL = Path(__file__).resolve().parent.parent
-TRACKER_REF = re.compile(r"ask#|issue 463|issue 384")
+TRACKER_REF = re.compile(r"ask#|\bissues?[ /]#?\d+")
 # Marker data, matched whole-line-shape: the marker syntax shown in SKILL.md, and the reason constant in pr-guard.py.
 ALLOWED_MARKER_DATA = (
     re.compile(r"# not-green-ok: ask#463 8013193245 8016600761 <sha>$"),
     re.compile(r'^NOT_GREEN_REASON = "ask#463 8013193245 8016600761"'),
+    # the cited source of a verbatim Matt quote: a comment URL, kept so the quote stays checkable
+    re.compile(r"https://github\.com/bernierllc/nevar-platform-ops/issues/463#issuecomment-\d+"),
 )
-ALLOWED_QUOTES = ()  # (path, exact line) of a verbatim quote that must keep a tracker reference
+ALLOWED_QUOTES = ()  # (path, exact line) of any other verbatim quote that must keep a tracker reference
 
 
 def stray_refs():
@@ -46,6 +48,7 @@ class NoTrackerRefsInProse(unittest.TestCase):
     def test_scan_catches_prose(self):
         self.assertTrue(TRACKER_REF.search("the PM logs it on issue 463"))
         self.assertTrue(TRACKER_REF.search("per ask#463"))
+        self.assertTrue(TRACKER_REF.search("nevar-platform-ops issue 479 comment 1"))
         self.assertFalse(any(p.search("log it on ask#463") for p in ALLOWED_MARKER_DATA))
 
 

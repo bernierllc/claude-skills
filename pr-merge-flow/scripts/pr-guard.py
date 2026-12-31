@@ -1077,7 +1077,7 @@ NOT_GREEN_ORG = "bernierllc"
 NOT_GREEN_BRANCH = "ci/ubicloud-runners"
 NOT_GREEN_EXTRA_PRS = frozenset({("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2")})  # (repo, PR number, head branch)
 # 1.11.5: head branches covered on a NOT_GREEN_BASE (staging) base only, never main. Basis: the program manager's ruling
-# work:hub-runner-revendor at nevar-platform-ops issue 479 comment 8059504641 item 2, which reads Matt's "You are approved
+# work:hub-runner-revendor in recorded comment 8059504641 item 2, which reads Matt's "You are approved
 # to do what you need to do to get the repos working on ubicloud" and "roll this out to all the repos" as covering the
 # hub-runner re-vendor PRs; the ruling logs that reading as owed to Matt, so it is not his naming of this branch.
 NOT_GREEN_STAGING_BRANCHES = frozenset({"ci/hub-runner-revendor"})
@@ -1090,7 +1090,7 @@ NOT_GREEN_UNTIL = datetime.date(2026, 12, 31)  # last UTC day the waiver and the
 # template - we are a go on moving that forward. Do the needful to keep that moving forward." (her reading: the prerequisite
 # is the needful). #478 itself is no longer named: after #466 lands it syncs main and merges on green checks, no marker.
 # 1.11.4: the 14 held main-based ci/ubicloud-runners PRs, each at its head as of 2026-12-25 03:48Z. Basis: the program manager's
-# ruling work:ubicloud-rollout-finish at nevar-platform-ops issue 479 comment 8055038977, quoting Matt: "Let's get the
+# ruling work:ubicloud-rollout-finish in recorded comment 8055038977, quoting Matt: "Let's get the
 # rest of the runners wrapped up, moved over to ubicloud please." Every other main-based PR stays out until a ruling names
 # it. A head that moves needs a new entry, so a push can never ride an old one.
 NOT_GREEN_MAIN_PRS = {  # (repo, PR number) -> full 40-hex head sha
