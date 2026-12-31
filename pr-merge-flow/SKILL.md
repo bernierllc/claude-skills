@@ -1,7 +1,7 @@
 ---
 name: pr-merge-flow
 description: Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's traffic cop (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.
-version: 1.11.6
+version: 1.11.7
 author: Bernier LLC
 ---
 
@@ -429,3 +429,7 @@ If the `feedback-loop` skill is installed, use it to improve this skill over tim
 
 If `feedback-loop` is not installed, ignore this section.
 <!-- feedback-loop:end -->
+
+## INTERIM one-time bootstrap (1.11.7, removed right after use)
+
+A merge commit into main normally needs check-guard-freshness.py to exit 0. 1.11.7 waives exit 1 only when the whole diagnostic is the one sentence "latest guard attempt N has no App check of its own" naming that PR and the pinned head, for github.com bernierllc/nevar-api PR 184 only, and only before 2027-01-02 (BOOTSTRAP_WAIVER in pr-guard.py). Approved by Matt as M4; the next release deletes it.
