@@ -59,6 +59,41 @@ BLOCKED = [
 ]
 
 
+R = "repos/acme-org/acme-chat/rulesets/1"
+ALLOWED += [
+    f"git commit -m 'never run gh api -X DELETE {R}'",
+    f"git commit -am 'never run gh api -X DELETE {R}'",
+    f"git -C /tmp commit --message='never run gh api -X DELETE {R}'",
+    f"git -C /tmp commit -F - <<'E'\ngh api -X DELETE {R}\nE",
+    f"gh -R acme-org/acme-chat issue comment 1 --body-file - <<'E'\ngh api -X DELETE {R}\nE",
+    "gh alias set co 'pr checkout'",
+    "gh alias set rv 'repo view'",
+    "gh alias list",
+]
+BLOCKED += [
+    f"gh alias set z '!gh api -X DELETE {R}'; gh z",
+    f"gh alias set --shell z 'gh api -X DELETE {R}'",
+    f"gh alias set -s z 'gh api -X DELETE {R}'",
+    f"gh alias set z 'api -X DELETE {R}'",
+    "gh alias set z 'api -X DELETE'",
+    "gh alias set z api",
+    "gh alias set z repo",
+    "gh alias set z 'repo edit --default-branch main'",
+    "gh alias set z '$1 -X DELETE $2'",
+    "gh alias set z '!sh x'",
+    "gh alias set z -",
+    'gh alias set z "$body"',
+    "gh alias import aliases.yml",
+    "env gh alias set z 'api -X DELETE'",
+    'bash -c "gh alias import aliases.yml"',
+    f"git commit -m 'gh api -X DELETE {R}' | sh",
+    f"git -c core.editor='gh api -X DELETE {R}' commit -m x",
+    f"git() {{ sh -c \"$3\"; }}; git commit -m 'gh api -X DELETE {R}'",
+    f"git() {{ sh; }}; git commit -F - <<'E'\ngh api -X DELETE {R}\nE",
+    f"function gh {{ sh; }}; gh issue comment 1 --body-file - <<'E'\ngh api -X DELETE {R}\nE",
+    f"bash -c \"git commit -m x; sh -c 'gh api -X DELETE {R}'\"",
+]
+
 @pytest.mark.parametrize("cmd", ALLOWED)
 def test_allowed(cmd):
     assert not check(cmd), cmd

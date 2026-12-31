@@ -865,8 +865,38 @@ def _python_body_ok(body):
     return True
 
 
+def _subcommand(carrier, args):
+    """args from the subcommand on, past `git -C <dir>` and `gh -R <repo>`."""
+    flags = {"git": ("-C",), "gh": ("-R", "--repo")}.get(carrier, ())
+    args = list(args)
+    while args:
+        if args[0] in flags and len(args) > 1 and getattr(args[1], "split", False) is not True:  # a plain str has a .split method
+            del args[:2]
+        elif carrier == "gh" and args[0].startswith("--repo="):
+            del args[:1]
+        else:
+            break
+    return args
+
+
+def _commit_messages(words):
+    """The literal -m / --message values of a git commit: git records them and never runs them."""
+    carrier = str(words[0])
+    args = _subcommand(carrier, words[1:])
+    if carrier != "git" or args[:1] != ["commit"]:
+        return []
+    out = []
+    for k, a in enumerate(args):
+        if re.fullmatch(r"-[asvqn]*m|--message", a):
+            out += args[k + 1:k + 2]
+        elif re.match(r"-[asvqn]*m.|--message=", a):
+            out.append(a)
+    return [w for w in out if not w.dynamic]
+
+
 def _stdin_message(carrier, args):
     """git commit / gh issue|pr writes that take their message from stdin: the body is text, never run."""
+    args = _subcommand(carrier, args)
     if carrier == "git" and args[:1] == ["commit"]:
         flags, joined = ("-F", "--file"), ("-F-", "--file=-")
     elif carrier == "gh" and tuple(args[:2]) in GH_TEXT_PAIRS:
@@ -881,8 +911,9 @@ def message_substitutions(cmds):
     out = set()
     for c in cmds:
         ws = words_of(c)
-        head = [str(w) for w in ws[:3]]
-        if not (head[:2] == ["git", "commit"] or (head[:1] == ["gh"] and tuple(head[1:]) in GH_TEXT_PAIRS)):
+        carrier = str(ws[0]) if ws else ""
+        args = [str(w) for w in _subcommand(carrier, ws[1:])]
+        if not (carrier == "git" and args[:1] == ["commit"] or carrier == "gh" and tuple(args[:2]) in GH_TEXT_PAIRS):
             continue
         for body in (b for w in ws for b in w.subs):
             inner = commands(body)
@@ -892,7 +923,7 @@ def message_substitutions(cmds):
     return out
 
 
-def strip_inert_heredocs(cmd, bodies, messages=frozenset()):
+def strip_inert_heredocs(cmd, bodies, messages=frozenset(), stdin_text=True):
     """-> (text, cut, subs): cmd without the heredoc bodies that are data for cat/tee (or a python reader that cannot
     run anything), how many heredoc operators those account for, and the substitution texts the bodies would run."""
     text, cut, subs, last = [], 0, [], 0
@@ -904,7 +935,7 @@ def strip_inert_heredocs(cmd, bodies, messages=frozenset()):
             continue
         if "\\\n" in body:  # a continuation can join lines into the terminator or out of the body; bash and the lexer diverge
             continue
-        if carrier in DATA_HEREDOC_EXES or _stdin_message(carrier, args):
+        if carrier in DATA_HEREDOC_EXES or (stdin_text and _stdin_message(carrier, args)):
             ok = True
         elif carrier in PYTHON_EXES and args == ["-"]:
             ok = _python_body_ok(body)
@@ -1128,7 +1159,11 @@ def violations(cmd, depth=0):
     # runs a file (sh x.sh, source x, python x.py, ./x), can do exactly that, so then nothing is treated as data.
     all_cmds = [c for c, _ in commands_with_ops(items)] + [c for b in subs for c in commands(b)]
     strict = bool(re.search(r"[<>]\(", cmd)) or _runs_a_file(all_cmds) or _runs_written_file(items, all_cmds)
-    text, cut, body_subs = strip_inert_heredocs(cmd, [] if strict else bodies, message_substitutions(all_cmds))
+    # a line that defines a function can redefine git or gh, so their message text is no longer known to be data
+    defines = any(isinstance(a, Op) and isinstance(b, Op) and str(a) == "(" and str(b) == ")"
+                  for a, b in zip(items, items[1:])) or any(_head_name(c) == "function" for c in all_cmds)
+    text, cut, body_subs = strip_inert_heredocs(cmd, [] if strict else bodies,
+                                                frozenset() if defines else message_substitutions(all_cmds), not defines)
     flat = _flat(text)
     near = re.search(r"\bapi\b", flat) and PROTECTED_HINT.search(flat)
     if near and len(HEREDOC.findall(text.replace("\\\n", ""))) > cut:  # `<\`-newline`<` is still << (Codex round 10 P1)
@@ -1160,7 +1195,8 @@ def violations(cmd, depth=0):
     single = len(cmds) == 1 and not subs  # allowance: the gh api call is the whole line
     for k, (c, op) in enumerate(pairs):
         if k not in judged:
-            found += check_command(c, depth, single, readers_only, op in ("|", "&") or strict)
+            found += check_command(c, depth, single, readers_only, op in ("|", "&") or strict,
+                                   depth == 0 and not defines)
     for body in subs:  # a substitution runs too; its output only ever reaches the line as a dynamic word
         for c in commands(body):
             found += check_command(c, depth + 1, False, False, True)
@@ -1366,6 +1402,32 @@ def repo_edit_default_branch(words):
     return False
 
 
+def alias_refusal(words):
+    """gh stores an alias and runs it later under a name the guard never sees, so what it can expand to is judged here:
+    no import, no shell form, and nothing that is or can be completed into an api call or a repo edit."""
+    for k, w in enumerate(words):
+        if w.dynamic or os.path.basename(w) != "gh" or words[k + 1:k + 2] != ["alias"]:
+            continue
+        verb = words[k + 2:k + 3]
+        if verb and verb[0].dynamic:
+            return "a gh alias command built at run time cannot be inspected"
+        if verb == ["import"]:
+            return "gh alias import (the imported aliases cannot be inspected)"
+        if verb != ["set"]:
+            continue
+        rest = words[k + 3:]
+        pos = [a for a in rest if a not in ("-s", "--shell", "--clobber", "--")]
+        if len(pos) != 2 or any(a.dynamic for a in rest) or pos[1] == "-":
+            return "a gh alias whose expansion cannot be read"
+        body = _flat(pos[1]).split()
+        if "-s" in rest or "--shell" in rest or (body and body[0].startswith("!")):
+            return "a shell gh alias (run the command directly)"
+        if "api" in body or "alias" in body or "$" in pos[1] \
+                or ("repo" in body and (body[-1] == "repo" or "edit" in body)):
+            return "a gh alias that can expand to an api call or a repo edit (run the command directly)"
+    return None
+
+
 def repo_root_refusal(method, body):
     """A repository write (PATCH, or an unknown method) is refused when it sets default_branch or its body cannot be read."""
     if method in READ_METHODS or method == "DELETE":
@@ -1385,7 +1447,7 @@ def repo_root_refusal(method, body):
     return None
 
 
-def check_command(command, depth, single, readers_only=False, feeds_pipe=False):
+def check_command(command, depth, single, readers_only=False, feeds_pipe=False, messages=False):
     words = words_of(command)
     if not words:
         return []
@@ -1403,14 +1465,20 @@ def check_command(command, depth, single, readers_only=False, feeds_pipe=False):
     head = next((k for k, w in enumerate(words) if not ASSIGNMENT.match(w)), len(words))
     is_gh = head < len(words) and not words[head].dynamic and words[head] in BARE_GH
     found += client_write_refusals(words)
+    alias = alias_refusal(words)
+    if alias:
+        found.append(alias)
     if repo_edit_default_branch(words):
         found.append("gh repo edit --default-branch (the default branch is an administrator's to change)")
     # A plain reader (grep, cat, ...) never runs its arguments either; a quoted pattern naming `api` is data.
     is_reader = readers_only and head < len(words) and not words[head].dynamic and str(words[head]) in READ_ONLY_EXES
+    text_words = {id(w) for w in _commit_messages(words)} if messages and not feeds_pipe else set()
     for w in ([] if is_gh or data_only else words):  # nested shell body, e.g. sh -c '...' or doppler run -- bash -c '...'
+        if id(w) in text_words:
+            continue
         # a verified reader skips only the bare `api` trigger; curl/wget and `repo edit` words still recurse (round 4 P2)
         if (("api" in _flat(w) and not is_reader) or re.search(r"\b(curl|wget)\b|\brepo\s+edit\b", w)
-                or re.search(r"\b(curl|wget)\b|\brepo\s+edit\b", _flat(w))) and re.search(r"\s", w):
+                or re.search(r"\b(curl|wget)\b|\brepo\s+edit\b|\balias\s+(set|import)\b", _flat(w))) and re.search(r"\s", w):
             if POSITIONAL.search(w) and PROTECTED_HINT.search(text):  # bash -c 'gh api "$@"' _ <protected args>
                 found.append("a nested shell reading its arguments near a protected path cannot be inspected")
             found += violations(w, depth + 1)
@@ -1468,8 +1536,9 @@ def main():
         return 0
     try:
         data = json.load(sys.stdin)
-    except json.JSONDecodeError:
-        return 0
+    except ValueError:  # an unreadable envelope means the command was never seen: fail closed
+        sys.stderr.write("gh-api-write-guard: blocked: the hook input is not valid JSON.\n")
+        return 2
     cmd = (data.get("tool_input") or {}).get("command") if isinstance(data, dict) else None
     if not isinstance(cmd, str):
         return 0
@@ -1479,7 +1548,7 @@ def main():
         found = violations(cmd)
     except Exception as e:  # shortcut: any parser failure on a command that mentions gh api, curl or wget fails closed (GAWG-03)
         found = [f"the command could not be inspected ({type(e).__name__})"] if re.search(
-            r"\bapi\b|\b(curl|wget)\b|\brepo\s+edit\b", cmd) else []
+            r"\bapi\b|\b(curl|wget|alias)\b|\brepo\s+edit\b", cmd) else []
     if not found:
         return 0
     sys.stderr.write(

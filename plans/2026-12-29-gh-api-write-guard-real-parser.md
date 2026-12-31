@@ -14,7 +14,7 @@ The guard judges each command on a line and, after the line writes a file, refus
 | 6 | GNU sed `-l` takes a value, `rg --pre`, GNU `sort --compress-program` |
 | 7 | `git diff` and `git log -p` run `GIT_EXTERNAL_DIFF` and textconv programs, `git branch --edit-description` and `gh pr comment --editor` run `$EDITOR` or `$GH_EDITOR`, `gh pr checkout` runs a `post-checkout` hook, a written `/tmp/true` run by path matched by basename, `codex --sandbox` classified by a stray `read-only` word, prefix assignments such as `PATH=/tmp cat` |
 
-Each fix removed or tightened one program. Round 8 cut the reader list to inert bare-name utilities (cat, head, tail, grep, jq, wc, ls, rm, diff, chmod, stat, touch, mkdir, tee, echo, printf, test, cut, tr, date, and similar), plain sed scripts, a short list of gh issue, pr and run subcommands, `doppler secrets get` and token exports, and dropped git and codex. The approach still asks for knowledge of every option of every program, and the approach asks for knowledge of every option of every program, which a hand-written lexer cannot hold.
+Each fix removed or tightened one program. Round 8 cut the reader list to inert bare-name utilities (cat, head, tail, grep, jq, wc, ls, rm, diff, chmod, stat, touch, mkdir, tee, echo, printf, test, cut, tr, date, and similar), plain sed scripts, a short list of gh issue, pr and run subcommands, `doppler secrets get` and token exports, and dropped git and codex. The approach still asks for knowledge of every option of every program, which a hand-written lexer cannot hold.
 
 ## Root cause
 
@@ -49,3 +49,5 @@ False positives, decided from the parsed command: a quoted `*`, `?` or `[` in a 
 ### Still open
 
 The root cause above stands: after a line writes a file, judging still rests on a list of reader programs. A parser does not remove it. Known over-refusals that remain: `git` or `codex` after a write; a heredoc beside a protected `gh api` call in any other command. Removing the list means either an option allowlist per program or accepting write-then-run as out of scope. The second loosens the hook and needs the administrator's approval. Owner: the claude-skills project manager.
+
+Review fixes on the same release: `gh alias set` with a shell form or an expansion that can reach an api call or a repo edit, and `gh alias import`, are refused; `git commit -m` text is data like `-F -`; `git -C` and `gh -R` are read past; a line that defines a function gets no message exemption; unreadable hook input is refused.

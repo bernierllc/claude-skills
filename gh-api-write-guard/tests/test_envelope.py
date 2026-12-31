@@ -124,6 +124,11 @@ def test_unrelated_tool_calls_pass(payload):
     assert hook.returncode == 0, hook.stderr
 
 
+def test_an_unreadable_envelope_fails_closed():
+    hook = subprocess.run([sys.executable, "-I", HOOK], input="{not json", capture_output=True, text=True, cwd=WORK)
+    assert hook.returncode == 2, hook.stderr
+
+
 def test_version_flag():
     hook = subprocess.run([sys.executable, "-I", HOOK, "--version"], capture_output=True, text=True)
     assert hook.returncode == 0 and hook.stdout.strip() == "1.2.0"
