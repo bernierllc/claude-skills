@@ -51,7 +51,7 @@ import sys
 import time
 from urllib.parse import unquote
 
-HOOK_VERSION = "1.2.2"
+HOOK_VERSION = "1.2.3"
 
 VALUE_FLAGS = {"-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "--input",
                "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"}
@@ -897,7 +897,10 @@ def _subcommand(carrier, args):
 
 def _commit_messages(words):
     """The literal -m / --message values of a git commit: git records them and never runs them."""
-    carrier = str(words[0])
+    # only these two prefixes: GIT_EDITOR, GIT_CONFIG and the like can run something on the message
+    while words and words[0].startswith(("GIT_DIR=", "GIT_WORK_TREE=")):
+        words = words[1:]
+    carrier = str(words[0]) if words else ""
     args = _subcommand(carrier, words[1:])
     if carrier != "git" or args[:1] != ["commit"] or _edits_message(args):
         return []
@@ -1425,6 +1428,36 @@ def repo_edit_default_branch(words):
     return False
 
 
+REPO_EDIT_TEXT_FLAGS = ("--description", "-d", "--homepage", "-h", "--visibility", "--add-topic", "--remove-topic")
+
+
+def repo_edit_computed(words):
+    """A `gh repo edit` argument computed at run time could be --default-branch; only the quoted value of a text flag
+    is known to stay a value."""
+    for k, w in enumerate(words):
+        if _may_be_gh(w) and words[k + 1:k + 3] == ["repo", "edit"]:
+            rest = words[k + 3:]
+            if any(a.dynamic and (a.split or j == 0 or rest[j - 1] not in REPO_EDIT_TEXT_FLAGS)
+                   and not a.startswith("--") for j, a in enumerate(rest)):
+                return True
+    return False
+
+
+def shell_text(words, env):
+    """The text a quoted variable hands to `eval` or `sh -c`, with the line's assignments filled in."""
+    for k, w in enumerate(words):
+        if w == "eval":
+            text = words[k + 1:]
+        elif os.path.basename(w) in ("sh", "bash", "zsh", "dash", "ksh"):
+            j = next((j for j in range(k + 1, len(words)) if re.fullmatch(r"-[a-z]*c[a-z]*", words[j])), None)
+            text = [] if j is None else words[j + 1:j + 2]
+        else:
+            continue
+        if any(a.dynamic for a in text):
+            return _fill(" ".join(text), env)
+    return []
+
+
 def alias_refusal(words):
     """gh stores an alias and runs it later under a name the guard never sees, so what it can expand to is judged here:
     no import, no shell form, and nothing that is or can be completed into an api call or a repo edit."""
@@ -1537,6 +1570,10 @@ def check_command(command, depth, single, readers_only=False, feeds_pipe=False, 
         found.append(alias)
     if any(map(repo_edit_default_branch, read)):
         found.append("gh repo edit --default-branch (the default branch is an administrator's to change)")
+    elif repo_edit_computed(words):
+        found.append("a gh repo edit argument built at run time could be --default-branch; write the literal command")
+    for t in shell_text(words, env or {}):
+        found += violations(t, depth + 1, defines, env)
     # A plain reader (grep, cat, ...) never runs its arguments either; a quoted pattern naming `api` is data.
     is_reader = readers_only and head < len(words) and not words[head].dynamic and str(words[head]) in READ_ONLY_EXES
     text_words = {id(w) for w in _commit_messages(words)} if top and not defines and not feeds_pipe else set()
