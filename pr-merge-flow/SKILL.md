@@ -337,7 +337,7 @@ repos working on ubicloud" and "roll this out to all the repos" as covering thes
 Matt; the branch is not named in Matt's own words. The branch match is exact: `-v2`, a prefix, a suffix, a case change and
 another org are all refused.
 
-Retirement (owner: the AEC project manager (PM), tracked on ask#463): once the ask#463 PRs have merged, delete `NOT_GREEN_UNTIL`, `NOT_GREEN_MAIN_PRS`,
+Retirement (owner: the waiver's owner, the repo's project manager (PM)): once the ask#463 PRs have merged, delete `NOT_GREEN_UNTIL`, `NOT_GREEN_MAIN_PRS`,
 `waiver_expired`, their marker check at the merge call site and the expiry tests, plus `NOT_GREEN_ORG`,
 `NOT_GREEN_BRANCH`, `NOT_GREEN_STAGING_BRANCHES`, `NOT_GREEN_EXTRA_PRS`, `ubicloud_pr`,
 `NOT_GREEN_REASON`, `NOT_GREEN_BASE`, `BILLING_ANNOTATION`, `waiver_sha`, `waiver_applies`, `billing_failure`,
@@ -351,7 +351,7 @@ unconditional `--admin` block. A merged PR cannot be merged again, so until then
 **Temporary doctor-only waiver (1.11.1; a second path, apart from the ask#463 waiver and never `--admin`):** the hosted
 review-gate `doctor` check is red on the GitHub Actions billing stop and is not a required check, yet a repo with no
 `.github/required-checks.json` requires every check green, so a red `doctor` blocks the merge. Matt's answer, relayed by the program manager (PgM)
-and not read by the AEC PM: "Yes, doctor only (Recommended)", to "Allow a not-green waiver for ONE check only: the
+and not read by the project manager (PM): "Yes, doctor only (Recommended)", to "Allow a not-green waiver for ONE check only: the
 hosted, non-required review-gate `doctor` check, which is red on the GitHub Actions billing stop? No --admin, no other
 red check waived, the repo's traffic cop merges with --match-head-commit, and only for these PRs at their shas".
 Thread: [Platform Ops Agent](t3-thread://v2/1c0b8f40-397d-471a-b754-95f25be35d88/mcp:launch:9eebc4ffcf9961cdfeab6912a664bdc48360b24a2470245f26c5ac7715e3e09b).
@@ -366,7 +366,7 @@ gh pr merge <n> -R <owner>/<repo> --squash --match-head-commit <sha> # not-green
   every other check green on that head first):
   nevar-mail #1430 `89fc888e`, #1379 `b67d082d`, #1382 `3d199af4`; nevar-api #131 `96a53682`; nevar-validator #8
   `de1ce851`; nevar.io #410 `3dccebc0`. The marker sha, the `--match-head-commit` sha, the PR's live head and the
-  table's sha must all be equal, so a moved head (a repin, a rebase) has no waiver until the AEC PM adds a new release;
+  table's sha must all be equal, so a moved head (a repin, a rebase) has no waiver until the PM adds a new release;
 - host `github.com`, base `staging`, a head branch in the PR's own repo;
 - only a check named `doctor`, a job of `.github/workflows/review-gate-doctor.yml` on `pull_request`, published by
   GitHub Actions, that carries the billing refusal exactly as the ask#463 waiver reads it (conclusion FAILURE, zero
@@ -378,7 +378,7 @@ gh pr merge <n> -R <owner>/<repo> --squash --match-head-commit <sha> # not-green
 - the same `NOT_GREEN_UNTIL` expiry (2026-12-31, UTC inclusive) applies.
 
 Each waived check adds a `WAIVED doctor check …` line to the hook's `additionalContext`; the PM logs it on issue 463.
-Retirement (owner: the AEC project manager (PM), tracked on ask#463): with the ask#463 retirement above, delete `DOCTOR_WAIVER_*`,
+Retirement (owner: the waiver's owner, the repo's project manager (PM)): with the ask#463 retirement above, delete `DOCTOR_WAIVER_*`,
 `DOCTOR_CHECK`, `DOCTOR_WORKFLOW`, `DOCTOR_EVENT`, `doctor_sha`, `doctor_applies`, `doctor_waived`, the `doctor` argument
 of `not_green` with its `doc_waived`/`base_req` lines and the `WAIVED doctor check` note, its marker wiring at the merge
 call site, the doctor-only refusals and expiry branch in `_check()`, this section and the doctor-only tests.
