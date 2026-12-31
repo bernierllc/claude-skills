@@ -22,6 +22,7 @@ Where sources disagree the disagreement is a finding, not something to hide:
   spec-without-route    spec operation with no matching route in code
   no-security-declared  spec operation with no security at all (confirm it is public)
   unparsed-route-call   JS/TS route-looking call the code scan could not read
+                        (acknowledge one with an `api-scan-ignore` comment on its line)
   mcp-no-description / mcp-no-annotations / mcp-no-output-schema
 
 Output: JSON on stdout {operations, mcp_tools, findings}. Exit 0 always unless a
@@ -66,6 +67,7 @@ GENERIC_MAX_TOKENS = 2000
 CALL_RE = re.compile(r"\b(?:%s)\s*\.\s*(?:%s|route)\s*[<(]" % ("|".join(ROUTE_OWNERS), "|".join(METHODS)))
 _LITERAL_END_RE = re.compile(r"\s*(?:[,)]|(?:as|satisfies)\b)")  # what may follow a whole-literal URL argument
 _CASTS = (("id", "as"), ("id", "satisfies"))
+IGNORE_RE = re.compile(r"(?://|/\*).*\bapi-scan-ignore\b")  # a reviewed call site; must sit in a comment
 _REGEX_AFTER_ID = {"return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "else", "do"}
 _GENERIC_BAD = set("+-*/%!~^=")  # operators that mean "comparison", not a type-argument list
 
@@ -175,7 +177,7 @@ def _route_object(toks: list[tuple[str, str]], k: int) -> list[tuple[str, str]]:
     if k >= len(toks) or not _is(toks[k], "{"):
         return []
     depth, methods, url = 0, [], None
-    for i in range(k, len(toks) - 3):
+    for i in range(k, len(toks) - 1):
         kind, val = toks[i]
         if kind == "p":
             depth += (val in "{[(") - (val in "}])")
@@ -183,18 +185,26 @@ def _route_object(toks: list[tuple[str, str]], k: int) -> list[tuple[str, str]]:
                 break
             if depth == 1 and val == "." and _is(toks[i + 1], ".") and _is(toks[i + 2], "."):
                 return []  # a spread can override method or url; the literal keys no longer decide the route
+            if depth == 2 and val == "[" and (_is(toks[i - 1], "{") or _is(toks[i - 1], ",")):
+                return []  # so can a computed key
             continue
         if depth != 1 or kind not in ("id", "str") or val not in ("method", "url"):
             continue
-        if not (_is(toks[i - 1], "{") or _is(toks[i - 1], ",")) or not _is(toks[i + 1], ":"):
+        if not (_is(toks[i - 1], "{") or _is(toks[i - 1], ",")):
             continue
+        if _is(toks[i + 1], ",") or _is(toks[i + 1], "}"):
+            return []  # and a shorthand {url} or {method}
+        if not _is(toks[i + 1], ":"):
+            continue
+        if i + 3 >= len(toks):
+            return []
         first, after = toks[i + 2], toks[i + 3]
         ends = _is(after, ",") or _is(after, "}") or after in _CASTS
-        if val == "url" and first[0] == "str" and ends:
-            url = first[1]
-        elif val == "method" and first[0] == "str" and ends:
+        if val == "url":
+            url = first[1] if first[0] == "str" and ends else None
+        elif first[0] == "str" and ends:
             methods = [first[1]]
-        elif val == "method" and _is(first, "["):
+        elif _is(first, "["):
             found, j = [], i + 3
             while j < len(toks) and toks[j][0] == "str":
                 found.append(toks[j][1])
@@ -204,6 +214,8 @@ def _route_object(toks: list[tuple[str, str]], k: int) -> list[tuple[str, str]]:
             closes = j + 1 < len(toks) and _is(toks[j], "]") and (
                 _is(toks[j + 1], ",") or _is(toks[j + 1], "}") or toks[j + 1] in _CASTS)
             methods = found if closes else []
+        else:
+            methods = []
     return [(m, url) for m in methods] if url else []
 
 
@@ -241,11 +253,15 @@ def express_routes(text: str, findings: list[dict], rel: str) -> list[tuple[str,
         routes.append(m.groups())  # kept even when partial ('/a' + b), as before; the finding below flags it
         if _LITERAL_END_RE.match(text, m.end()) and not (m.group().endswith("`") and "${" in m.group(2)):
             parsed.add(m.start())
+    lines = text.split("\n")
     for m in CALL_RE.finditer(text):
         if m.start() not in parsed:
             line = text.count("\n", 0, m.start()) + 1
+            if IGNORE_RE.search(lines[line - 1]):
+                continue
             findings.append({"kind": "unparsed-route-call", "id": f"{rel}:{line}", "file": rel, "line": line,
-                             "detail": "looks like a route registration the scan could not read; check it by hand"})
+                             "detail": "looks like a route registration the scan could not read; check it by hand, "
+                                       "then add an `api-scan-ignore` comment on that line"})
     return routes
 PY_RE = re.compile(r"""@\s*\w+\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"]([^'"]+)['"]""")
 FLASK_RE = re.compile(r"""@\s*\w+\s*\.route\s*\(\s*['"]([^'"]+)['"](?:[^)]*methods\s*=\s*\[([^\]]*)\])?""")

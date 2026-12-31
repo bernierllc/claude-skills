@@ -15,7 +15,7 @@ Status: planned. Owner: `api-verification-writer` (the claude-skills cop). Propo
 
 ## Interim shipped in PR 253 (fail closed)
 
-The regex for plain shorthand stays, and the token reader adds typed generics and `route({...})`. A second pattern, independent of the lexer, finds every `app|router|server|fastify` `.method` or `.route` followed by `(` or `<`. A site that neither reader read in full is an `unparsed-route-call` finding, so `--fail-on-findings` exits 2. This meets the merge bar for PR 253: a misread is reported, not dropped. No interim claims the lexer is complete.
+The regex for plain shorthand stays, and the token reader adds typed generics and `route({...})`. A second pattern, independent of the lexer, finds every `app|router|server|fastify` `.method` or `.route` followed by `(` or `<`. A site that neither reader read in full is an `unparsed-route-call` finding, so `--fail-on-findings` exits 2 until the line carries an `api-scan-ignore` comment. This meets the merge bar for PR 253: a misread is reported, not dropped. No interim claims the lexer is complete.
 
 ## Open limits until the parser lands
 
@@ -29,8 +29,10 @@ Reported as `unparsed-route-call` (loud, but the route is not inventoried):
 Not reported as a finding:
 
 - Nested template literals deep enough to raise `RecursionError` abort the whole scan (loud, non-zero exit, no inventory).
-- Other receivers or aliases, `app.get?.(`, a comment between the method and `(`, and a method chained onto another call are not seen.
+- Other receivers or aliases, `app.all(...)`, `app.get?.(`, and a method chained onto another call are not seen.
+- A comment between the method and `(` is read by the token reader, but if the lexer is already misled at that point the call is not reported.
 - The lexer is quadratic on repeated `/[/*]/` lines (measured in review: 0.2 s at 46 KB, 3.3 s at 184 KB).
+- It is also quadratic on unclosed objects, such as repeated `app.route({` lines (measured in review: 0.7 s at 36 KB, 11.4 s at 144 KB).
 - The scanner tests are not run in CI (step 4 above).
 
 ## Date (four lines)

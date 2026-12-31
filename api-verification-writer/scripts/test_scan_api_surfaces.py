@@ -232,6 +232,13 @@ def test_unreadable_route_calls_are_reported_and_fail_the_run():
         "app.get(PATHS.users, h)",
         "router.route('/x').get(h)",
         "app.get<G<T = any>>('/x', h)",
+        "app.route({ method: 'GET', url: '/x', url })",
+        "app.route({ method: 'GET', url: '/x', method })",
+        "app.route({ method: 'GET', url: '/x', [key]: v })",
+        "app.route({ method: 'GET', url: '/x', url: base })",
+        "app.route({ method: 'GET', url: '/x', method: verb })",
+        "// api-scan-ignore\napp.get(name)",
+        "app.get(name, 'api-scan-ignore')",
     ]
     for src in cases:
         with tempfile.TemporaryDirectory() as d:
@@ -259,6 +266,20 @@ def test_readable_route_calls_are_not_reported():
             findings: list = []
             got = {(r["method"], r["path"]) for r in sas.scan_code(root, [], findings)}
             assert got == {("GET", "/a")} and findings == [], (src, got, findings)
+
+
+def test_api_scan_ignore_comment_acknowledges_only_its_own_line():
+    src = ("app.route('/api', sub) // api-scan-ignore: sub-app mount\n"
+           "app.get(name) /* api-scan-ignore */\n"
+           "// app.get<P>('/old', h) api-scan-ignore\n"
+           "app.route({ // api-scan-ignore\n  method: 'GET', url: base,\n})\n"
+           "app.get('/a', h) // api-scan-ignore\n")
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "r.ts").write_text(src)
+        findings: list = []
+        got = {(r["method"], r["path"]) for r in sas.scan_code(root, [], findings)}
+        assert got == {("GET", "/a")} and findings == [], (got, findings)
 
 
 def test_param_names_next_groups_non_dict_spec_and_client_calls():
