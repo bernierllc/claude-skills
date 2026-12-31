@@ -1,0 +1,52 @@
+# Copy to .github/workflows/verification-proof.yml
+# Runs after merge and keeps each test's Playwright trace as the evidence.
+# If your deploy finishes after the merge, trigger on the deploy workflow
+# (workflow_run) instead of push, or the run tests the previous build.
+name: verification-proof
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VERIFICATION_BASE_URL: ${{ vars.VERIFICATION_BASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Restore saved sign-in state
+        env:
+          STATE_JSON: ${{ secrets.VERIFICATION_STORAGE_STATE_JSON }}
+          PRIVATE_REPO: ${{ github.event.repository.private }}
+        run: |
+          if [ "$PRIVATE_REPO" != "true" ]; then
+            echo "::warning::Not a private repository, so no sign-in state is restored and signed-in tests skip."
+          elif [ -z "$STATE_JSON" ]; then
+            echo "::warning::VERIFICATION_STORAGE_STATE_JSON is not set, so signed-in tests skip."
+          else
+            umask 077
+            printf '%s' "$STATE_JSON" > "$RUNNER_TEMP/storage-state.json"
+            echo "VERIFICATION_STORAGE_STATE=$RUNNER_TEMP/storage-state.json" >> "$GITHUB_ENV"
+          fi
+      - run: npx playwright test -c tests/verification-playwright/playwright.ci.config.ts
+      - name: Upload traces
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-traces
+          path: tests/verification-playwright/test-results/**/trace.zip
+          if-no-files-found: error
+          retention-days: 7

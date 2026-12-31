@@ -1,7 +1,7 @@
 ---
 name: browser-verification
 description: Use when performing manual QA verification of web application features in a browser, running verification checklists, or testing a feature and its tangential features after code changes
-version: 2.5.0
+version: 2.6.0
 dependencies:
   skills:
     - name: verification-writer
@@ -28,13 +28,39 @@ This skill operates at three depth levels. **Ask the user which depth they want*
 
 | Depth | When to use | What it does |
 |---|---|---|
-| **Smoke** | Quick sanity check, CI gate, "does it load?" | Load every page in scope, check for render errors, console errors, and failed network requests. No interaction testing. |
+| **Smoke** | Quick sanity check, CI gate (the default in [Non-interactive Mode](#non-interactive-mode)), "does it load?" | Load every page in scope, check for render errors, console errors, and failed network requests. No interaction testing. |
 | **Standard** | Post-feature verification, routine QA | Walk every checklist item, check console + network per item, basic exploration of uncovered elements. |
 | **Deep** | Pre-deploy to production, regression after major refactor, "test everything" | Full completionist audit: every interactive element tested, every form with edge cases, server logs, CRUD round-trips, accessibility checks. Nothing skipped. |
 
 **Keyword detection:** If the user says "quick check", "smoke test", "does it load", or "sanity check" → **smoke**. If they say "verify", "check the feature", or "QA" → **standard**. If they say "deep", "thorough", "everything", "full audit", "fine-toothed comb", "diligent", "production readiness", or "test everything" → **deep**.
 
 **When deep is selected:** Before starting, ask the user clarifying questions about: test data creation preferences (create new vs. use existing), specific user accounts to use, any areas of particular concern, and any preconditions they've already set up (e.g., "I just logged in as admin"). This front-loads alignment and prevents wasted runs.
+
+## Non-interactive Mode
+
+For CI gates and other runs with nobody to answer. It is on when the `VERIFICATION_STORAGE_STATE` environment variable holds the path of a saved sign-in state file (Playwright `storageState` JSON). With the variable unset, the rest of this skill applies unchanged.
+
+Check with this command, which prints a status word only:
+
+```bash
+if [ -z "${VERIFICATION_STORAGE_STATE:-}" ]; then echo interactive
+elif [ -f "$VERIFICATION_STORAGE_STATE" ]; then echo non-interactive
+else echo missing-state-file; fi
+```
+
+On `missing-state-file`, stop and report that `VERIFICATION_STORAGE_STATE` points at no file. Do not fall back to a manual login.
+
+**The state file is a credential.** Never open, read, copy, print or log the file or its path. Never dump cookies, local storage, or `Cookie` and `Authorization` header values into the conversation or the run log.
+
+**Browser:** use Playwright MCP only, because Chrome MCP cannot load a state file. Whoever starts the run starts the server with the state loaded (`--isolated --storage-state=<path>`). If a signed-in page behaves as signed out, record the section BLOCKED ("saved sign-in state not loaded or expired").
+
+These rules replace their interactive counterparts:
+- No login pause, no login attempt, no questions and no waiting for approval.
+- Scope and depth come from the request. Defaults: **smoke** depth; git-diff scope, or all pages when the diff is empty.
+- The base URL comes from the request. If it is missing or unreachable, stop and report it.
+- Staging and production stay **log only, never fix**. On localhost, anything that would need "Ask the user" is logged as systemic instead.
+- The state is one identity. Run public sections and that role's sections; record other roles BLOCKED. Do not clear cookies or sign out, which can revoke the saved session.
+- Skip the log-management questions and leave `.gitignore` alone.
 
 ## When to Use
 
@@ -173,7 +199,7 @@ Determine from the base URL:
 | Signal | Environment | Login Method | Fix Policy |
 |---|---|---|---|
 | `localhost` or `127.0.0.1` | Local | Auto via Inbucket | Fix within thresholds |
-| Any other URL | Staging/Production | Pause for manual login | Log only, never fix |
+| Any other URL | Staging/Production | Pause for manual login (no pause in [Non-interactive Mode](#non-interactive-mode)) | Log only, never fix |
 
 **Local environment: auto-start services**
 
@@ -296,7 +322,7 @@ Do not attempt to add frontmatter yourself — that is verification-writer's job
 - `GET /api/v1/message/{id}` — get message with HTML body
 - `DELETE /api/v1/messages` — delete all messages
 
-**Staging/Production:** Tell the user which role/email to log in as. Wait for confirmation before proceeding.
+**Staging/Production:** Tell the user which role/email to log in as. Wait for confirmation before proceeding. In [Non-interactive Mode](#non-interactive-mode), skip this: the browser already holds the saved session.
 
 ---
 
@@ -610,7 +636,7 @@ Save preferences to the `verification-docs-config` memory so future runs don't r
 | Trusting the checklist is complete | Explore beyond listed items on every page |
 | Running only one role on a multi-role page | If a page file has multiple user type sections, run them all unless the user explicitly scoped to one role |
 | Skipping flow cross-step checks | Flow files have "After this step" checks — these verify data integrity between user types and are often where bugs hide |
-| Proceeding without login confirmation | On staging/prod, always wait for user to confirm login |
+| Proceeding without login confirmation | On staging/prod, wait for the user to confirm login, except in Non-interactive Mode |
 | Testing only the button when a drop zone is visible | If the UI has drop-zone styling (dashed border, "drag here" text), test drag-and-drop — the button working doesn't mean the affordance works |
 | Ignoring visual affordances | Hover effects, drag handles, cursor pointers all promise interactions — test what the UI visually promises, not just the obvious action |
 | Not questioning elements on the page | At deep depth, ask "does this element belong here?" for every significant element — flag admin actions on public pages, management tools on info pages, etc. |

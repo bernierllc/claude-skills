@@ -1,6 +1,6 @@
 ---
 name: playwright-test-generator
-version: 4.2.1
+version: 4.3.0
 dependencies:
   skills:
     - name: verification-writer
@@ -220,7 +220,7 @@ generated_by: "playwright-test-generator@3.2.0"     # this skill's version when 
 # Auth — how THIS test infrastructure satisfies the page's access requirements
 auth:
   actor: playwright           # who performs the auth action
-  strategy: null              # session-seed | login-flow | api-bypass | token-injection | none | null
+  strategy: null              # session-seed | login-flow | api-bypass | token-injection | storage-state | none | null
   helpers: {}                 # map of user_type → helper function reference
   #   admin: helpers/auth.ts#loginAsAdmin
   #   promoter: helpers/auth.ts#loginAsPromoter
@@ -373,9 +373,58 @@ The `auth.strategy` field in metadata docs is decided once per project, not per 
 | `login-flow` | Automate the actual login UI flow | When session seeding isn't possible or login itself needs testing |
 | `api-bypass` | Call an auth API endpoint that returns a session | When the app has a test/dev auth bypass |
 | `token-injection` | Set a JWT/token directly in storage | For token-based auth (OAuth, API keys) |
+| `storage-state` | Reuse a saved sign-in state file ([details](#storage-state-strategy)) | Tests cannot sign in themselves: deployed targets behind email links, SSO or MFA |
 | `none` | No auth needed | Public pages |
 
 The chosen strategy should be documented in `helpers/auth.ts` and referenced in all metadata docs. When a new project is initialized, ask the user which strategy fits their auth system.
+
+### Storage-state strategy
+
+Something outside the test run signs in once and saves a Playwright `storageState` JSON file. Tests receive only its path, in the `VERIFICATION_STORAGE_STATE` environment variable.
+
+**The file is a credential.** Generated code hands the path to Playwright and does nothing else with it: never `readFile`, `require` or `import` it, never log, print or attach it, never commit it.
+
+```typescript
+// helpers/auth.ts
+export const STORAGE_STATE = process.env.VERIFICATION_STORAGE_STATE;
+export const STORAGE_STATE_SKIP =
+  'auth not ready: VERIFICATION_STORAGE_STATE (path to a saved sign-in state) is not set';
+```
+
+```typescript
+// pages/event-detail.spec.ts
+import { test, expect } from '@playwright/test';
+import { STORAGE_STATE, STORAGE_STATE_SKIP } from '../helpers/auth';
+
+test.describe('Event Detail - Admin', () => {
+  test.skip(!STORAGE_STATE, STORAGE_STATE_SKIP);
+  test.use({ storageState: STORAGE_STATE });
+
+  // @begin:EVT-DTL-ADM-01
+  test('@EVT-DTL-ADM-01 @standard @event-detail edit button is visible', async ({ page }) => {
+    await page.goto('/events/example');
+    await expect(page.getByTestId('edit-event')).toBeVisible();
+  });
+  // @end:EVT-DTL-ADM-01
+});
+```
+
+- Set `auth.ready: true` once the helper exists. The unset-variable skip happens at run time (skip reason 1), so no `.skip()` is written into the marked blocks.
+- One file is one identity. For several roles, export one constant per role, each from its own variable (`VERIFICATION_STORAGE_STATE_ADMIN`).
+- These tests must not sign out: that can revoke the saved session for every later test.
+
+### CI proof run (trace as evidence)
+
+`templates/ci/` holds a run-after-merge setup that keeps a Playwright trace for every test.
+
+| Template | Copy to |
+|---|---|
+| `templates/ci/playwright.ci.config.ts` | `tests/verification-playwright/playwright.ci.config.ts` |
+| `templates/ci/verification-proof.yml` | `.github/workflows/verification-proof.yml` |
+
+Set the repository variable `VERIFICATION_BASE_URL` and, for signed-in tests, the secret `VERIFICATION_STORAGE_STATE_JSON` (the contents of the state file).
+
+**A trace contains the session.** `trace.zip` records request cookies and `Authorization` headers, so anyone who can download the artifact can use that session. Use a least-privilege test account and keep retention short. The workflow restores no sign-in state in a repository that is not private.
 
 ## Test Completeness Standards
 
@@ -812,6 +861,10 @@ Browser-verification findings feed back to verification-writer, which updates do
 - Multiple parallel agents were used to generate tests and their work has been merged — run `verify-pipeline.js` before declaring done; parallel worktree merges silently discard all-but-last for shared files
 
 ## Changelog
+
+### 4.3.0
+- **`storage-state` auth strategy.** Specs take the path of a saved sign-in state from `VERIFICATION_STORAGE_STATE`, never read or log the file, and skip with a reason when it is unset.
+- **CI proof run.** `templates/ci/` adds a Playwright config with `trace: 'on'` and a run-after-merge workflow that uploads the traces.
 
 ### 4.0.3
 

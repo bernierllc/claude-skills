@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-31T18:51:01.788465+00:00",
+  "generatedAt": "2026-12-31T20:57:37.212853+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.1.4",
@@ -43,10 +43,10 @@
       "contentDigest": "sha256:7fdc6b599b746321e0e9e2e4350a04b40727ede304fdc17229a70ff07c609bbd"
     },
     "browser-verification": {
-      "version": "2.5.0",
+      "version": "2.6.0",
       "description": "Use when performing manual QA verification of web application features in a browser, running verification checklists, or testing a feature and its tangential features after code changes",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:5130ab672a96df1bbca25412e74a07e5c5a74209e252621cc8b58500098fcb40"
+      "contentDigest": "sha256:28375c21bae7babebde024c4e52617749a63a9dde7c817e353571c610d55e3f3"
     },
     "bug-echo": {
       "version": "1.8.1",
@@ -199,9 +199,9 @@
       "contentDigest": "sha256:37cacac1fe6488bd5b1d3cdb9c9e3cee08974e3b8b5791b38b2c3b52c719f03d"
     },
     "playwright-test-generator": {
-      "version": "4.2.1",
+      "version": "4.3.0",
       "description": "Convert verification docs to Playwright tests incrementally. Read verification checklists from docs/verification/, diff against a manifest, and produce or patch Playwright .spec.ts files. Support incremental updates, test pinning, missing data-testid tracking, hook-driven automation, auth-aware test generation, version-tracked derivative metadata, interaction classification, and completeness enforcement. Use when setting up automated regression testing from verification docs, when verification docs change, or when manifest items are flagged pending_generation.",
-      "contentDigest": "sha256:3c74d0c54b8a3bed98db726412d5aa761a4b902c9e30b5c205c9dc9cebf9ed4a"
+      "contentDigest": "sha256:356f01452246817b8a6c7bbe0754f50a744a14c298e72d458d8ef09449ccf2a6"
     },
     "playwright-test-runner": {
       "version": "1.5.0",

@@ -1,0 +1,74 @@
+import { describe, it, expect, afterEach } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, existsSync, statSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+const read = (p) => readFileSync(fileURLToPath(new URL(`../../${p}`, import.meta.url)), 'utf8');
+
+// What the model copies into generated specs: the code blocks of this section.
+const section = read('SKILL.md').split('### Storage-state strategy')[1].split('### CI proof run')[0];
+const generated = [...section.matchAll(/```typescript\n([\s\S]*?)```/g)].map((m) => m[1]).join('\n');
+
+describe('storage-state generated code', () => {
+  it('passes the path to Playwright and skips with a reason when it is unset', () => {
+    expect(generated).toContain('process.env.VERIFICATION_STORAGE_STATE');
+    expect(generated).toContain('test.skip(!STORAGE_STATE, STORAGE_STATE_SKIP)');
+    expect(generated).toContain('test.use({ storageState: STORAGE_STATE })');
+  });
+
+  it('never reads, logs or attaches the state file', () => {
+    expect(generated).not.toMatch(/console\.|process\.std(out|err)|readFile|createReadStream|require\(|node:fs|from 'fs'|\.attach\(/);
+  });
+});
+
+describe('CI proof templates', () => {
+  const workflow = read('templates/ci/verification-proof.yml');
+  const script = workflow
+    .split('        run: |\n')[1]
+    .split('\n      - ')[0]
+    .replace(/^ {10}/gm, '');
+  const canary = '{"cookies":[{"value":"canary-session-value"}]}';
+  let dir;
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const restore = async (env) => {
+    dir = await mkdtemp(join(tmpdir(), 'state-'));
+    const output = execFileSync('bash', ['-eo', 'pipefail', '-c', script], {
+      encoding: 'utf8',
+      stdio: 'pipe',
+      env: { PATH: process.env.PATH, RUNNER_TEMP: dir, GITHUB_ENV: join(dir, 'env'), ...env },
+    });
+    return { output, file: join(dir, 'storage-state.json'), envFile: join(dir, 'env') };
+  };
+
+  it('writes the state owner-only, exports just its path, prints nothing', async () => {
+    const { output, file, envFile } = await restore({ STATE_JSON: canary, PRIVATE_REPO: 'true' });
+    expect(output).toBe('');
+    expect(readFileSync(file, 'utf8')).toBe(canary);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readFileSync(envFile, 'utf8')).toBe(`VERIFICATION_STORAGE_STATE=${file}\n`);
+  });
+
+  it.each([
+    ['the repository is not private', { STATE_JSON: canary, PRIVATE_REPO: 'false' }],
+    ['the secret is unset', { STATE_JSON: '', PRIVATE_REPO: 'true' }],
+  ])('restores nothing and warns when %s', async (_, env) => {
+    const { output, file, envFile } = await restore(env);
+    expect(output).toContain('::warning::');
+    expect(output).not.toContain('canary');
+    expect(existsSync(file)).toBe(false);
+    expect(existsSync(envFile)).toBe(false);
+  });
+
+  it('traces every test and uploads only the traces', () => {
+    expect(read('templates/ci/playwright.ci.config.ts')).toContain("trace: 'on'");
+    expect(workflow).toContain('runs-on: ubuntu-latest');
+    expect(workflow).toContain('test-results/**/trace.zip');
+  });
+});
