@@ -31,8 +31,9 @@ above it), never from PATH.
 
 Threat model: the hook lexes the line the way bash does (see lex): operators count only when unquoted, redirections are
 removed, and every word records whether run-time expansion can change it (dynamic) or split it into more words
-(split). Decisions use those roles, never regexes over the text, so a quoted ';' or a body value reading '-X GET' is
-just data. A write whose endpoint is built at run time or is not canonical (%-encoded, dot segments, //) is blocked;
+(split). On a line it can lex, command decisions use those roles, so a quoted ';' or a body value reading '-X GET' is just
+data. Regexes over the text decide for a line it cannot lex, a heredoc near a protected api path, an expansion cap
+and a crash of the hook. A write whose endpoint is built at run time or is not canonical (%-encoded, dot segments, //) is blocked;
 so is a split word near a protected path, a gh subcommand built at run time, and xargs/eval/exec/source near `api`.
 
 Scope: this guard catches honest and accidental protected writes only. Obfuscated spellings (ANSI-C quoting,
@@ -1259,7 +1260,7 @@ def main():
     CWD = data.get("cwd") or CWD
     try:
         found = violations(cmd)
-    except Exception as e:  # shortcut: any parser failure on a command that mentions gh api, curl or wget fails closed (GAWG-03)
+    except Exception as e:  # shortcut: a crash fails closed when the text names api, curl, wget, alias or repo edit (GAWG-03)
         found = [f"the command could not be inspected ({type(e).__name__})"] if re.search(
             r"\bapi\b|\b(curl|wget|alias)\b|\brepo\s+edit\b", cmd) else []
     if not found:
