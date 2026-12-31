@@ -12,7 +12,7 @@
           "type": "command",
           "if": "Bash(gh pr merge *)",
           "timeout": 30,
-          "command": "aec run-script skill:post-merge-todo post-merge-todo.py | grep '^{' || true"
+          "command": "out=$(aec run-script skill:post-merge-todo post-merge-todo.py); rc=$?; printf '%s\\n' \"$out\" | grep '^{'; printf '%s\\n' \"$out\" | grep -v -e '^{' -e '^$' >&2; [ \"$rc\" = 0 ] || exit 1"
         }
       ]
     }

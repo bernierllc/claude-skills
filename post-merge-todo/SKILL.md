@@ -1,6 +1,6 @@
 ---
 name: post-merge-todo
-description: Use to install or understand the PostToolUse hook that, after `gh pr merge` really merges a pull request in the agent's own session, hands the agent a short post-merge todo list (services page, tracker and activity log, post-deploy tester, cleanup) and logs one line per merge. Never blocks or fails a merge. The list is specific to the Nevar process.
+description: Use to install or understand the PostToolUse hook that, after `gh pr merge` really merges a pull request from a Bash command in the agent's session, hands the agent a short post-merge todo list (services page, tracker and activity log, post-deploy tester, cleanup) and logs one line per merge. Never blocks or fails a merge. The list is specific to the Nevar process.
 version: 1.0.0
 author: Bernier LLC
 ---
@@ -15,19 +15,27 @@ hard-coded in `TODOS` in `scripts/post-merge-todo.py` and is specific to the Nev
 One Claude Code entry in `.claude/settings.json`: `PostToolUse`, matcher `Bash`, `if`
 `Bash(gh pr merge *)`. The script:
 
-1. asks GitHub (`gh pr view`) whether the PR named by the command merged in the last 10 minutes;
+1. asks GitHub (`gh pr view`) whether a PR named by a `gh pr merge` in the command text merged in the last 10 minutes;
 2. if so, returns the todo list as `hookSpecificOutput.additionalContext` (plain exit-0 stdout never
    reaches the model);
 3. appends one line to `.otto/post-merge-todo.jsonl` in the primary checkout of the session's project:
    `{"ts", "repo", "pr", "todos": [ids]}`. Nothing from the command is logged. A `.otto/` it creates
    ignores itself; if `.otto/` already exists, make sure the repo ignores it.
 
-It always exits 0 and only reads from GitHub. The `grep '^{'` in the command drops the update notice
-`aec` can print to stdout, which would otherwise break the JSON.
+The script always exits 0 and only reads from GitHub. The installed command passes only JSON lines to
+stdout, because anything else `aec` prints there would break the hook JSON; the rest goes to stderr. If
+`aec` itself fails (not on `PATH`, skill not installed) the command exits 1: Claude Code shows a
+non-blocking hook error. It never exits 2.
+
+The text of a command is not proof that it ran: `echo gh pr merge 7` is read as a merge, and produces a
+list only if PR 7 really merged in the last 10 minutes.
 
 ## Install and remove
 
 Needs `aec` on `PATH` and an authenticated `gh`.
+
+Set `POST_MERGE_TODO_SERVICES_URL` to your services page (for example in the `env` block of
+`~/.claude/settings.json`). Without it that todo is left out.
 
 ```
 aec install skill post-merge-todo
@@ -39,11 +47,12 @@ To remove it, delete the `pmt-post-merge-todo` entry from `.claude/settings.json
 
 - Merges not made by `gh pr merge` in this session: the web UI, `gh api`, another tool, another session.
 - `--auto` or merge-queue merges that land after the command returns, and background Bash commands.
+- `gh -R owner/name pr merge` (the `if` filter does not match it) and merges inside a heredoc fed to a shell.
 - A PR number held in a shell variable (`gh pr merge "$PR"`).
 - `gh pr merge` with no PR argument when the command also leaves the branch (`--delete-branch`).
 - A command that exits non-zero after merging (Claude Code then fires `PostToolUseFailure`, not `PostToolUse`).
 
-If no list appears after a merge, `claude --debug` shows the hook's stderr.
+If no list appears after a merge, run with `claude --debug`: the debug log holds the hook's stderr.
 
 Count merges from GitHub, not from this log, when measuring how many it missed.
 
