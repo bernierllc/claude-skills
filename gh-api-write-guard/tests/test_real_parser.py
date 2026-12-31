@@ -142,6 +142,7 @@ ALLOWED += [
     f"GIT_DIR=/tmp/r/.git git commit -m 'gh api -X DELETE {R}'",
     f"GIT_DIR=\"$d\" GIT_WORK_TREE=/tmp/r git commit -m 'gh api -X DELETE {R}'",
     'gh repo edit o/r --description "$d"',
+    'gh repo edit o/r --description="$d"',
     'x=hi; bash -c "echo $x"',
 ]
 BLOCKED += [
@@ -153,6 +154,11 @@ BLOCKED += [
     "C='gh repo edit --default-branch dev'; bash -lc \"$C\"",
     "C='gh repo edit --default-branch dev'; eval \"$C\"",
     "C='gh alias set z api'; env sh -c \"$C\"",
+    "C='gh repo edit --default-branch dev'; bash -c -- \"$C\"",
+    "C='gh alias set z api'; sh -c -- \"$C\"",
+    'gh repo edit --"$x" dev',
+    'gh repo edit --default-"$x" dev',
+    "gh repo edit --description=$d",
     f"GIT_EDITOR=sh git commit -m 'gh api -X DELETE {R}'",
     f"GIT_CONFIG_GLOBAL=/tmp/c git commit -m 'gh api -X DELETE {R}'",
 ]

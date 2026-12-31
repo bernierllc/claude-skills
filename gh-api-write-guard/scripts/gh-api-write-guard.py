@@ -51,7 +51,7 @@ import sys
 import time
 from urllib.parse import unquote
 
-HOOK_VERSION = "1.2.3"
+HOOK_VERSION = "1.2.4"
 
 VALUE_FLAGS = {"-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "--input",
                "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"}
@@ -1438,7 +1438,7 @@ def repo_edit_computed(words):
         if _may_be_gh(w) and words[k + 1:k + 3] == ["repo", "edit"]:
             rest = words[k + 3:]
             if any(a.dynamic and (a.split or j == 0 or rest[j - 1] not in REPO_EDIT_TEXT_FLAGS)
-                   and not a.startswith("--") for j, a in enumerate(rest)):
+                   and not (re.match(r"--[a-z-]+=", a) and not a.split) for j, a in enumerate(rest)):
                 return True
     return False
 
@@ -1450,7 +1450,7 @@ def shell_text(words, env):
             text = words[k + 1:]
         elif os.path.basename(w) in ("sh", "bash", "zsh", "dash", "ksh"):
             j = next((j for j in range(k + 1, len(words)) if re.fullmatch(r"-[a-z]*c[a-z]*", words[j])), None)
-            text = [] if j is None else words[j + 1:j + 2]
+            text = [] if j is None else [a for a in words[j + 1:] if a != "--"][:1]
         else:
             continue
         if any(a.dynamic for a in text):
