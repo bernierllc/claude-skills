@@ -13,7 +13,7 @@ Every service says, in one machine-readable place, whether it understands an org
 
 ## What already exists (the incumbent)
 
-- `nevar.service.json` is the service manifest, and the service-template ServiceManifest revision 18 is where new fields land. This plan adds no second file.
+- `nevar.service.json` is the service manifest, and the hub ServiceManifest revision 18 is where new fields land. This plan adds no second file.
 - `register-service-endpoints` already keeps the OperationCatalog and the gateway route file in step with the source from a pre-commit hook. The new check runs beside it and reads the same operation list.
 - `plan-labels` already runs a whole-tree check in CI and at pre-commit; the new check uses the same shape (stdlib Python, one script, a `--report` mode).
 
@@ -61,7 +61,7 @@ Outcomes:
 
 ## Rollout
 
-Order, with the dependency named: the check ships first, the template stub after, because the template's approved plan starts its stub only once the check exists and the hub has published revision 18 and the template pin has moved.
+Order, with the dependency named: the check ships first, the template stub after, because the template's approved plan starts its stub only once the check exists and the hub has published revision 18; the stub's PR moves the template pin itself.
 
 1. This repo lands the check in its default mode (blocking findings only for opted-in services, so none until the first opt-in) with the `--fleet` report. The `register-service-endpoints` skill is not in this repo (it lives in `bernierllc/nevar-aec-catalog` at `.claude/skills/register-service-endpoints/SKILL.md`, owned by the EEA thread for packaging and the nevar-api PM for content), so the one-paragraph addition "declare org and project scope" is a separate catalog PR, filed as an issue for those owners when the check PR opens, and is not part of this repo's check PR. The template PM's plan needs the checker before it starts the stub, so the handoff to them is the check PR's head, which they can vendor before it merges.
 2. The hub publishes ServiceManifest revision 18; the template PM moves its pin and lands the stub, the vendored CI step and the pre-commit entry (their date, after step 1 and the hub date).
@@ -90,5 +90,5 @@ Each date gives four lines: effort; wait or queue, named separately; what blocks
 ## Done when
 
 1. Plan merged and the ROADMAP entry added.
-2. The check runs in CI in its default mode and its tests pass, including the mutation test and a fixture where an opted-in service fails and a not-declared service does not.
+2. This repo's CI runs the check's tests (default-mode runs on the fixtures; service CI gets the check later, with the template stub) and they pass, including the mutation test and a fixture where an opted-in service fails and a not-declared service does not.
 3. The first `--fleet` report names every service in the Program Manager's list still undeclared, through `[not-declared]` or `[no-manifest]`, and a report over an empty list is an error, not a success.
