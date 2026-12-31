@@ -1428,6 +1428,7 @@ _NO_ID = _R(1, "", f"::error::guard check not fresh for PR #5 at {HEAD_SHA}: lat
 _future = g.datetime.datetime(2999, 1, 1, tzinfo=g.datetime.timezone.utc)
 _past = g.datetime.datetime(2000, 1, 1, tzinfo=g.datetime.timezone.utc)
 assert g.BOOTSTRAP_WAIVER[:2] == ("bernierllc/nevar-api", 184), g.BOOTSTRAP_WAIVER
+assert g.BOOTSTRAP_WAIVER[2] == g.datetime.datetime(2027, 1, 2, tzinfo=g.datetime.timezone.utc) and g.BOOTSTRAP_HOST == "github.com"
 assert "is not fresh" in promo(fresh=_NO_APP)[0]  # the shipped waiver names another repo + PR: o/r#5 is refused
 _shipped = g.BOOTSTRAP_WAIVER
 try:
@@ -1441,6 +1442,13 @@ try:
                                          fresh=_NO_APP)[0]  # shared head still refuses
     assert "is not PR #5's head" in promo("gh pr merge 5 --merge --match-head-commit " + "b" * 40, fresh=_NO_APP)[0]
     assert "is not fresh" in promo(fresh=_NO_ID)[0]  # the phrase inside another diagnostic never waives
+    _exact = _NO_APP.stderr
+    assert "could not be evaluated" in promo(fresh=_R(2, "", _exact))[0]  # exit 2 with the exact sentence
+    assert "is not fresh" in promo(fresh=_R(1, "", _exact + "\n::error::guard check not fresh for PR #5 at "
+                                           + HEAD_SHA + ": latest guard attempt 9-2 App check is completed/failure"))[0]
+    assert "is not fresh" in promo(fresh=_R(1, "", "::warning::x\n" + _exact))[0]  # extra line, still refused
+    assert "is not fresh" in promo(fresh=_R(1, "", _exact.replace("PR #5", "PR #1")))[0]  # another PR named
+    assert "is not fresh" in promo(fresh=_R(1, "", _exact.replace(HEAD_SHA, "c" * 40)))[0]  # another head named
     _host, g.BOOTSTRAP_HOST = g.BOOTSTRAP_HOST, "ghe.example.com"
     try:
         assert "is not fresh" in promo(fresh=_NO_APP)[0]  # another host (the harness runs on github.com)

@@ -432,4 +432,4 @@ If `feedback-loop` is not installed, ignore this section.
 
 ## INTERIM one-time bootstrap (1.11.7, removed right after use)
 
-A merge commit into main normally needs check-guard-freshness.py to exit 0. 1.11.7 waives exit 1 with the reason "has no App check of its own" for bernierllc/nevar-api PR 184 only, and only before 2027-01-02 (BOOTSTRAP_WAIVER in pr-guard.py). Approved by Matt as M4; the next release deletes it.
+A merge commit into main normally needs check-guard-freshness.py to exit 0. 1.11.7 waives exit 1 only when the whole diagnostic is the one sentence "latest guard attempt N has no App check of its own" naming that PR and the pinned head, for bernierllc/nevar-api PR 184 only, and only before 2027-01-02 (BOOTSTRAP_WAIVER in pr-guard.py). Approved by Matt as M4; the next release deletes it.

@@ -1405,18 +1405,21 @@ FRESH_BUDGET_S = 20  # the open-PR lookup plus the script's two paginated listin
 BOOTSTRAP_WAIVER = ("bernierllc/nevar-api", 184, datetime.datetime(2027, 1, 2, tzinfo=datetime.timezone.utc))
 BOOTSTRAP_HOST = "github.com"
 # The freshness script's own sentence (check-guard-freshness.py), anchored so no other diagnostic can carry it.
-BOOTSTRAP_REASON = re.compile(r"^::error::guard check not fresh for PR #\d+ at [0-9a-f]{40}: "
-                              r"latest guard attempt \d+-\d+ has no App check of its own "
-                              r"\(an older success does not count\)$", re.M)
+BOOTSTRAP_REASON = ("::error::guard check not fresh for PR #{number} at {sha}: "
+                    "latest guard attempt {attempt} has no App check of its own (an older success does not count)")
+BOOTSTRAP_ATTEMPT = re.compile(r"\d+-\d+")
 
 
-def bootstrap_waived(host, repo, number, detail):
-    """True only for the one waived host + repo + PR, the one freshness reason, before the expiry. It follows the
-    PR's live head (no SHA can be named, see above); the merge's --match-head-commit pin and every other check
-    still apply to whatever head that is."""
+def bootstrap_waived(host, repo, number, sha, detail):
+    """True only for the one waived host + repo + PR, when the WHOLE diagnostic is the one freshness sentence for
+    this PR and pinned head, before the expiry. It follows the PR's live head (no SHA can be named, see above);
+    the merge's --match-head-commit pin and every other check still apply to whatever head that is."""
     w_repo, w_number, w_expiry = BOOTSTRAP_WAIVER
+    prefix, suffix = BOOTSTRAP_REASON.split("{attempt}")
+    prefix, suffix = prefix.format(number=number, sha=sha), suffix
     return (host == BOOTSTRAP_HOST and repo == w_repo and number == w_number
-            and BOOTSTRAP_REASON.search(detail) is not None
+            and detail.startswith(prefix) and detail.endswith(suffix)
+            and BOOTSTRAP_ATTEMPT.fullmatch(detail[len(prefix):len(detail) - len(suffix)]) is not None
             and datetime.datetime.now(datetime.timezone.utc) < w_expiry)
 
 
@@ -1455,7 +1458,7 @@ def stale_guard(h, sha):
     except (OSError, subprocess.SubprocessError) as e:
         return f"the freshness check could not run ({e}); try again"
     detail = (out.stderr or out.stdout).strip() or f"exit {out.returncode}"
-    if out.returncode == 1 and bootstrap_waived(m.group(1), m.group(2), number, detail):
+    if out.returncode == 1 and bootstrap_waived(m.group(1), m.group(2), number, sha, detail):
         return ""
     if out.returncode == 1:
         return f"the guard check is not fresh ({detail}). Re-run the guard job on PR #{number}, then merge"
