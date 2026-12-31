@@ -82,8 +82,8 @@ hooks dormant). It blocks:
   into `main` is refused. Squash and rebase merges, and merges into any other base, are not
   routed through it (1.7.0; aec `plans/2026-11-16-unforgeable-required-checks.md`, S2b step 3). The script runs
   from this skill's install dir, never from the checkout, which the PR controls;
-- `gh issue comment --edit-last`: agents share one GitHub login, so the "last comment" on a shared log issue can be
-  another agent's, and the edit overwrites it. Post a new comment instead (1.12.0; `gh pr comment` is not affected);
+- `--edit-last` and `--delete-last` on `gh issue comment` and `gh pr comment`: agents share one GitHub login, so the
+  "last comment" can be another agent's, and it gets overwritten or deleted. Post a new comment instead (1.12.0);
 - a posted comment that mentions the Codex bot (the at-sign followed by `codex`, any case): `gh pr comment`,
   `gh issue comment`, `gh pr review`, and a `gh api` call whose `-f`/`-F`/`--field`/`--raw-field` value or
   `--input` file holds it (1.5.0). Each mention starts a Codex review on the repo owner's quota; Codex reviews a PR's
