@@ -1420,10 +1420,11 @@ assert "is not fresh" in res and len(runs) == 1, res
 res, runs, paths = promo(rollup=ok)
 assert res is None and len(runs) == 1 and not any("check-suites" in x for x in paths), (res, paths)
 # The freshness script's "no App check of its own" verdict is refused for the harness PR (#5) and for a second repo
-# and PR number, on the real stale_guard. That proves stale_guard reads no repo or PR identity into its verdict for
-# these two pairs; it does not pin any other pair. A past one-time exception was keyed on one specific real pair; that
-# pair is deliberately not asserted by name here, because the guard's allowlist data does not carry it and committed
-# files carry no real org, repo or PR names beyond that data. A re-added exception for it would need its own test.
+# and PR number, on the real stale_guard. That proves stale_guard does not branch on repo or PR identity for these
+# two pairs; it does not pin any other pair. A past one-time exception was keyed on one specific real pair; that
+# pair is deliberately not asserted by name here, because the guard's NOT_GREEN_* allowlist data does not carry it and
+# committed files carry no real org, repo or PR names beyond that data and its fixtures. A re-added exception for
+# that pair would need its own test.
 _NO_APP = _R(1, "", f"::error::guard check not fresh for PR #5 at {HEAD_SHA}: latest guard attempt 9-2 has no App "
                     "check of its own (an older success does not count)")
 res, runs, _ = promo(fresh=_NO_APP)
