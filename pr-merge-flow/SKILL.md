@@ -61,7 +61,7 @@ hooks dormant). It blocks:
 - `gh pr create` without `-R` in a fork that has no `gh repo set-default` (it would open
   the PR on the upstream repo).
 
-- `gh pr merge --admin`, always: never bypass required checks; fix the red check or ask Matt (the one temporary
+- `gh pr merge --admin`, always: never bypass required checks; fix the red check or ask the repo owner (the one temporary
   `not-green-ok` waiver for GitHub billing refusals on six named PRs, and its `--admin` exception for five of
   them while a bypass window is open, and the separate doctor-only waiver for six other named PRs, are under "What
   blocks a merge");
@@ -84,7 +84,7 @@ hooks dormant). It blocks:
   from this skill's install dir, never from the checkout, which the PR controls;
 - a posted comment that mentions the Codex bot (the at-sign followed by `codex`, any case): `gh pr comment`,
   `gh issue comment`, `gh pr review`, and a `gh api` call whose `-f`/`-F`/`--field`/`--raw-field` value or
-  `--input` file holds it (1.5.0). Each mention starts a Codex review on Matt's quota; Codex reviews a PR's
+  `--input` file holds it (1.5.0). Each mention starts a Codex review on the repo owner's quota; Codex reviews a PR's
   first head only, and later heads get a fallback review plus the `Fallback review:` line in `## Review`.
   The body is scanned in the arguments and in a readable `--body-file`/`-F`, `-F body=@file` or `--input`
   file (a relative path against the hook's working directory). When the body comes from a file or stdin (`-`, `/dev/stdin`,
@@ -168,7 +168,7 @@ other tool (`apply_patch`) is not a shell call (1.6.2). 1.6.1 and earlier checke
 depend on), append `# sync-base: <reason>` to the command. Say which commit and why.
 The reason stays in the transcript.
 
-**Codex override:** only when Matt explicitly asked for a Codex review on this head, append
+**Codex override:** only when the repo owner explicitly asked for a Codex review on this head, append
 `# codex-review-ok: <reason>` (a shell comment with a reason; the colon is optional, so
 `# codex-review-ok <reason>` works too; quoted text does not count).
 
