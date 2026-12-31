@@ -347,6 +347,26 @@ def test_next_export_after_tokens_on_same_line_and_type_specifiers():
     assert nm("export { type, GET };\n") == ["GET"]
 
 
+def test_next_export_scan_is_linear_and_skips_string_text():
+    import time
+    nm = sas.next_methods
+    # unclosed comment or list: must end the scan, not rescan per later `export {`
+    for text in ("export { GET, /* " + "a " * 200000, "export { /* x\n" * 20000, "export { GET,\n" * 20000,
+                 "export { GET // " + "a" * 200000):
+        t0 = time.monotonic()
+        nm(text)
+        assert time.monotonic() - t0 < 2, f"slow on {text[:20]!r}"
+    assert nm("export { GET, /* never closed\nexport { POST };\n") == []
+    # `export` text inside a string earlier on the same line is not an export
+    assert nm('const s = "x; export function GET() {}";\n') == []
+    assert nm("const s = 'a } export { POST }';\n") == []
+    assert nm('const s = `x; export async function PUT() {}`;\n') == []
+    # a closed string, an escaped quote and an apostrophe in a closed block comment do not hide a real export
+    assert nm('const s = "a"; export async function GET() {}\n') == ["GET"]
+    assert nm('const s = "a\\"b"; export async function POST() {}\n') == ["POST"]
+    assert nm("/* don't */ export { DELETE };\n") == ["DELETE"]
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

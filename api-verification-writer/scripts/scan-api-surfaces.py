@@ -55,25 +55,69 @@ FLASK_RE = re.compile(r"""@\s*\w+\s*\.route\s*\(\s*['"]([^'"]+)['"](?:[^)]*metho
 # Both anchor at a line start or right after a `;`, a `}` or a closed `*/` on the same line, so a `//` line
 # or `export` text after other code earlier on a line cannot match, and no lexer is needed.
 # shortcut: an `export` at a line start inside a multi-line string or block comment still matches, an `export`
-# after a `;` or `}` inside a string on the same line matches, and a same-line `export` after a \u2028
-# separator is missed; upgrade to a tokenizer if seen
-_EXPORT_START = r"(?:^|(?<=[;}])|(?<=\*/))[^\S\n]*"
+# after a `;` or `}` is dropped when an odd number of quotes (after removing escapes and closed block comments)
+# precedes it on its line, so a quote in a regex literal can hide a real one, and a same-line `export` after a
+# \u2028 separator is missed; upgrade to a tokenizer if seen
+_EXPORT_START = r"(?:^|(?<=[;}])|(?<=\*/))[^\S\n]*(export)"
 NEXT_METHOD_RE = re.compile(
-    _EXPORT_START + r"export\s+(?:async\s+)?(?:function|const|let|var)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b", re.M)
-# `export { A, B as C }`, with or without `from`. The body consumes whole comments, so a `}` inside one
-# does not end the list; a lone `/` is only taken when it starts no comment, and a `//` comment must run to its line end.
-EXPORT_LIST_RE = re.compile(
-    _EXPORT_START + r"export\s*\{((?:[^}/]|/\*(?s:.*?)\*/|//[^\n]*(?=\n|\Z)|/(?![/*]))*?)\}", re.M)
+    _EXPORT_START + r"\s+(?:async\s+)?(?:function|const|let|var)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b", re.M)
+EXPORT_LIST_START_RE = re.compile(_EXPORT_START + r"\s*\{", re.M)
+_LIST_STOP_RE = re.compile(r"[}/]")
 LIST_COMMENT_RE = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+_QUOTE_PREFIX_NOISE_RE = re.compile(r"\\.|/\*.*?\*/", re.S)
 HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+
+
+def _inside_string_on_line(text: str, pos: int) -> bool:
+    """True when `pos` follows an unclosed quote earlier on its own line, so an `export` there is
+    string text. Escapes and closed block comments are dropped first. A quote inside a `//` comment
+    cannot precede a match, because the comment runs to the line end."""
+    prefix = _QUOTE_PREFIX_NOISE_RE.sub("", text[text.rfind("\n", 0, pos) + 1:pos])
+    return any(prefix.count(q) % 2 for q in "\"'`")
+
+
+def _export_lists(text: str):
+    """Bodies of `export { A, B as C }` (with or without `from`), in one linear pass. The body skips
+    whole comments, so a `}` inside one does not end the list. A list or comment that runs to the end of
+    the file ends the scan: nothing after it can close, and a rescan per later `export {` would be quadratic."""
+    pos = 0
+    while True:
+        start = EXPORT_LIST_START_RE.search(text, pos)
+        if start is None:
+            return
+        pos = start.end()
+        if _inside_string_on_line(text, start.start(1)):
+            continue
+        body_start = i = pos
+        while True:
+            stop = _LIST_STOP_RE.search(text, i)
+            if stop is None:
+                return
+            i = stop.start()
+            if text[i] == "}":
+                yield text[body_start:i]
+                pos = i + 1
+                break
+            if text.startswith("/*", i):
+                end = text.find("*/", i + 2)
+                if end < 0:
+                    return
+                i = end + 2
+            elif text.startswith("//", i):
+                end = text.find("\n", i)
+                if end < 0:
+                    return
+                i = end
+            else:
+                i += 1
 
 
 def next_methods(text: str) -> list[str]:
     """HTTP methods a Next route file exports: declared (function/const/let/var) or listed in
     `export { GET, X as POST, h as "PUT" }` (with or without `from`; the name after `as` is the
     exported one; `type` specifiers are not values)."""
-    found = NEXT_METHOD_RE.findall(text)
-    for names in EXPORT_LIST_RE.findall(text):
+    found = [m.group(2) for m in NEXT_METHOD_RE.finditer(text) if not _inside_string_on_line(text, m.start(1))]
+    for names in _export_lists(text):
         for part in LIST_COMMENT_RE.sub(" ", names).split(","):  # comments only inside the list body
             part = part.strip()
             words = part.split()
