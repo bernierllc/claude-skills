@@ -10,29 +10,26 @@ A Claude Code `PreToolUse` hook on `Bash`, in `scripts/gh-api-write-guard.py`. E
 
 ## What it refuses
 
-Everything in this section holds only when the hook can read the call. What it cannot read, or reads wrongly, is under "Known limits".
+Every exception is in "Known limits", the one list.
 
-- Changes to GitHub objects an administrator owns: ruleset paths, branch protection, environments (except a secret set or delete), every `orgs/` and `organizations/` path, and GraphQL mutations on branch protection, rulesets and environments.
-- PUT, PATCH and DELETE of a ruleset through `gh api`, `curl` and `wget`, GitHub Enterprise `api/v3/` URLs included.
-- Default-branch changes: a repository PATCH that sets `default_branch` or has a body the hook cannot inspect, and `gh repo edit --default-branch`, also in their `curl` and `wget` forms.
-- `curl` and `wget` writes of any method to a rulesets URL, and GraphQL writes through them that name a ruleset mutation or have a body the hook cannot read.
-- A `gh alias` definition that could later make a protected write, judged when it is set: `gh alias import`, a shell alias (`!` or `--shell`), an expansion the hook cannot read, and one that is or can be completed into an `api` call or a `repo edit`.
-
-The `curl` and `wget` check judges a write by its destination and over-refuses on purpose: a write is refused when a word's first token names a GitHub host, when its text holds `rulesets`, or when the host or an earlier path segment is written in a way the hook cannot read (computed, globbed, percent-encoded, non-ASCII, a dot segment, a doubled slash, curl `--variable` or `--expand-url`). So `/items/$ID/comments` on a local API needs the literal URL. A body value shaped like `user@host.tld/repos/o/r`, or a file operand shaped like `repos/o/r` (`-o repos/o/r`), is refused too.
-
-A program name computed at run time (`$g`) is treated as possibly `gh` for `alias` and `repo edit --default-branch`, and on a line that defines a function `gh` arguments are not taken as data. When `gh repo edit` is written literally, an argument computed at run time is refused unless it is the quoted value of a text flag such as `--description`, or joined to a literal long flag with `=` and quoted. A line that names `gh` and assigns more, or longer, values than the hook expands is refused. A line the hook cannot parse that holds the word `alias` or `repo edit` is refused. Hook input that is not valid JSON is refused.
+- A change to a ruleset, branch protection, an environment or an organization object, when the hook can read the call.
+- A default-branch change, when the hook can read the call.
+- A `gh alias` definition that could make such a change later, when the hook can read the call.
+- A `curl` or `wget` write to a GitHub host, or to a destination that could be one of the above, when the hook can read the call. It over-refuses on purpose.
 
 ## Known limits
 
-These are classes, not a complete list. The open list, with examples, is in `plans/2026-12-31-gh-api-write-guard-fail-closed.md` in the skill's source repository.
+These pass, or can pass. They are classes, not a complete list; the open list, with examples, is in `plans/2026-12-31-gh-api-write-guard-fail-closed.md` in the skill's source repository. They apply to ruleset creation too.
 
-- Commands built at run time: expansion forms, brace expansion, values from `read`, loops or substitutions, computed or split words.
-- Shells fed indirectly: `eval` or `sh -c` with extra variables, options between `-c` and the script, a here-string, heredoc or pipe.
-- Other spellings: flags before the subcommand, a branch rename through the API, GraphQL mutations outside the three kinds above (`updateOrganization`), lines the hook cannot parse.
-- `curl` and `wget` destinations the hook does not see: a GitHub URL after other text in a word, a URL built at run time (`"$BASE/r"`), a computed last segment, a host named only in `Host:`, `--resolve` or `--connect-to`, a GitHub Enterprise host without `github` in its name, URLs read from a file, `curl -K`.
+- Allowed by design: an environment secret set or delete, the one ruleset create below, and a quoted computed value of a `gh repo edit` text flag such as `--description`.
+- Commands built at run time: expansion forms, brace expansion, values set while the line runs, computed or split words.
+- Words or scripts fed in indirectly: `xargs` into `gh repo edit`, `eval` or `sh -c` with extra variables, options between `-c` and the script, a here-string, heredoc or pipe into a shell.
+- Other spellings and commands: flags before the subcommand, a branch rename through the API, `gh variable` and `gh secret` with `--org` and `gh variable` with `--env`, GraphQL mutations other than branch protection, ruleset and environment ones (`updateOrganization`), lines the hook cannot parse.
+- `curl` and `wget` destinations the hook does not see: a globbed host using `*` or `?`, a non-ASCII path, a GitHub URL after other text in a word, a URL built at run time, a computed last segment, a host named only in `Host:`, `--resolve` or `--connect-to`, a GitHub Enterprise host without `github` in its name, URLs read from a file, `curl -K`.
 - Other clients and scripts.
+- Hook input that is valid JSON of an unexpected shape.
 
-Known false positive: prose that mentions `eval`, `source`, `xargs` or `exec` and `api` can be refused (`echo "do not source the api docs"`).
+Known false positives: a line that mentions `eval`, `source`, `xargs` or `exec` and `api` can be refused, in prose (`echo "do not source the api docs"`) or as a real command (`source .env && curl https://api.example.com/x`).
 
 Scope: it stops honest and accidental writes. Obfuscated spellings, and a process that holds an administrator credential, are out of scope; the real control is credential permissions. A same-user process can also replace the hook.
 

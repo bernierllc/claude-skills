@@ -18,20 +18,26 @@ All need only one command line.
 - Parameter expansion forms (`${g:-gh}`, `${g:2}`, `${g/GH/gh}`, `${!n}`) when the words after the program are computed too. With a literal tail (`${g:2} repo edit --default-branch main`, `${!n} alias set z api`, `${g:-gh} alias set z api`) the line is already refused.
 - A split `alias` word after a prefix the lexer cannot parse: `D=${1:-$(pwd)}; gh al${x:-ias} set z api`. The unparsable-line refusal looks for the literal word.
 - A shell reading a heredoc or a pipe: `bash <<'E'` or `cat <<E | bash` around `gh alias set`, `gh alias import` or `gh repo edit --default-branch`.
-- Values set by `read`, `for`, `printf -v`, positional parameters, `$(...)`, arrays or a changed `IFS`.
+- Values set while the line runs, for example `read a b c <<< 'alias set z'; gh $a $b $c api`.
 - One unset extra variable makes `_fill` return nothing, so `eval "$C" "$x"`, `bash -c "$C $x"` and `sh -c "$C $x"` lines can pass a protected write. Seen passing: `gh repo edit --default-branch`, `gh alias set` and `gh alias import` definitions, and `curl` or `wget` writes under `bash -c` or `sh -c`.
 - A computed or split `repo` or `edit` word: `e=edit; gh repo "$e" "$f" dev`. `repo_edit_computed` reads the words as written, not expanded.
 - A here-string into a shell: `bash <<< "$C"`.
+- `xargs` feeding `gh repo edit` on a line without `api`: `echo --default-branch=dev | xargs gh repo edit o/r`, `printf -- '--default-branch=dev' | xargs gh repo edit`.
+- A `curl` or `wget` host globbed with `*` or `?`: `curl -X PATCH https://*.github.com/orgs/o -d billing_email=a@b.c`, the `wget --method=PATCH` form, `curl -X DELETE https://*.github.com/organizations/1`. 1.0.1 allows these too.
+- A non-ASCII path (a non-ASCII host is refused): `curl -X DELETE https://example.com/répos/o/r/issues/1`.
+- `gh variable set --env` or `--org`, and `gh secret set --org` (finding 13).
+- Valid JSON hook input whose `tool_input` is not an object (finding 7).
 - Options between `-c` and the script: `bash -c -e "$C"`.
 - Reading past `GIT_DIR=` or `GIT_WORK_TREE=` before `git commit -F -` (see the allowances below; it widens, so it is not in 1.1.0).
 - `gh alias --clobber=true set z api` (flags before the subcommand, finding 5).
 - A GitHub URL after other text in a `curl` or `wget` word: `curl -X DELETE https://example.com/hook -d 'see https://github.com/o/r'`, also `--data-raw` and `--body-data=`. Only the word's first token is inspected.
-- A `curl` or `wget` URL the hook cannot see: `curl -X DELETE "$BASE/r"`, a computed last segment, a host only in `Host:`, `--resolve` or `--connect-to`, an Enterprise host without `github` in its name, `--url @file`, `wget -i`, `curl -K`.
+- A `curl` or `wget` URL the hook cannot see: `curl -X DELETE "$BASE/r"`, a computed last segment on a host that does not name `github`, a host only in `Host:`, `--resolve` or `--connect-to`, an Enterprise host without `github` in its name, `--url @file`, `wget -i`, `curl -K`.
 - GraphQL mutations outside branch protection, rulesets and environments (finding 12), and other clients or scripts.
 
 ## Known false positives
 
 - `echo "do not source the api docs"` is refused as `source` feeding `gh api`.
+- So is `source .env && curl https://api.example.com/x`, a real `source` beside an ordinary host.
 
 1.1.0 added refusals; `gh-api-write-guard/tests` names the shapes. They close none of the classes above.
 
@@ -53,6 +59,7 @@ Numbers are that review's. It reproduced 1, 2, 3, 5, 6 and 7 by judging command 
 | 10 | The Tests list omitted `test_rule_quoted_words.py`. | fixed in PR 254 | PR 254 author | done |
 | 11 | The real-parser plan's Outcome heading said 1.2.0. | fixed in PR 254 | PR 254 author | done |
 | 12 | From the Cursor review of 1c00218: GraphQL organization mutations pass (`updateOrganization`, `deleteOrganization`). `SKILL.md` now says so. | open | claude-skills project manager thread | 2027-01-08 |
+| 13 | Organization and environment variables and organization secrets pass through `gh variable set --env` or `--org` and `gh secret set --org`. 1.0.1 allows these too. | open | claude-skills project manager thread | 2027-01-08 |
 
 From the earlier review at 9351406b: its computed flag name finding is closed in 1.1.0; the rest are rows above. Findings 3 to 8 are not closed by the literal-command fix alone where they concern API paths or hook input (6 and 7).
 
@@ -75,12 +82,12 @@ The fail-closed design must say which of these classes it widens.
 
 ## Correct fix
 
-Stop expanding. When a line could resolve to `gh api` (write), `gh alias set|import` or `gh repo edit`, require the program, the subcommand and every argument that could carry a method, path or flag to be literal, and refuse otherwise with a message that names the fix: write the literal command. A shell fed by a heredoc or a pipe counts as non-literal. Remove `readings`, `_assigned`, `_fill` and `shell_text` once this covers their rows.
+Stop expanding. When a line could resolve to `gh api` (write), `gh alias set|import` or `gh repo edit`, require the program, the subcommand and every argument that could carry a method, path or flag to be literal, and refuse otherwise with a message that names the fix: write the literal command. A shell fed by a heredoc, a here-string or a pipe counts as non-literal, and an `xargs`-fed `gh repo edit` is refused. Remove `readings`, `_assigned`, `_fill` and `shell_text` once this covers their rows.
 
 ## Design questions to settle first
 
 1. What makes a line one that could resolve to gh: the word `gh` anywhere, a computed program name, or a shell reading stdin.
-2. Which ordinary lines this would refuse (`"$PYTHON" script.py`, `bash <<E` setup scripts). Measure against recorded commands before choosing.
+2. Which ordinary lines this would refuse (`"$PYTHON" script.py`, `bash <<E` setup scripts). Measure against recorded commands before choosing. The corpus measurement (2 h) is a script that runs once and then stays as a CI corpus check, like the 366-command differential against main, which today is run by hand and is not in CI.
 3. Whether any computed value stays allowed, for example `--body "$x"` or a path segment in a GET.
 
 ## Affected surfaces

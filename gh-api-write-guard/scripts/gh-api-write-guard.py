@@ -14,7 +14,7 @@ cannot read. When the hook can read the call, a `gh alias` definition that could
 refused when it is set. SKILL.md "Known limits" says what gets past.
 
 PUT, PATCH and DELETE of an existing ruleset are refused through gh api, curl and wget when the hook can read the
-call (see "Known limits"). The one write that can pass is CREATING a ruleset, and it is OFF BY DEFAULT: it
+call (see "Known limits"). The one such write it allows by design is CREATING a ruleset, and it is OFF BY DEFAULT: it
 needs an installation file (see CONFIG_PATH and the skill's SKILL.md) holding five values (secret-store project,
 secret-store config, repository owner, ask repository, authority key). Without that file every create is refused.
 With it, a create is allowed only in exactly this single-command shape:
@@ -33,8 +33,10 @@ Threat model: the hook lexes the line the way bash does (see lex): operators cou
 removed, and every word records whether run-time expansion can change it (dynamic) or split it into more words
 (split). On a line it can lex, command decisions use those roles, so a quoted ';' or a body value reading '-X GET' is just
 data. Regexes over the text also decide: curl and wget hosts and protected paths, xargs/eval/exec/source near
-`api`, a line it cannot lex, a heredoc near a protected api path, an expansion cap and a crash of the hook. A write whose endpoint is built at run time or is not canonical (%-encoded, dot segments, //) is blocked;
-so is a split word near a protected path, a gh subcommand built at run time, and xargs/eval/exec/source near `api`.
+`api`, a line it cannot lex, a heredoc near a protected api path, an expansion cap and a crash of the hook. When it
+can read the call, it blocks a write whose endpoint is built at run time or is not canonical (%-encoded, dot
+segments, //), a split word near a protected path, a gh subcommand built at run time, and xargs/eval/exec/source
+near `api`.
 
 Scope: this guard catches honest and accidental protected writes only. Obfuscated spellings (ANSI-C quoting,
 ${IFS} standing in for whitespace, commands built at run time, a script or another client holding a credential with
