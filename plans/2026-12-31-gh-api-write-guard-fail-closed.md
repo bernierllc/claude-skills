@@ -19,14 +19,21 @@ All need only one command line.
 - A split `alias` word after a prefix the lexer cannot parse: `D=${1:-$(pwd)}; gh al${x:-ias} set z api`. The unparsable-line refusal looks for the literal word.
 - A shell reading a heredoc or a pipe: `bash <<'E'` or `cat <<E | bash` around `gh alias set`, `gh alias import` or `gh repo edit --default-branch`.
 - Values set by `read`, `for`, `printf -v`, positional parameters, `$(...)`, arrays or a changed `IFS`.
-- One unset extra variable makes `_fill` return nothing, so a default-branch change in `eval "$C" "$x"` or `bash -c "$C $x"` is allowed. So is a `gh alias set` through `bash -c` or `sh -c` in that shape (`C='gh alias set z api'; bash -c "$C $x"`, also `bash -c --`), and a `gh alias import` through `eval`, `bash -c` or `sh -c`. A ruleset delete is still refused, and so is `gh alias set` through `eval`.
+- One unset extra variable makes `_fill` return nothing, so `eval "$C" "$x"`, `bash -c "$C $x"` and `sh -c "$C $x"` lines can pass a protected write. Seen passing: `gh repo edit --default-branch`, `gh alias set` and `gh alias import` definitions, and `curl` or `wget` writes under `bash -c` or `sh -c`.
 - A computed or split `repo` or `edit` word: `e=edit; gh repo "$e" "$f" dev`. `repo_edit_computed` reads the words as written, not expanded.
 - A here-string into a shell: `bash <<< "$C"`.
 - Options between `-c` and the script: `bash -c -e "$C"`.
 - Reading past `GIT_DIR=` or `GIT_WORK_TREE=` before `git commit -F -` (see the allowances below; it widens, so it is not in 1.1.0).
-- The `curl` and `wget` limits listed in `gh-api-write-guard/SKILL.md` under "Known limits of that check", for example `curl -X DELETE "$BASE/r"`.
+- `gh alias --clobber=true set z api` (flags before the subcommand, finding 5).
+- A GitHub URL after other text in a `curl` or `wget` word: `curl -X DELETE https://example.com/hook -d 'see https://github.com/o/r'`, also `--data-raw` and `--body-data=`. Only the word's first token is inspected.
+- A `curl` or `wget` URL the hook cannot see: `curl -X DELETE "$BASE/r"`, a computed last segment, a host only in `Host:`, `--resolve` or `--connect-to`, an Enterprise host without `github` in its name, `--url @file`, `wget -i`, `curl -K`.
+- GraphQL mutations outside branch protection, rulesets and environments (finding 12), and other clients or scripts.
 
-Closed in 1.1.0: `bash -c -- "$C"`, `sh -c -- "$C"`, `eval "$C"` with variables set on the line, computed `gh repo edit` flags, `gh alias` definitions that can reach a protected write, and hook input that is not valid JSON, and a line naming gh whose variables exceed the expansion caps (64 readings, 65536 characters), which is now refused, and a line the hook cannot parse that holds the word `alias` or `repo edit`.
+## Known false positives
+
+- `echo "do not source the api docs"` is refused as `source` feeding `gh api`.
+
+1.1.0 added refusals; `gh-api-write-guard/tests` names the shapes. They close none of the classes above.
 
 ## Skill review findings (at e6293914)
 
@@ -37,7 +44,7 @@ Numbers are that review's. It reproduced 1, 2, 3, 5, 6 and 7 by judging command 
 | 1 | The numeric `organizations/<id>` path was not protected. | fixed in PR 254 | PR 254 author | done |
 | 2 | GitHub Enterprise `api/v3/` URLs passed, ruleset delete included. | fixed in PR 254 | PR 254 author | done |
 | 3 | Brace expansion passes, ruleset delete included: `gh {api,-XDELETE} repos/o/r/rulesets/1`, `{gh,api} ...`, `gh {repo,edit} ...`. | open | claude-skills project manager thread | 2027-01-08 |
-| 4 | A line the lexer cannot parse is allowed for default-branch changes: `D=${1:-$(pwd)}; gh api -X PATCH repos/o/r --input "$D/b.json"`. The `gh repo edit` and `gh alias` forms are refused in PR 254. | open | claude-skills project manager thread | 2027-01-08 |
+| 4 | A line the lexer cannot parse is allowed for default-branch changes: `D=${1:-$(pwd)}; gh api -X PATCH repos/o/r --input "$D/b.json"`. PR 254 refuses such a line when it holds the literal word `alias` or `repo edit`. | open | claude-skills project manager thread | 2027-01-08 |
 | 5 | Flags before the subcommand skip two checks: `gh repo --default-branch=main edit o/r`, `gh alias --clobber=true set ...`. | open | claude-skills project manager thread | 2027-01-08 |
 | 6 | Renaming the default branch passes: `gh api -X POST repos/o/r/branches/main/rename`. | open | claude-skills project manager thread | 2027-01-08 |
 | 7 | By reading and probe: a `tool_input` that is not an object raises outside the `try`, so the hook does not block. | open | claude-skills project manager thread | 2027-01-08 |
