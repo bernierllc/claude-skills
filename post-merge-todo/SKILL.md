@@ -48,6 +48,8 @@ To remove it, delete the `pmt-post-merge-todo` entry from `.claude/settings.json
 - Merges not made by `gh pr merge` in this session: the web UI, `gh api`, another tool, another session.
 - `--auto` or merge-queue merges that land after the command returns, and background Bash commands.
 - `gh -R owner/name pr merge` (the `if` filter does not match it) and merges inside a heredoc fed to a shell.
+- A `<<WORD` inside a quoted string, with a later line that is just `WORD`: the lines between are skipped.
+- A quoted argument made only of `;`, `&`, `|` or parentheses (`--body ";"`) is read as a separator.
 - A PR number held in a shell variable (`gh pr merge "$PR"`).
 - `gh pr merge` with no PR argument when the command also leaves the branch (`--delete-branch`).
 - A command that exits non-zero after merging (Claude Code then fires `PostToolUseFailure`, not `PostToolUse`).

@@ -94,6 +94,13 @@ class Hook(unittest.TestCase):
             ("# don't stop\ngh pr merge 7", "pr view 7 --json"),
             ("cat <<'EOF' > note\nit's done\nEOF\ngh pr merge 7", "pr view 7 --json"),
             ("echo 'a # b' && gh pr merge 7", "pr view 7 --json"),
+            ("gh pr merge 2>/dev/null 7", "pr view 7 --json"),
+            ('gh pr merge 7 --squash --body "" -R acme/app', "pr view 7 -R acme/app --json"),
+            ('gh pr merge --squash --body "" 7', "pr view 7 --json"),
+            ("# note \\\ngh pr merge 7", "pr view 7 --json"),
+            ("gh pr merge 2>&1 7", "pr view 7 --json"),
+            ("gh pr merge &> log 7", "pr view 7 --json"),
+            ("gh pr merge --body $'it\\'s' 7", "pr view 7 --json"),
         ]:
             with self.subTest(command=command):
                 (self.root / "calls").unlink(missing_ok=True)

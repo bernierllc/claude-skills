@@ -28,8 +28,10 @@ LOG = Path(".otto") / "post-merge-todo.jsonl"
 RECENT_SECONDS = 600  # older than this, the merge was not made by the command that just ran
 VALUE_FLAGS = {"--body", "--body-file", "--subject", "--author-email", "--match-head-commit"}
 HEREDOC = re.compile(r"(?<!<)<<(?!<)-?[ \t]*(['\"]?)(\w+)\1")
-# Quoted strings and escapes are matched first so that a # inside them is not a comment.
-QUOTED_OR_COMMENT = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|(?<![^\s;&|()])#[^\n]*""", re.S)
+# One token at a time, so that nothing inside quotes or after an escape is taken for a comment or a redirect.
+SHELL_TOKEN = re.compile(r"""(?P<ansi>\$'(?:\\.|[^'\\])*')|'[^']*'|"(?:\\.|[^"\\])*"|\\.|"""
+                         r"""(?P<comment>(?<![^\s;&|()])#[^\n]*)|(?P<dup>\d*>&\d+)|(?P<both>&>>?)""", re.S)
+SHLEX_SAFE = {"ansi": "_", "comment": "", "dup": " ", "both": ">"}  # shlex cannot read these as bash does
 
 
 def warn(message):
@@ -38,14 +40,15 @@ def warn(message):
 
 def shell_code(command):
     """The command without heredoc bodies and comments: their stray quotes would stop shlex."""
-    lines, kept, i = command.replace("\\\n", " ").split("\n"), [], 0
+    lines, kept, i = command.split("\n"), [], 0
     while i < len(lines):
         kept.append(lines[i])
         i += 1
         for tag in [m[2] for m in HEREDOC.finditer(kept[-1])]:
             end = next((j for j in range(i, len(lines)) if lines[j].strip() == tag), None)
             i = i if end is None else end + 1
-    return QUOTED_OR_COMMENT.sub(lambda m: "" if m[0].startswith("#") else m[0], "\n".join(kept))
+    code = SHELL_TOKEN.sub(lambda m: SHLEX_SAFE[m.lastgroup] if m.lastgroup else m[0], "\n".join(kept))
+    return code.replace("\\\n", " ")  # after comments: one ending in a backslash does not join the next line
 
 
 def merge_calls(command, cwd):
@@ -54,7 +57,7 @@ def merge_calls(command, cwd):
     lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
     segments = [[]]
     for token in lexer:
-        if set(token) <= set(";&|()\n"):
+        if token and set(token) <= set(";&|()\n"):  # "" is an argument, not a separator
             segments.append([])
         else:
             segments[-1].append(token)

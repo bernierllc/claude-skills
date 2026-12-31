@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-31T21:05:08.589699+00:00",
+  "generatedAt": "2026-12-31T21:08:22.799209+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.1.4",
@@ -212,7 +212,7 @@
       "version": "1.0.0",
       "description": "Use to install or understand the PostToolUse hook that, after `gh pr merge` really merges a pull request from a Bash command in the agent's session, hands the agent a short post-merge todo list (services page, tracker and activity log, post-deploy tester, cleanup) and logs one line per merge. Never blocks or fails a merge. The list is specific to the Nevar process.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:4aa14aa42c5f421c06f95b73f7831ccb94bb9043ad2ef79ae0211ae79cb20839"
+      "contentDigest": "sha256:48f1490ba3eb36428fe082e90d0fb56fa9539b9ef3a558dacdaa5eb878f65458"
     },
     "pr-merge-flow": {
       "version": "1.11.17",
