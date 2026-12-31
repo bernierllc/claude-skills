@@ -19,7 +19,10 @@ from pathlib import Path
 SKILL = Path(__file__).resolve().parent.parent
 # ask#463, Ask #463, issue 384, Issue: 384, issues/384, issue-384, in any case. PR and review citations such as
 # claude-skills#90 are not tracker issues and stay out of scope.
-TRACKER_REF = re.compile(r"\bask\s*#|\bissues?\b[\s/:#-]*\d+", re.IGNORECASE)
+TRACKER_REF = re.compile(r"\bask[ \t]*#|\bissues?\b[ \t/:#-]*\d+", re.IGNORECASE)  # [ \t], never \s: stays on one line
+# one line break with its quote, backslash and comment residue: `"issue "` + newline + `"463"`, `issue \\` + newline + `463`
+# only a break with text on both sides: a blank or whitespace-only line is a paragraph break and is not joined
+WRAP_BREAK = re.compile(r"""(?<!\n)["']?[ \t]*\\?\n(?![ \t]*\n)[ \t]*(?:\#[ \t]+)?["']?""")
 MARKER_TEXT = "ask#463 8013193245 8016600761"
 QUOTE_URL = "https://github.com/bernierllc/nevar-platform-ops/issues/463#issuecomment-8016600761"
 
@@ -73,16 +76,26 @@ def scan(texts, allowed=ALLOWED_LINES):
     strip = {(rel, line): s for rel, line, s in allowed}
     found = []
     for rel, text in texts.items():
+        kept = []
         for n, line in enumerate(text.splitlines(), 1):
             if not TRACKER_REF.search(line):
+                kept.append(line)
                 continue
             if budget[(rel, line)] > 0:
                 budget[(rel, line)] -= 1
                 for s in strip[(rel, line)]:
                     line = line.replace(s, "", 1)
                 if not TRACKER_REF.search(line):
+                    kept.append("")  # a blank line, so the lines around an exempt line are not joined
                     continue
             found.append(f"{rel}:{n}: {line.strip()[:120]}")
+        # A reference hard-wrapped over a line break ("issue" / "463", or a split string literal) matches on no single
+        # line, so scan the text with each single line break joined. Blank lines are kept, so paragraphs are not glued.
+        # `kept` holds no per-line match, so any match here spans a break.
+        # A sentence that ends in "issue" and wraps onto a number is indistinguishable from a split reference: reword it.
+        joined = WRAP_BREAK.sub(" ", "\n".join(kept))
+        for m in TRACKER_REF.finditer(joined):
+            found.append(f"{rel}: tracker reference wrapped across lines: ...{joined[max(m.start() - 30, 0):m.end() + 10]}")
     return found
 
 
@@ -136,6 +149,22 @@ class NoTrackerRefsInProse(unittest.TestCase):
         ):
             hits = self._mutated("SKILL.md", old, new)
             self.assertEqual(len(hits), 1, hits)
+
+    def test_reference_wrapped_across_lines_fails(self):
+        for old, new in (
+            ("the PM logs it on the waiver's tracking issue", "the PM logs it on issue\n463"),
+            ("the PM logs it on the waiver's tracking issue", "the PM logs it on ask\n#463"),
+        ):
+            hits = self._mutated("SKILL.md", old, new)
+            self.assertEqual(len(hits), 1, hits)
+            self.assertIn("wrapped across lines", hits[0])
+
+    def test_wrap_scan_has_no_false_positives_and_sees_split_literals(self):
+        for prose in ("see the issue\n\n42 things", "issue\n   \n463"):  # paragraph breaks are not joined
+            self.assertEqual(scan({"x.md": prose}, allowed=()), [], prose)
+        for split in ('x = "issue "\n    "463"', "y = 'ask'\n    '#463'", "issue \\\n463"):
+            hits = scan({"x.py": split}, allowed=())
+            self.assertEqual(len(hits), 1, (split, hits))
 
     def test_exempt_line_copied_elsewhere_fails(self):
         texts = scanned_texts()
