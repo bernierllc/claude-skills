@@ -17,7 +17,9 @@ from collections import Counter
 from pathlib import Path
 
 SKILL = Path(__file__).resolve().parent.parent
-TRACKER_REF = re.compile(r"ask#|\bissues?[ /]#?\d+")
+# ask#463, Ask #463, issue 384, Issue: 384, issues/384, issue-384, in any case. PR and review citations such as
+# claude-skills#90 are not tracker issues and stay out of scope.
+TRACKER_REF = re.compile(r"\bask\s*#|\bissues?\b[\s/:#-]*\d+", re.IGNORECASE)
 MARKER_TEXT = "ask#463 8013193245 8016600761"
 QUOTE_URL = "https://github.com/bernierllc/nevar-platform-ops/issues/463#issuecomment-8016600761"
 
@@ -98,6 +100,9 @@ class NoTrackerRefsInProse(unittest.TestCase):
         texts = scanned_texts()
         for rel, line, _ in ALLOWED_LINES:
             self.assertIn(line, texts[rel].splitlines(), f"{rel}: listed line is gone: {line[:80]}")
+        seen = {}
+        for rel, line, strip in ALLOWED_LINES:
+            self.assertEqual(seen.setdefault((rel, line), strip), strip, f"{rel}: one line listed with two strips")
         self.assertIn(f'NOT_GREEN_REASON = "{MARKER_TEXT}"', texts["scripts/pr-guard.py"])
 
     def test_scan_catches_prose(self):
@@ -105,6 +110,10 @@ class NoTrackerRefsInProse(unittest.TestCase):
         self.assertTrue(TRACKER_REF.search("per ask#463"))
         self.assertTrue(TRACKER_REF.search("nevar-platform-ops issue 479 comment 1"))
         self.assertTrue(TRACKER_REF.search("https://github.com/bernierllc/nevar-platform-ops/issues/479"))
+        for spelling in ("Issue 384", "ISSUE 384", "ask #463", "Ask#463", "issue-384", "issue: 384", "issue  384"):
+            self.assertTrue(TRACKER_REF.search(f"log it on {spelling}"), spelling)
+        for fine in ("PR #178", "claude-skills#90", "the issue is fixed", "see #478 quoted"):
+            self.assertFalse(TRACKER_REF.search(fine), fine)
 
     def _mutated(self, rel, old, new):
         texts = scanned_texts()
