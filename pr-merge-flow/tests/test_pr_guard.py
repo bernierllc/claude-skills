@@ -1543,7 +1543,7 @@ for cmd in (PROMO + "  # harmless \\ comment", PROMO + " --body 'C:\\docs'", PIN
 for cmd in (PROMO + ' --body "C:\\docs"', PROMO + ' --body "a\\"b"', PROMO + " --body a\\ b"):
     res, runs, _ = promo(cmd, base="staging")
     assert res and "run the merge on its own" in res and not runs, (cmd, res)
-# Known gap, pinned (AEC PM ruling, nevar-platform-ops#218 comment 7469958977; fix owned by
+# Known gap, pinned (a recorded AEC PM ruling; fix owned by
 # plans/2026-12-06-pr-guard-quoting-scanner.md). The parser does not decode `$'...'` or `$"..."` words or
 # expand globs, so a gh or merge spelled that way is not recognised as a merge and none of the merge checks run:
 # check() allows it and the real hook exits 0, the same as main 1.6.6. When the shared tokenizer lands, these
@@ -2023,7 +2023,7 @@ assert len(notes) == 2 and notes[0].startswith("WAIVED billing-failed check Revi
 assert admin(cmd=f"{PIN} --admin {MARK}") is None  # the marker as a trailing comment is the same comment
 assert admin(cmd=f"{PIN} --admin=true\n{MARK}") is None
 # Without the marker, or at another sha, --admin is the old refusal.
-assert waive([good, bill_gate], cmd=f"{PIN} --admin") == "Blocked: never bypass required checks with --admin; fix the red check or ask Matt."
+assert waive([good, bill_gate], cmd=f"{PIN} --admin") == "Blocked: never bypass required checks with --admin; fix the red check or ask the repo owner."
 refused(admin(cmd=f"{PIN} --admin\n# not-green-ok: ask#999 8013193245 8016600761 {HEAD_SHA}"))
 blocked(admin(cmd=f"{PIN} --admin\n# not-green-ok: {g.NOT_GREEN_REASON} {other}"), "Review Gate: FAILURE")
 # A marker with nothing to waive buys no --admin: an all-green PR merges the plain way.

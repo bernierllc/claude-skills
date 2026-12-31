@@ -1,12 +1,12 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-31T09:39:04.345244+00:00",
+  "generatedAt": "2026-12-31T10:05:48.695164+00:00",
   "skills": {
     "adversarial-review": {
-      "version": "3.1.2",
+      "version": "3.1.3",
       "description": "Run the adversarial PR review loop with Codex-first spend and inline line-item PR comments. Use whenever you open or push a PR, say a PR is ready, hand work to a project manager (PM), need a code review, or fall through reviewers after Codex/Cursor quota failures. Prefer this skill over remembering review order from AGENTS.md prose.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:0b2d8852f880e8bc16aa094c7f1507b30a641b12fc83ae8f5da140369511ec2a"
+      "contentDigest": "sha256:1a4a63554c6d7c664ef1a9a86e0a44f664ec0756ed5395f61952f98a38871506"
     },
     "algorithmic-art": {
       "version": "1.2.0",
@@ -209,10 +209,10 @@
       "contentDigest": "sha256:879ae3b28761477e42c74d672af0072b2aa6a2fa8fc0d41c5b284eb97cde9417"
     },
     "pr-merge-flow": {
-      "version": "1.11.12",
+      "version": "1.11.13",
       "description": "Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's project manager (PM) (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:6467964627d832258a53ff35c3c6e604d937884cf3a34166d31dd8786c112d2c"
+      "contentDigest": "sha256:17857c380c9648c1d439760aeb871130612b031591e1b49b3548e348c9744696"
     },
     "prompter": {
       "version": "1.6.0",

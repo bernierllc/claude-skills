@@ -1,7 +1,7 @@
 ---
 name: pr-merge-flow
 description: Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's project manager (PM) (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.
-version: 1.11.12
+version: 1.11.13
 author: Bernier LLC
 ---
 
@@ -268,7 +268,7 @@ you need to do." (https://github.com/bernierllc/nevar-platform-ops/issues/463#is
 8019777559). That comment names neither question and picks no option. 1.11.0 follows the narrow reading Platform Ops and
 the program manager (PgM) recorded, which is theirs and not Matt's words: the same scoped procedure for the remaining repos'
 `ci/ubicloud-runners` PRs into `staging` (and `nevar-plan` #178; 1.11.5 adds the `ci/hub-runner-revendor` PRs into `staging`), one per window. Not main promotions, and not a
-widened waiver for a real non-billing failure (`mbernier.com` #348's Dependency Vulnerability Scan stays a block).
+widened waiver for a real non-billing failure (a failed Dependency Vulnerability Scan stays a block).
 Platform Ops opens each
 window (one bypass actor, at most 15 minutes) and the repo's project manager (PM) merges inside it. The merge is one
 stand-alone command, with the marker in a comment (its own line or trailing):
