@@ -1419,6 +1419,25 @@ res, runs, _ = promo(rollup=ok, fresh=_R(1, "", "no App check"))
 assert "is not fresh" in res and len(runs) == 1, res
 res, runs, paths = promo(rollup=ok)
 assert res is None and len(runs) == 1 and not any("check-suites" in x for x in paths), (res, paths)
+# The freshness script's "no App check of its own" verdict is refused for the harness PR (#5) and for a second repo
+# and PR number, on the real stale_guard. That proves stale_guard does not branch on repo or PR identity for these
+# two pairs; it does not pin any other pair. A past one-time exception was keyed on one specific real pair; that
+# pair is deliberately not asserted by name here, because the guard's NOT_GREEN_* allowlist data does not carry it and
+# committed files carry no real org, repo or PR names beyond that data and its fixtures. A re-added exception for
+# that pair would need its own test.
+_NO_APP = _R(1, "", f"::error::guard check not fresh for PR #5 at {HEAD_SHA}: latest guard attempt 9-2 has no App "
+                    "check of its own (an older success does not count)")
+res, runs, _ = promo(fresh=_NO_APP)
+assert "is not fresh" in res and len(runs) == 1, res
+_api0, _run0 = g._api, g.subprocess.run
+try:
+    g._api = lambda *a, **k: ([42], "")
+    g.subprocess.run = lambda *a, **k: _R(1, "", _NO_APP.stderr.replace("PR #5", "PR #42"))
+    _h = __import__("types").SimpleNamespace(sha=HEAD_SHA, cwd=_fresh_dir,
+                                 view={"number": 42, "url": "https://github.com/my-org/my-repo/pull/42"})
+    assert "is not fresh" in g.stale_guard(_h, HEAD_SHA)
+finally:
+    g._api, g.subprocess.run = _api0, _run0
 # The script is not vendored: refuse every promotion, App check or not.
 _vendored, g.FRESHNESS_SCRIPT = g.FRESHNESS_SCRIPT, _fresh_dir / "absent.py"
 try:
@@ -1524,7 +1543,7 @@ for cmd in (PROMO + "  # harmless \\ comment", PROMO + " --body 'C:\\docs'", PIN
 for cmd in (PROMO + ' --body "C:\\docs"', PROMO + ' --body "a\\"b"', PROMO + " --body a\\ b"):
     res, runs, _ = promo(cmd, base="staging")
     assert res and "run the merge on its own" in res and not runs, (cmd, res)
-# Known gap, pinned (aec cop ruling, nevar-platform-ops#218 comment 7469958977; fix owned by
+# Known gap, pinned (a recorded project manager ruling; fix owned by
 # plans/2026-12-06-pr-guard-quoting-scanner.md). The parser does not decode `$'...'` or `$"..."` words or
 # expand globs, so a gh or merge spelled that way is not recognised as a merge and none of the merge checks run:
 # check() allows it and the real hook exits 0, the same as main 1.6.6. When the shared tokenizer lands, these
@@ -1542,7 +1561,7 @@ _KNOWN_GAP = ('$"gh" pr merge 5 --merge --match-head-commit=' + HEAD_SHA,
               "g? pr merge 5 --merge --match-head-commit=" + HEAD_SHA)
 for cmd in _KNOWN_GAP:
     assert not list(g.merge_calls(cmd, "/r")) and g.check(cmd, "/r") is None, ("known gap changed; see plan", cmd)
-for cmd in _KNOWN_GAP[7:9]:  # the cop batch-5 inputs, through the real hook as Claude Code runs it
+for cmd in _KNOWN_GAP[7:9]:  # the PM batch-5 inputs, through the real hook as Claude Code runs it
     _r = _run([g.sys.executable, str(Path(__file__).parent.parent / "scripts" / "pr-guard.py")],
               input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(_home)}),
               capture_output=True, text=True, timeout=20, cwd=str(_home),
@@ -1981,7 +2000,7 @@ g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = _real_org, _real_extra
 blocked(waive([good, bill_gate]), "Review Gate: FAILURE")
 
 # ---- --admin (ask#463, Matt via comment 8018266995: "Option 1, allow --admin for those five PRs") ----
-# 1.11.0 (Matt, comment 8019777559, read by Platform Ops and the Program Cop as the same scoped procedure for the
+# 1.11.0 (Matt, comment 8019777559, read by Platform Ops and the program manager (PgM) as the same scoped procedure for the
 # remaining repos): --admin covers the same PRs as the waiver (ubicloud_pr), and the ruleset id is read live, not pinned.
 g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = "o", frozenset()
 assert not hasattr(g, "ADMIN_RULESETS") and not hasattr(g, "NOT_GREEN_PRS")
@@ -2000,11 +2019,11 @@ def refused(m, *words):
 notes = []
 assert admin(notes=notes) is None
 assert len(notes) == 2 and notes[0].startswith("WAIVED billing-failed check Review Gate") \
-    and notes[1].startswith("ADMIN merge (--admin) of 5") and HEAD_SHA in notes[1] and "ask#463" in notes[1], notes
+    and notes[1].startswith("ADMIN merge (--admin) of 5") and HEAD_SHA in notes[1] and "the waiver's tracking issue" in notes[1], notes
 assert admin(cmd=f"{PIN} --admin {MARK}") is None  # the marker as a trailing comment is the same comment
 assert admin(cmd=f"{PIN} --admin=true\n{MARK}") is None
 # Without the marker, or at another sha, --admin is the old refusal.
-assert waive([good, bill_gate], cmd=f"{PIN} --admin") == "Blocked: never bypass required checks with --admin; fix the red check or ask Matt."
+assert waive([good, bill_gate], cmd=f"{PIN} --admin") == "Blocked: never bypass required checks with --admin; fix the red check or ask the repo owner."
 refused(admin(cmd=f"{PIN} --admin\n# not-green-ok: ask#999 8013193245 8016600761 {HEAD_SHA}"))
 blocked(admin(cmd=f"{PIN} --admin\n# not-green-ok: {g.NOT_GREEN_REASON} {other}"), "Review Gate: FAILURE")
 # A marker with nothing to waive buys no --admin: an all-green PR merges the plain way.
@@ -2133,9 +2152,9 @@ try:
     _ah.deadline = g.time.monotonic() + 15
     assert g.admin_refusal(_ah, _av, HEAD_SHA, [good]) == ""
     _ah.deadline = g.time.monotonic() + 15
-    assert "ask#463 waiver" in g.admin_refusal(_ah, dict(_av, headRefName="feat"), HEAD_SHA, [good])  # other branch
-    assert "ask#463 waiver" in g.admin_refusal(_ah, dict(_av, baseRefName="main"), HEAD_SHA, [good])  # base main
-    assert "ask#463 waiver" in g.admin_refusal(_ah, _av, HEAD_SHA, [])  # nothing was waived
+    assert "billing waiver" in g.admin_refusal(_ah, dict(_av, headRefName="feat"), HEAD_SHA, [good])  # other branch
+    assert "billing waiver" in g.admin_refusal(_ah, dict(_av, baseRefName="main"), HEAD_SHA, [good])  # base main
+    assert "billing waiver" in g.admin_refusal(_ah, _av, HEAD_SHA, [])  # nothing was waived
 finally:
     g.subprocess.run = _run
 g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = _real_org, _real_extra
@@ -2150,7 +2169,7 @@ try:
     g.NOT_GREEN_UNTIL = D(2000, 1, 1)
     for _cmd in (WAIVE, ADMIN):
         _m = waive([good, bill_gate], cmd=_cmd, rules=OPEN_RULES) if _cmd == ADMIN else waive([good, bill_gate], cmd=_cmd)
-        assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m and "AEC traffic cop" in _m, _m
+        assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m and "claude-skills project manager" in _m, _m
     g.NOT_GREEN_MAIN_PRS = {("o/r", 5): HEAD_SHA}  # 1.11.2: a named main-based PR expires with the rest
     _m = waive([good, bill_gate], base="main")
     assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m, _m
@@ -2162,7 +2181,7 @@ assert all(isinstance(k[1], int) and k[0].count("/") == 1 and len(v) == 40 and v
            for k, v in _real_main.items())
 
 # ---- 1.11.1: the doctor-only waiver, a second path apart from ask#463 ----
-# Matt: "Yes, doctor only (Recommended)" (Platform Ops thread, relayed by the Program Cop). One check, six PRs at their
+# Matt: "Yes, doctor only (Recommended)" (Platform Ops thread, relayed by the program manager (PgM)). One check, six PRs at their
 # shas, no --admin, no --auto, nothing else red.
 assert g.DOCTOR_WAIVER_REASON == "doctor-only"
 assert (g.DOCTOR_CHECK, g.DOCTOR_WORKFLOW, g.DOCTOR_EVENT) == ("doctor", DOCTOR_PATH, "pull_request")

@@ -203,6 +203,17 @@ def test_fastify_scanner_ignores_fakes_and_keeps_real_routes():
     assert routes("const a = b / c; app.get('/div', h); const e = f / g") == [("get", "/div")]
 
 
+def test_plain_shorthand_survives_text_the_lexer_misreads():
+    for src in ("const r = 10 / 2; app.get('/a', h) // x/\n",
+                "const x = n++ / 2; app.get('/a', h); y = 1/1\n",
+                "if (a) /[/*]/.test(s); app.get('/a', h) /* z */\n"):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "r.ts").write_text(src)
+            got = {(r["method"], r["path"]) for r in sas.scan_code(root, [])}
+            assert got == {("GET", "/a")}, (src, got)
+
+
 def test_param_names_next_groups_non_dict_spec_and_client_calls():
     assert sas.normalize("(api)/v1/users/[id]/@modal") == "/v1/users/{id}"
     assert sas.same_route("/v1/users/{userId}", "/v1/users/{id}")
@@ -312,6 +323,121 @@ def test_exclude_of_a_mount_prefix_keeps_route_a_kept_spec_op_documents():
         (root / "src/r.ts").write_text("app.get('/users', h)\napp.get('/a', h)\n")
         _, res = scan(root, "--exclude", "/api/v1/admin/users")
         assert res["findings"] == [], res["findings"]  # the kept GET /users documents the mounted route; not a spec-without-route
+
+
+def test_next_route_reexporting_its_handlers_counts_as_a_route():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        for rel, body in {
+            "src/app/v1/x/route.ts": 'export { GET, POST } from "@/app/api/v1/x/route";\n',
+            "src/app/v1/y/route.ts": 'export { handler as DELETE, helper, PUT as PATCH } from "./h";\n',
+            "src/app/v1/c/route.ts": 'export { GET, // note\n  /* x */ POST } from "./h";\n// export { DELETE } from "./h";\n',
+            "src/app/v1/d/route.ts": '// export function POST() {}\nexport { GET } from "./h";\n',
+            "src/app/v1/m/route.ts": 'export {\n  handler as\n  DELETE } from "./h";\n',
+            "src/app/v1/z/route.ts": 'export * from "./h";\nexport { lower as get } from "./h";\n',
+        }.items():
+            (root / rel).parent.mkdir(parents=True)
+            (root / rel).write_text(body)
+        got = {(r["method"], r["path"]) for r in sas.scan_code(root, [])}
+        # the name after `as` is what the file exports; `export *` and non-method names are not routes
+        assert got == {("GET", "/v1/x"), ("POST", "/v1/x"), ("DELETE", "/v1/y"), ("PATCH", "/v1/y"), ("GET", "/v1/c"), ("POST", "/v1/c"), ("GET", "/v1/d"), ("DELETE", "/v1/m")}, got
+
+
+def test_next_route_text_in_strings_and_local_export_lists():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        for rel, body in {
+            # code-looking text inside a string or template literal is not a route
+            "src/app/v1/s/route.ts": 'const s = "export { DELETE } from \\"./h\\"";\nconst t = `export async function POST() {}`;\n',
+            # an import followed by a local export list (no `from`) is a route
+            "src/app/v1/l/route.ts": 'import { GET, POST } from "./h";\nexport { GET, POST };\n',
+            # a type-only specifier is not a value export, and neither is an `export type {}` list
+            "src/app/v1/t/route.ts": 'export { type Foo as POST, GET } from "./h";\nexport type { DELETE } from "./h";\n',
+            # a comment between `from` and the module path does not hide the route
+            "src/app/v1/c/route.ts": 'export { GET } from /* c */ "./h";\n',
+            # a `//` inside a string does not hide a re-export on the next line
+            "src/app/v1/u/route.ts": 'const u = "http://x";\nexport { PUT } from "./h";\n',
+            # quotes inside regex literals do not swallow the handler that follows
+            "src/app/v1/r/route.ts": 'const a = raw.replace(/"/g, "");\nconst b = raw.replace(/\'/g, "").replace(/["\']/g, "");\nexport async function POST() {}\n',
+            # a string export name and `export let` are routes
+            "src/app/v1/q/route.ts": 'export { h as "DELETE" } from "./h";\nexport let PATCH = h;\n',
+        }.items():
+            (root / rel).parent.mkdir(parents=True)
+            (root / rel).write_text(body)
+        got = {(r["method"], r["path"]) for r in sas.scan_code(root, [])}
+        assert got == {("GET", "/v1/l"), ("POST", "/v1/l"), ("GET", "/v1/t"), ("GET", "/v1/c"), ("PUT", "/v1/u"), ("POST", "/v1/r"), ("DELETE", "/v1/q"), ("PATCH", "/v1/q")}, got
+
+
+def test_next_export_list_comments_bom_and_unicode_space():
+    # a `}` inside a comment in the list body does not end the list
+    assert sas.next_methods('export {\n  GET, // GET /v1/mail/{id}\n  POST\n} from "./h";\n') == ["GET", "POST"]
+    assert sas.next_methods('export { GET, /* maps {id} */ POST } from "./h";\n') == ["GET", "POST"]
+    assert sas.next_methods('export { GET, h as PUT /* a / b */ } from "./h";\n') == ["GET", "PUT"]
+    # a lone `}` still closes the list, so a later export is not swallowed
+    assert sas.next_methods('export { GET };\nexport { POST };\n') == ["GET", "POST"]
+    # form feed and no-break space before `export` still match, as on main
+    assert sas.next_methods("\fexport async function GET() {}\n\u00a0export async function POST() {}\n") == ["GET", "POST"]
+    # a UTF-8 BOM does not hide the first handler
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        f = root / "src/app/v1/b/route.ts"
+        f.parent.mkdir(parents=True)
+        f.write_bytes(b"\xef\xbb\xbfexport async function GET() {}\nexport async function POST() {}\n")
+        got = {(r["method"], r["path"]) for r in sas.scan_code(root, [])}
+        assert got == {("GET", "/v1/b"), ("POST", "/v1/b")}, got
+
+
+def test_next_export_after_tokens_on_same_line_and_type_specifiers():
+    nm = sas.next_methods
+    assert nm("export async function GET() {} export async function POST() {}\n") == ["GET", "POST"]
+    assert nm('"use strict"; export async function POST() {}\n') == ["POST"]
+    assert nm('/* c */ export { GET } from "./h";\n') == ["GET"]
+    assert nm("export { GET }; export { POST };\n") == ["GET", "POST"]
+    # still not routes: `export` after other code, or in a line comment
+    assert nm("const a = 1 export function GET() {}\n") == []
+    assert nm("// export function GET() {}\n") == []
+    # `type` is a legal value name; only a type modifier makes a specifier type-only
+    assert nm('export { type as GET } from "./h";\n') == ["GET"]
+    assert nm("export { type GET };\n") == []
+    assert nm("export { type Foo as GET };\n") == []
+    assert nm("export { type as as GET };\n") == []
+    assert nm("export { type GET, POST };\n") == ["POST"]
+    assert nm("export { type };\n") == []
+    assert nm("export { type, GET };\n") == ["GET"]
+
+
+def test_next_export_scan_is_linear_and_pins_known_limits():
+    import time
+    nm = sas.next_methods
+    # unclosed comment or list: must end the scan, not rescan per later `export {`
+    for text in ("export { GET, /* " + "a " * 200000, "export { /* x\n" * 20000, "export { GET,\n" * 20000,
+                 "export { GET // " + "a" * 200000):
+        t0 = time.monotonic()
+        nm(text)
+        assert time.monotonic() - t0 < 2, f"slow on {text[:20]!r}"
+    assert nm("export { GET, /* never closed\nexport { POST };\n") == []
+    assert nm("export {" + "/*" * 50 + "\n") == []
+    # one huge line, many same-line exports: linear, not quadratic
+    for text in ("export { GET }; " * 16000, "export async function GET() {}; " * 10000):
+        t0 = time.monotonic()
+        got = nm(text)
+        assert time.monotonic() - t0 < 2, f"slow on {text[:20]!r}"
+        assert got and set(got) == {"GET"}
+    # KNOWN LIMITS (see the shortcut comment): a same-line `export` inside a string, template literal,
+    # regex literal or `//` comment invents a route. A false positive is the safe direction; a dropped real route is not.
+    assert nm('const s = "x; export function GET() {}";\n') == ["GET"]
+    assert nm("const s = 'a } export { POST }';\n") == ["POST"]
+    assert nm('const s = `x; export async function PUT() {}`;\n') == ["PUT"]
+    assert nm('const s = "x */ export function PUT() {}";\n') == ["PUT"]
+    assert nm("const r = /; export function GET()/;\n") == ["GET"]
+    assert nm("const x = 1; // note; export function GET() {}\n") == ["GET"]
+    # real routes are never dropped by quotes earlier on the line
+    assert nm('const s = "a"; export async function GET() {}\n') == ["GET"]
+    assert nm('const s = "a\\"b"; export async function POST() {}\n') == ["POST"]
+    assert nm("/* don't */ export { DELETE };\n") == ["DELETE"]
+    assert nm('const s = "don\'t"; export async function GET() {}\n') == ["GET"]
+    assert nm("const t = `a${x + \"'\"}c`; export async function PUT() {}\n") == ["PUT"]
+    assert nm('"use strict";const s="don\'t";export async function GET(){}\n') == ["GET"]
 
 
 if __name__ == "__main__":

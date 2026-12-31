@@ -1,12 +1,12 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-28T08:04:34.913530+00:00",
+  "generatedAt": "2026-12-31T20:09:18.879620+00:00",
   "skills": {
     "adversarial-review": {
-      "version": "3.1.1",
-      "description": "Run the adversarial PR review loop with Codex-first spend and inline line-item PR comments. Use whenever you open or push a PR, say a PR is ready, hand work to a traffic cop, need a code review, or fall through reviewers after Codex/Cursor quota failures. Prefer this skill over remembering review order from AGENTS.md prose.",
+      "version": "3.1.4",
+      "description": "Run the adversarial PR review loop with Codex-first spend and inline line-item PR comments. Use whenever you open or push a PR, say a PR is ready, hand work to a project manager (PM), need a code review, or fall through reviewers after Codex/Cursor quota failures. Prefer this skill over remembering review order from AGENTS.md prose.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:85158d880e41d27d22ed785af5a4618cdf27fb2fccec2dc0d1f54a2d1b29011e"
+      "contentDigest": "sha256:fb8e14979a57a91ae8405844a6ecd8b7e51ade43e5f8d727190bf94a25a98fc8"
     },
     "algorithmic-art": {
       "version": "1.2.0",
@@ -20,9 +20,9 @@
       "contentDigest": "sha256:5d87445cb1ea3f0172ae93d3bb3b4291642a909684434845e82c0ebeb7312a38"
     },
     "api-verification-writer": {
-      "version": "1.4.1",
+      "version": "1.4.2",
       "description": "Writes verification docs for REST endpoints and MCP tools, one operation per doc, under docs/verification/api/ and docs/verification/mcp/. Inventories surfaces from OpenAPI, an MCP tools/list dump and framework route scans, flags spec/code drift, missing auth declarations and thin MCP tool metadata, and records who may call each operation in access frontmatter. Use when an API route, OpenAPI spec or MCP server changes, when documenting API/MCP behavior for customers or agents, or when the access manifest needs API/MCP entries. Companion to verification-writer (UI) and api-verification (runs the access matrix).",
-      "contentDigest": "sha256:7f56df722efa5d4caff1b8a0ba403799b5b02e4dd753da8db1bb6a3b66b2486e"
+      "contentDigest": "sha256:2901e332a01adf5c55b7a01bc394b39ad97fe8892b012f163bc71c53a726635d"
     },
     "archviz-toolkit": {
       "version": "1.0.0",
@@ -89,10 +89,10 @@
       "contentDigest": "sha256:516dd77b06102a355ebb5a9b8826b841e7dc6b205d1a5152d1fd74307502c7be"
     },
     "destructive-guard": {
-      "version": "0.5.0",
+      "version": "0.5.1",
       "description": "Use when installing or changing the PreToolUse guard that blocks destructive shell commands (recursive rm outside scratch dirs, git reset --hard, force or all-branch pushes, git branch -D, git clean without -n, stash drop, database resets, curl writes, production-mutating platform CLI calls). The guard ships with its own vendored shell parser and one test file per rule, and is deployed as an immutable, root-owned release named directly in managed settings.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:a217ab90478a04d09e6880984126493575bb5647b17b19c98cdc73122a2b9388"
+      "contentDigest": "sha256:5df368f392e14c59bfd0a694d5d6a6414b10b26f37af80bd39a38ac02d01c027"
     },
     "diagrams-as-code": {
       "version": "1.0.0",
@@ -209,10 +209,10 @@
       "contentDigest": "sha256:879ae3b28761477e42c74d672af0072b2aa6a2fa8fc0d41c5b284eb97cde9417"
     },
     "pr-merge-flow": {
-      "version": "1.11.6",
-      "description": "Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's traffic cop (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.",
+      "version": "1.11.17",
+      "description": "Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's project manager (PM) (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:374860e5f46743cc72e9191a52b398cdcd0e3a6640bcbe47f66ce84ee3047b00"
+      "contentDigest": "sha256:ed2af389e779ce1db91dc0016cd294ee3f98bf69711d5c828390329da3521cec"
     },
     "prompter": {
       "version": "1.6.0",

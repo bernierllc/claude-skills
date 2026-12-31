@@ -1,7 +1,7 @@
 ---
 name: destructive-guard
 description: Use when installing or changing the PreToolUse guard that blocks destructive shell commands (recursive rm outside scratch dirs, git reset --hard, force or all-branch pushes, git branch -D, git clean without -n, stash drop, database resets, curl writes, production-mutating platform CLI calls). The guard ships with its own vendored shell parser and one test file per rule, and is deployed as an immutable, root-owned release named directly in managed settings.
-version: 0.5.0
+version: 0.5.1
 author: Bernier LLC
 ---
 

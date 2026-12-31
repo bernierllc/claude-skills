@@ -1,7 +1,7 @@
 ---
 name: adversarial-review
-description: Run the adversarial PR review loop with Codex-first spend and inline line-item PR comments. Use whenever you open or push a PR, say a PR is ready, hand work to a traffic cop, need a code review, or fall through reviewers after Codex/Cursor quota failures. Prefer this skill over remembering review order from AGENTS.md prose.
-version: 3.1.1
+description: Run the adversarial PR review loop with Codex-first spend and inline line-item PR comments. Use whenever you open or push a PR, say a PR is ready, hand work to a project manager (PM), need a code review, or fall through reviewers after Codex/Cursor quota failures. Prefer this skill over remembering review order from AGENTS.md prose.
+version: 3.1.4
 author: Bernier LLC
 ---
 
@@ -14,7 +14,7 @@ Durable form of `~/.claude/references/pr-review-loop.md`. Agents forget prose; i
 | Role | Model | Notes |
 |------|--------|------|
 | Coding | Claude Opus → Cursor Auto | Not this skill |
-| Traffic cops | Codex mid (`gpt-6-astra`) | See `traffic-cop.md` |
+| Project managers (PMs), formerly traffic cops | Codex mid (`gpt-6-astra`) | See `project-manager.md` |
 | **Adversarial review (this skill)** | **Codex high first** | Burn OpenAI review budget here |
 | Fallthrough | Cursor → Claude Sonnet last | Record which ran. Never Antigravity (`agy`) |
 
@@ -34,7 +34,7 @@ Two places in this skill can look like more than one reviewer; neither is:
 Pick primary with `python3 <skill dir>/scripts/review-rung.py next`; log refusals with `out <rung>` (`--help`).
 
 1. **Codex first** (attest as `codex` when the GitHub Codex bot did not review this head)
-   - **GitHub:** Codex reviews the PR's first head on open. **Never post a comment that mentions the Codex bot** (the at-sign followed by `codex`, e.g. asking it to review): each one starts a review on Matt's Codex quota (Program Cop, 2026-11-19). Every later head gets a fallback review (below) and the `Fallback review:` attestation line in `## Review` (see PR body). Only Matt's explicit ask overrides; then the command carries a `# codex-review-ok: <reason>` shell comment (colon optional), which `pr-merge-flow`'s guard requires.
+   - **GitHub:** Codex reviews the PR's first head on open. **Never post a comment that mentions the Codex bot** (the at-sign followed by `codex`, e.g. asking it to review): each one spends the owner's Codex quota (program manager, PgM, 2026-11-19). Every later head gets a fallback review (below) and the `Fallback review:` attestation line in `## Review` (see PR body). Only the owner's explicit ask overrides; then the command carries a `# codex-review-ok: <reason>` shell comment (colon optional), which `pr-merge-flow`'s guard requires.
    - **T3 parallel local:** `delegate_task` with `modelSelection` `{ "instanceId": "codex", "model": "gpt-6.1-sol" }` against the PR diff.
    - Unavailable: quota exhausted, not started within ~15 min of first request, or absent from the repo. A primary declared unavailable because it has not started is cancelled or conclusively terminated (in a delegate setup, `task_cancel`) before the next reviewer in the chain starts, so a late start can never make two primaries on one head or post findings after the batch closed.
 2. **Cursor** (attest as `cursor`) — outside Claude tokens: in T3, `delegate_task` on a Cursor provider against the PR diff. Unavailable: out of tokens or quota, or not started within ~15 min (cancel it before moving on, as for Codex).
@@ -77,7 +77,7 @@ The exact format is `Fallback review: <reviewer> on <sha> — verdict: <verdict>
 
 ## After the loop
 
-In T3: hand the PR to `Project Manager · <repo>` (canonical) or an older `Traffic Cop · <repo>` thread; search both (`project-manager.md`). Do not self-merge around a missing cop.
+In T3: hand the PR to `Project Manager · <repo>` (canonical) or an older `Traffic Cop · <repo>` thread; search both (`project-manager.md`). Do not self-merge around a missing PM.
 
 Install **`review-gate`** in the same repos so merge/CI enforcement matches this loop (conversation resolution + trusted `Review Gate` check).
 
