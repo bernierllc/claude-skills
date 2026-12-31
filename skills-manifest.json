@@ -1,12 +1,12 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-31T05:35:47.581485+00:00",
+  "generatedAt": "2026-12-31T08:46:40.716637+00:00",
   "skills": {
     "adversarial-review": {
-      "version": "3.1.1",
-      "description": "Run the adversarial PR review loop with Codex-first spend and inline line-item PR comments. Use whenever you open or push a PR, say a PR is ready, hand work to a traffic cop, need a code review, or fall through reviewers after Codex/Cursor quota failures. Prefer this skill over remembering review order from AGENTS.md prose.",
+      "version": "3.1.2",
+      "description": "Run the adversarial PR review loop with Codex-first spend and inline line-item PR comments. Use whenever you open or push a PR, say a PR is ready, hand work to a project manager (PM), need a code review, or fall through reviewers after Codex/Cursor quota failures. Prefer this skill over remembering review order from AGENTS.md prose.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:85158d880e41d27d22ed785af5a4618cdf27fb2fccec2dc0d1f54a2d1b29011e"
+      "contentDigest": "sha256:9ecba86605f8e0f7990b6ebc277537aba746b47dc22e22f722eccf0d160de2a6"
     },
     "algorithmic-art": {
       "version": "1.2.0",
@@ -209,10 +209,10 @@
       "contentDigest": "sha256:879ae3b28761477e42c74d672af0072b2aa6a2fa8fc0d41c5b284eb97cde9417"
     },
     "pr-merge-flow": {
-      "version": "1.11.8",
-      "description": "Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's traffic cop (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.",
+      "version": "1.11.9",
+      "description": "Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's project manager (PM) (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:8c4e0b483fe213e59d264b0fe8995c755942b5e7459c4672f42a70bb77bad73f"
+      "contentDigest": "sha256:d9451c8517041b1ac0ec8a852e7c9530239da7faa77b91fbeee228831b47cb44"
     },
     "prompter": {
       "version": "1.6.0",

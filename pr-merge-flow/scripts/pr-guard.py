@@ -466,7 +466,7 @@ def gh_pr(argv):
     return GH_ALIASES.get(words[0][1], words[0][1]), words[1]
 
 
-# Any at-mention of the Codex bot starts a Codex task on Matt's quota (Program Cop, 2026-11-19).
+# Any at-mention of the Codex bot starts a Codex task on Matt's quota (program manager (PgM), 2026-11-19).
 CODEX_MENTION = re.compile(r"(?<![\w.+-])@codex(?![\w-])", re.I)  # not an email like bob@codex.io
 # Commands that post a comment body: (words, flags whose value is a file holding the body).
 COMMENT_POSTS = {("pr", "comment"): ("-F", "--body-file"), ("issue", "comment"): ("-F", "--body-file"),
@@ -1066,23 +1066,23 @@ def advisory_path(h, e, required_names):
 # Temporary, narrow waiver for checks that GitHub never started because the account's billing failed (nevar-platform-ops
 # ask#463). Matt approved it for the ci/ubicloud-runners PR of each repo (comment 8013193245, decision 8016600761
 # "A is my decision."; widened by comment 8019777559, "You have my approval to do the needful to get this working, then
-# to get it secure. Do what you need to do.", read by Platform Ops and the Program Cop as the same scoped procedure for
+# to get it secure. Do what you need to do.", read by Platform Ops and the program manager (PgM) as the same scoped procedure for
 # the remaining repos' ci/ubicloud-runners PRs into staging). 1.11.0 replaces the per-PR table with a pattern: a PR
 # qualifies when its head is NOT_GREEN_BRANCH (or, on a staging base only, one of NOT_GREEN_STAGING_BRANCHES) in a repo of
 # NOT_GREEN_ORG, or is one of NOT_GREEN_EXTRA_PRS (nevar-plan
 # #178 uses -v2). Retire it: delete this block, waiver_sha, waiver_applies, billing_failure and the `waive` argument of
 # not_green once those PRs have merged.
-NOT_GREEN_REASON = "ask#463 8013193245 8016600761"  # unchanged in 1.11.0, so a cop's existing marker still works
+NOT_GREEN_REASON = "ask#463 8013193245 8016600761"  # unchanged in 1.11.0, so a PM's existing marker still works
 NOT_GREEN_BASE = "staging"
 NOT_GREEN_ORG = "bernierllc"
 NOT_GREEN_BRANCH = "ci/ubicloud-runners"
 NOT_GREEN_EXTRA_PRS = frozenset({("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2")})  # (repo, PR number, head branch)
-# 1.11.5: head branches covered on a NOT_GREEN_BASE (staging) base only, never main. Basis: the Program Cop's ruling
+# 1.11.5: head branches covered on a NOT_GREEN_BASE (staging) base only, never main. Basis: the program manager's ruling
 # work:hub-runner-revendor at nevar-platform-ops issue 479 comment 8059504641 item 2, which reads Matt's "You are approved
 # to do what you need to do to get the repos working on ubicloud" and "roll this out to all the repos" as covering the
 # hub-runner re-vendor PRs; the ruling logs that reading as owed to Matt, so it is not his naming of this branch.
 NOT_GREEN_STAGING_BRANCHES = frozenset({"ci/hub-runner-revendor"})
-NOT_GREEN_UNTIL = datetime.date(2026, 12, 31)  # last UTC day the waiver and the --admin exception work; the AEC cop retires or extends it
+NOT_GREEN_UNTIL = datetime.date(2026, 12, 31)  # last UTC day the waiver and the --admin exception work; the AEC PM retires or extends it
 # 1.11.2: PRs whose base is main, each named at one head sha, and only those. A main-based PR is outside the staging
 # pattern above, so it is covered only when (repo, PR number) is a key here and its live head equals the value.
 # 1.11.3: the one entry is nevar-platform-ops #466 (ci/ubicloud-runners into main, which carries the review-gate 5.4.1
@@ -1090,7 +1090,7 @@ NOT_GREEN_UNTIL = datetime.date(2026, 12, 31)  # last UTC day the waiver and the
 # Cop's ruling at nevar-platform-ops issue 384 comment 8050713584, quoting Matt on #478: "For #478, the nevar service
 # template - we are a go on moving that forward. Do the needful to keep that moving forward." (her reading: the prerequisite
 # is the needful). #478 itself is no longer named: after #466 lands it syncs main and merges on green checks, no marker.
-# 1.11.4: the 14 held main-based ci/ubicloud-runners PRs, each at its head as of 2026-12-25 03:48Z. Basis: the Program Cop's
+# 1.11.4: the 14 held main-based ci/ubicloud-runners PRs, each at its head as of 2026-12-25 03:48Z. Basis: the program manager's
 # ruling work:ubicloud-rollout-finish at nevar-platform-ops issue 479 comment 8055038977, quoting Matt: "Let's get the
 # rest of the runners wrapped up, moved over to ubicloud please." Every other main-based PR stays out until a ruling names
 # it. A head that moves needs a new entry, so a push can never ride an old one.
@@ -1175,9 +1175,9 @@ def billing_failure(h, e):
 # Temporary doctor-only waiver (1.11.1), a second path apart from the ask#463 one above and never combined with it. Matt
 # answered "Yes, doctor only (Recommended)" to: "Allow a not-green waiver for ONE check only: the hosted, non-required
 # review-gate `doctor` check, which is red on the GitHub Actions billing stop? No --admin, no other red check waived, the
-# repo's traffic cop merges with --match-head-commit, and only for these PRs at their shas: nevar-mail #1430 (89fc888e),
+# repo's project manager (PM) merges with --match-head-commit, and only for these PRs at their shas: nevar-mail #1430 (89fc888e),
 # #1379 (b67d082d), #1382 (3d199af4); nevar-api #131 (96a53682); and later nevar-validator #8 and nevar.io #410 once
-# their repinned heads are green." (Platform Ops thread, relayed by the Program Cop; thread
+# their repinned heads are green." (Platform Ops thread, relayed by the program manager (PgM); thread
 # t3-thread://v2/1c0b8f40-397d-471a-b754-95f25be35d88/mcp:launch:9eebc4ffcf9961cdfeab6912a664bdc48360b24a2470245f26c5ac7715e3e09b).
 # It waives only the check named `doctor` of review-gate-doctor.yml, and only when it carries the billing signature
 # (billing_failure) and is required by no source. A moved head waives nothing. Retire with the ask#463 waiver
@@ -1227,8 +1227,8 @@ def doctor_waived(h, view, bad, policy, why):
 
 
 # Temporary `--admin` exception for the same PRs (ask#463; Matt, via Platform Ops' comment 8018266995: "Option 1, allow
-# --admin for those five PRs"; wider scope read from comment 8019777559 by Platform Ops and the Program Cop). A
-# pull_request-mode bypass window lets the cop merge only with `--admin`, which skips the ruleset's required checks, so
+# --admin for those five PRs"; wider scope read from comment 8019777559 by Platform Ops and the program manager (PgM)). A
+# pull_request-mode bypass window lets the PM merge only with `--admin`, which skips the ruleset's required checks, so
 # it is allowed only here: on a ubicloud_pr, with the not-green-ok marker, when a billing-failed check was actually
 # waived, and while the one ruleset that applies to the base has its bypass open right now. 1.11.0 reads that ruleset
 # id live (it was pinned per PR in 1.10.0); the open window, which Platform Ops opens per repo, is the authority.
@@ -1240,7 +1240,7 @@ def admin_refusal(h, view, sha, waived):
     """'' when `--admin` may merge this PR now, else why not. Runs after not_green passed with a waiver (waived is the
     billing-failed checks it waived, so an all-green PR never gets --admin). Reads GitHub live and fails closed: exactly
     one ruleset may apply to the base branch (--admin skips every ruleset the token can bypass), no classic branch
-    protection may exist (--admin would skip it too), and that ruleset must say the cop's token can bypass it for pull
+    protection may exist (--admin would skip it too), and that ruleset must say the PM's token can bypass it for pull
     requests only (the window Platform Ops holds). An unread, cut-short or unrecognised answer refuses."""
     if not (waived and waiver_applies(view, sha)):
         return ("--admin is allowed only on a PR the ask#463 waiver covers, with its `# not-green-ok` marker, and only "
@@ -1747,7 +1747,7 @@ def _check(cmd, cwd, notes=None):
         if flag_on(toks, ("--auto",)):
             return ("Blocked: never `--auto`: Review Gate does not re-run on late review or thread events, "
                     "so auto-merge can land a PR a late P2 should have stopped. Hand the PR to the repo's "
-                    f"traffic cop, which merges with `gh pr merge {ref or '<n>'} --squash --match-head-commit <sha>` "
+                    f"project manager (PM), which merges with `gh pr merge {ref or '<n>'} --squash --match-head-commit <sha>` "
                     "(`--merge` for promotions into main).")
         heads = [t.partition("=")[2] for t in toks if t.partition("=")[0] == "--match-head-commit"]
         if not flag_on(toks, ("--disable-auto",)) and (not heads or not re.fullmatch(r"[0-9a-f]{40}", heads[-1])):
@@ -1769,13 +1769,13 @@ def _check(cmd, cwd, notes=None):
         marker = waiver_sha(cmd)
         if marker and waiver_expired():
             return (f"Blocked: the ask#463 not-green-ok waiver and --admin exception expired after {NOT_GREEN_UNTIL} (UTC). "
-                    "Its retirement is owned by the AEC traffic cop (tracked on ask#463): drop the marker and merge the "
-                    "plain way, or ask the AEC cop to extend it in a new pr-merge-flow release.")
+                    "Its retirement is owned by the AEC project manager (PM) (tracked on ask#463): drop the marker and merge the "
+                    "plain way, or ask the AEC PM to extend it in a new pr-merge-flow release.")
         doc_marker = doctor_sha(cmd)
         if doc_marker and waiver_expired():
             return (f"Blocked: the doctor-only not-green-ok waiver expired after {NOT_GREEN_UNTIL} (UTC). Its retirement "
-                    "is owned by the AEC traffic cop (tracked on ask#463): drop the marker and merge the plain way, or "
-                    "ask the AEC cop to extend it in a new pr-merge-flow release.")
+                    "is owned by the AEC project manager (PM) (tracked on ask#463): drop the marker and merge the plain way, or "
+                    "ask the AEC PM to extend it in a new pr-merge-flow release.")
         why = not_green(ref, repo, d, kept, seen, marker if heads[-1] == marker else None,
                         admin=flag_on(toks, ("--admin",)), doctor=doc_marker if heads[-1] == doc_marker else None)
         if not why and flag_on(toks, ("--admin",)):
@@ -1839,7 +1839,7 @@ def _check(cmd, cwd, notes=None):
             return (f"Blocked: this branch's PR into `{base}` is {status}, so GitHub can already merge it. "
                     f"Pulling `{base}` in restarts CI and review for nothing. Sync only when "
                     "`gh pr view --json mergeStateStatus` says DIRTY (a conflict). To land the PR: "
-                    "hand it to the repo's traffic cop: `gh pr merge <n> --squash --match-head-commit <sha>` (or `--merge` for promotions). If you truly need "
+                    "hand it to the repo's project manager (PM): `gh pr merge <n> --squash --match-head-commit <sha>` (or `--merge` for promotions). If you truly need "
                     f"a commit from `{base}` (a fix your tests depend on), add `# sync-base: <reason>`.")
     return None
 
