@@ -52,16 +52,18 @@ EXPRESS_RE = re.compile(
     r"""\b(?:app|router|server|fastify)\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"`]([^'"`]+)['"`]""")
 PY_RE = re.compile(r"""@\s*\w+\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"]([^'"]+)['"]""")
 FLASK_RE = re.compile(r"""@\s*\w+\s*\.route\s*\(\s*['"]([^'"]+)['"](?:[^)]*methods\s*=\s*\[([^\]]*)\])?""")
-# Both anchor at a line start, so a `//` line, or `export` text inside a string or regex earlier on
-# a line, cannot match, and no lexer is needed.
-# shortcut: an `export` at a line start inside a multi-line string or block comment still matches, and a
-# same-line `export` after a \u2028 separator is missed; upgrade to a tokenizer if seen
+# Both anchor at a line start or right after a `;`, a `}` or a closed `*/` on the same line, so a `//` line
+# or `export` text after other code earlier on a line cannot match, and no lexer is needed.
+# shortcut: an `export` at a line start inside a multi-line string or block comment still matches, an `export`
+# after a `;` or `}` inside a string on the same line matches, and a same-line `export` after a \u2028
+# separator is missed; upgrade to a tokenizer if seen
+_EXPORT_START = r"(?:^|(?<=[;}])|(?<=\*/))[^\S\n]*"
 NEXT_METHOD_RE = re.compile(
-    r"^[^\S\n]*export\s+(?:async\s+)?(?:function|const|let|var)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b", re.M)
+    _EXPORT_START + r"export\s+(?:async\s+)?(?:function|const|let|var)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b", re.M)
 # `export { A, B as C }`, with or without `from`. The body consumes whole comments, so a `}` inside one
 # does not end the list; a lone `/` is only taken when it starts no comment, and a `//` comment must run to its line end.
 EXPORT_LIST_RE = re.compile(
-    r"^[^\S\n]*export\s*\{((?:[^}/]|/\*(?s:.*?)\*/|//[^\n]*(?=\n|\Z)|/(?![/*]))*?)\}", re.M)
+    _EXPORT_START + r"export\s*\{((?:[^}/]|/\*(?s:.*?)\*/|//[^\n]*(?=\n|\Z)|/(?![/*]))*?)\}", re.M)
 LIST_COMMENT_RE = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 
@@ -74,7 +76,10 @@ def next_methods(text: str) -> list[str]:
     for names in EXPORT_LIST_RE.findall(text):
         for part in LIST_COMMENT_RE.sub(" ", names).split(","):  # comments only inside the list body
             part = part.strip()
-            if re.match(r"type\s", part):
+            words = part.split()
+            # `type X` and `type X as Y` are type-only; `type as Y` exports a value named `type`,
+            # and `type as as Y` is type-only again
+            if len(words) > 1 and words[0] == "type" and (words[1] != "as" or len(words) in (2, 4)):
                 continue
             name = re.split(r"\s+as\s+", part)[-1].strip("'\"")
             if name in HTTP_METHODS:

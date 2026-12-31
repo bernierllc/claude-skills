@@ -328,6 +328,23 @@ def test_next_export_list_comments_bom_and_unicode_space():
         assert got == {("GET", "/v1/b"), ("POST", "/v1/b")}, got
 
 
+def test_next_export_after_tokens_on_same_line_and_type_specifiers():
+    nm = sas.next_methods
+    assert nm("export async function GET() {} export async function POST() {}\n") == ["GET", "POST"]
+    assert nm('"use strict"; export async function POST() {}\n') == ["POST"]
+    assert nm('/* c */ export { GET } from "./h";\n') == ["GET"]
+    assert nm("export { GET }; export { POST };\n") == ["GET", "POST"]
+    # still not routes: `export` after other code, or in a line comment
+    assert nm("const a = 1 export function GET() {}\n") == []
+    assert nm("// export function GET() {}\n") == []
+    # `type` is a legal value name; only a type modifier makes a specifier type-only
+    assert nm('export { type as GET } from "./h";\n') == ["GET"]
+    assert nm("export { type GET };\n") == []
+    assert nm("export { type Foo as GET };\n") == []
+    assert nm("export { type as as GET };\n") == []
+    assert nm("export { type GET, POST };\n") == ["POST"]
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
