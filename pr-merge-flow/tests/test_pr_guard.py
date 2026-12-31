@@ -1421,7 +1421,10 @@ res, runs, paths = promo(rollup=ok)
 assert res is None and len(runs) == 1 and not any("check-suites" in x for x in paths), (res, paths)
 # INTERIM one-time bootstrap for nevar-api PR 184 (M4): waives only exit 1 "has no App check of its own", for that
 # repo + PR, before the expiry. The harness PR is o/r#5, so the waiver is pointed at it for the allow case.
-_NO_APP = _R(1, "", "::error::guard check not fresh for PR #5: latest guard attempt 9-2 has no App check of its own")
+_NO_APP = _R(1, "", f"::error::guard check not fresh for PR #5 at {HEAD_SHA}: latest guard attempt 9-2 has no App "
+                    "check of its own (an older success does not count)")
+_NO_ID = _R(1, "", f"::error::guard check not fresh for PR #5 at {HEAD_SHA}: latest guard run has no usable id/attempt "
+                   "('x has no App check of its own (an older success does not count)')")
 _future = g.datetime.datetime(2999, 1, 1, tzinfo=g.datetime.timezone.utc)
 _past = g.datetime.datetime(2000, 1, 1, tzinfo=g.datetime.timezone.utc)
 assert g.BOOTSTRAP_WAIVER[:2] == ("bernierllc/nevar-api", 184), g.BOOTSTRAP_WAIVER
@@ -1437,6 +1440,12 @@ try:
                                                 {"number": 7, "state": "open", "head": {"sha": HEAD_SHA}}],
                                          fresh=_NO_APP)[0]  # shared head still refuses
     assert "is not PR #5's head" in promo("gh pr merge 5 --merge --match-head-commit " + "b" * 40, fresh=_NO_APP)[0]
+    assert "is not fresh" in promo(fresh=_NO_ID)[0]  # the phrase inside another diagnostic never waives
+    _host, g.BOOTSTRAP_HOST = g.BOOTSTRAP_HOST, "ghe.example.com"
+    try:
+        assert "is not fresh" in promo(fresh=_NO_APP)[0]  # another host (the harness runs on github.com)
+    finally:
+        g.BOOTSTRAP_HOST = _host
     g.BOOTSTRAP_WAIVER = ("o/other", 5, _future)
     assert "is not fresh" in promo(fresh=_NO_APP)[0]  # another repo
     g.BOOTSTRAP_WAIVER = ("o/r", 6, _future)
