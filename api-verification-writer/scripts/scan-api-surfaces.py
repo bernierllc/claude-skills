@@ -54,26 +54,17 @@ PY_RE = re.compile(r"""@\s*\w+\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"]([^
 FLASK_RE = re.compile(r"""@\s*\w+\s*\.route\s*\(\s*['"]([^'"]+)['"](?:[^)]*methods\s*=\s*\[([^\]]*)\])?""")
 # Both anchor at a line start or right after a `;`, a `}` or a closed `*/` on the same line, so a `//` line
 # or `export` text after other code earlier on a line cannot match, and no lexer is needed.
-# shortcut: an `export` at a line start inside a multi-line string or block comment still matches, an `export`
-# after a `;` or `}` is dropped when an odd number of quotes (after removing escapes and closed block comments)
-# precedes it on its line, so a quote in a regex literal can hide a real one, and a same-line `export` after a
-# \u2028 separator is missed; upgrade to a tokenizer if seen
+# shortcut: an `export` that is not tokenized can invent a route: at a line start inside a multi-line string or
+# block comment, or after a `;`, `}` or `*/` inside a string, template literal, regex literal or `//` comment on
+# the same line. A false positive is the safe direction for a verification-doc scanner (a dropped real route is
+# not), so there is no quote or comment heuristic; upgrade to a tokenizer if seen
 _EXPORT_START = r"(?:^|(?<=[;}])|(?<=\*/))[^\S\n]*(export)"
 NEXT_METHOD_RE = re.compile(
     _EXPORT_START + r"\s+(?:async\s+)?(?:function|const|let|var)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b", re.M)
 EXPORT_LIST_START_RE = re.compile(_EXPORT_START + r"\s*\{", re.M)
 _LIST_STOP_RE = re.compile(r"[}/]")
 LIST_COMMENT_RE = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
-_QUOTE_PREFIX_NOISE_RE = re.compile(r"\\.|/\*.*?\*/", re.S)
 HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
-
-
-def _inside_string_on_line(text: str, pos: int) -> bool:
-    """True when `pos` follows an unclosed quote earlier on its own line, so an `export` there is
-    string text. Escapes and closed block comments are dropped first. A quote inside a `//` comment
-    cannot precede a match, because the comment runs to the line end."""
-    prefix = _QUOTE_PREFIX_NOISE_RE.sub("", text[text.rfind("\n", 0, pos) + 1:pos])
-    return any(prefix.count(q) % 2 for q in "\"'`")
 
 
 def _export_lists(text: str):
@@ -86,8 +77,6 @@ def _export_lists(text: str):
         if start is None:
             return
         pos = start.end()
-        if _inside_string_on_line(text, start.start(1)):
-            continue
         body_start = i = pos
         while True:
             stop = _LIST_STOP_RE.search(text, i)
@@ -116,7 +105,7 @@ def next_methods(text: str) -> list[str]:
     """HTTP methods a Next route file exports: declared (function/const/let/var) or listed in
     `export { GET, X as POST, h as "PUT" }` (with or without `from`; the name after `as` is the
     exported one; `type` specifiers are not values)."""
-    found = [m.group(2) for m in NEXT_METHOD_RE.finditer(text) if not _inside_string_on_line(text, m.start(1))]
+    found = [m.group(2) for m in NEXT_METHOD_RE.finditer(text)]
     for names in _export_lists(text):
         for part in LIST_COMMENT_RE.sub(" ", names).split(","):  # comments only inside the list body
             part = part.strip()

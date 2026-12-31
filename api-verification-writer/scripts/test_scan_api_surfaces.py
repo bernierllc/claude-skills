@@ -347,7 +347,7 @@ def test_next_export_after_tokens_on_same_line_and_type_specifiers():
     assert nm("export { type, GET };\n") == ["GET"]
 
 
-def test_next_export_scan_is_linear_and_skips_string_text():
+def test_next_export_scan_is_linear_and_pins_known_limits():
     import time
     nm = sas.next_methods
     # unclosed comment or list: must end the scan, not rescan per later `export {`
@@ -357,19 +357,28 @@ def test_next_export_scan_is_linear_and_skips_string_text():
         nm(text)
         assert time.monotonic() - t0 < 2, f"slow on {text[:20]!r}"
     assert nm("export { GET, /* never closed\nexport { POST };\n") == []
-    # `export` text inside a string earlier on the same line is not an export
-    assert nm('const s = "x; export function GET() {}";\n') == []
-    assert nm("const s = 'a } export { POST }';\n") == []
-    assert nm('const s = `x; export async function PUT() {}`;\n') == []
-    assert nm('const s = "x} export { POST }";\n') == []
-    assert nm('const s = "x */ export function PUT() {}";\n') == []
     assert nm("export {" + "/*" * 50 + "\n") == []
-    # KNOWN LIMIT (see the shortcut comment): no quote precedes it, so a regex literal still invents a route
+    # one huge line, many same-line exports: linear, not quadratic
+    for text in ("export { GET }; " * 16000, "export async function GET() {}; " * 10000):
+        t0 = time.monotonic()
+        got = nm(text)
+        assert time.monotonic() - t0 < 2, f"slow on {text[:20]!r}"
+        assert got and set(got) == {"GET"}
+    # KNOWN LIMITS (see the shortcut comment): a same-line `export` inside a string, template literal,
+    # regex literal or `//` comment invents a route. A false positive is the safe direction; a dropped real route is not.
+    assert nm('const s = "x; export function GET() {}";\n') == ["GET"]
+    assert nm("const s = 'a } export { POST }';\n") == ["POST"]
+    assert nm('const s = `x; export async function PUT() {}`;\n') == ["PUT"]
+    assert nm('const s = "x */ export function PUT() {}";\n') == ["PUT"]
     assert nm("const r = /; export function GET()/;\n") == ["GET"]
-    # a closed string, an escaped quote and an apostrophe in a closed block comment do not hide a real export
+    assert nm("const x = 1; // note; export function GET() {}\n") == ["GET"]
+    # real routes are never dropped by quotes earlier on the line
     assert nm('const s = "a"; export async function GET() {}\n') == ["GET"]
     assert nm('const s = "a\\"b"; export async function POST() {}\n') == ["POST"]
     assert nm("/* don't */ export { DELETE };\n") == ["DELETE"]
+    assert nm('const s = "don\'t"; export async function GET() {}\n') == ["GET"]
+    assert nm("const t = `a${x + \"'\"}c`; export async function PUT() {}\n") == ["PUT"]
+    assert nm('"use strict";const s="don\'t";export async function GET(){}\n') == ["GET"]
 
 
 if __name__ == "__main__":
