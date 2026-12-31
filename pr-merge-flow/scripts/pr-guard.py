@@ -1397,6 +1397,22 @@ FRESHNESS_SCRIPT = Path(__file__).with_name("check-guard-freshness.py")
 FRESH_BUDGET_S = 20  # the open-PR lookup plus the script's two paginated listings, under hooks.json's timeout_ms
 
 
+# INTERIM one-time guard bootstrap, Matt's M4 approval (relayed by Program Cop · nevar.io, nevar-platform-ops#549):
+# bernierllc/nevar-api PR 184 promotes the App-publisher guard to main, so the guard run that would publish its App
+# check only exists once 184 is on main. Waives ONLY the freshness script's exit 1 with the "no App check of its own"
+# reason, for that repo and PR number (never a SHA: nevar-api tracks this file, so no SHA can name the final head),
+# and only before the expiry. Every other check in stale_guard still runs. Removed in the PR right after the merge.
+BOOTSTRAP_WAIVER = ("bernierllc/nevar-api", 184, datetime.datetime(2027, 1, 2, tzinfo=datetime.timezone.utc))
+BOOTSTRAP_REASON = "has no App check of its own"
+
+
+def bootstrap_waived(repo, number, detail):
+    """True only for the one waived repo + PR, the one freshness reason, before the expiry."""
+    w_repo, w_number, w_expiry = BOOTSTRAP_WAIVER
+    return (repo == w_repo and number == w_number and BOOTSTRAP_REASON in detail
+            and datetime.datetime.now(datetime.timezone.utc) < w_expiry)
+
+
 def stale_guard(h, sha):
     """'' when a merge commit into main may go ahead, else why not. Runs right before the merge, on the pinned head,
     every time (no cached verdict). Two checks, in the plan's order:
@@ -1432,6 +1448,8 @@ def stale_guard(h, sha):
     except (OSError, subprocess.SubprocessError) as e:
         return f"the freshness check could not run ({e}); try again"
     detail = (out.stderr or out.stdout).strip() or f"exit {out.returncode}"
+    if out.returncode == 1 and bootstrap_waived(m.group(2), number, detail):
+        return ""
     if out.returncode == 1:
         return f"the guard check is not fresh ({detail}). Re-run the guard job on PR #{number}, then merge"
     if out.returncode:
