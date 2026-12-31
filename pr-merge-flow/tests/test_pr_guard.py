@@ -1447,6 +1447,7 @@ try:
     assert "is not fresh" in promo(fresh=_R(1, "", _exact + "\n::error::guard check not fresh for PR #5 at "
                                            + HEAD_SHA + ": latest guard attempt 9-2 App check is completed/failure"))[0]
     assert "is not fresh" in promo(fresh=_R(1, "", "::warning::x\n" + _exact))[0]  # extra line, still refused
+    assert "is not fresh" in promo(fresh=_R(1, "", _exact + "\n" + _exact))[0]  # prefix+suffix match, attempt id is not
     assert "is not fresh" in promo(fresh=_R(1, "", _exact.replace("PR #5", "PR #1")))[0]  # another PR named
     assert "is not fresh" in promo(fresh=_R(1, "", _exact.replace(HEAD_SHA, "c" * 40)))[0]  # another head named
     _host, g.BOOTSTRAP_HOST = g.BOOTSTRAP_HOST, "ghe.example.com"

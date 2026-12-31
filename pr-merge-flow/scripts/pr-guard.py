@@ -23,7 +23,8 @@ text is what the agent sees.
    check SUCCESS/SKIPPED/NEUTRAL (PR #325 merged on a CANCELLED check). Fails closed.
    A merge commit into main (`--merge`, a promotion) also needs the pinned head to be the head of no other
    open PR, and check-guard-freshness.py must exit 0 for it on every such merge, whether or not the checks App
-   has published on the head (stale_guard). 1.7.0.
+   has published on the head (stale_guard). 1.7.0. Sole exception: the INTERIM one-time waiver for
+   github.com bernierllc/nevar-api PR 184 (BOOTSTRAP_WAIVER, 1.11.7, expires 2027-01-02, removed after use).
 5. No polling: `sleep` plus a `gh pr checks|view|status` / `gh run view|watch|list` query in
    one command. Use `gh pr checks <n> --watch --fail-fast` in the background instead.
 6. No Codex mention in a posted comment (`gh pr comment`, `gh issue comment`, `gh pr review`,
