@@ -1768,14 +1768,14 @@ def _check(cmd, cwd, notes=None):
         seen, kept = {}, []
         marker = waiver_sha(cmd)
         if marker and waiver_expired():
-            return (f"Blocked: the ask#463 not-green-ok waiver and --admin exception expired after {NOT_GREEN_UNTIL} (UTC). "
-                    "Its retirement is owned by the AEC project manager, PM (tracked on ask#463): drop the marker and merge the "
-                    "plain way, or ask the AEC PM to extend it in a new pr-merge-flow release.")
+            return (f"Blocked: the not-green-ok waiver and --admin exception expired after {NOT_GREEN_UNTIL} (UTC). "
+                    "Its retirement is owned by the waiver's owner, the repo's project manager (PM): drop the marker and merge the "
+                    "plain way, or ask the PM to extend it in a new pr-merge-flow release.")
         doc_marker = doctor_sha(cmd)
         if doc_marker and waiver_expired():
             return (f"Blocked: the doctor-only not-green-ok waiver expired after {NOT_GREEN_UNTIL} (UTC). Its retirement "
-                    "is owned by the AEC project manager, PM (tracked on ask#463): drop the marker and merge the plain way, or "
-                    "ask the AEC PM to extend it in a new pr-merge-flow release.")
+                    "is owned by the waiver's owner, the repo's project manager (PM): drop the marker and merge the plain way, or "
+                    "ask the PM to extend it in a new pr-merge-flow release.")
         why = not_green(ref, repo, d, kept, seen, marker if heads[-1] == marker else None,
                         admin=flag_on(toks, ("--admin",)), doctor=doc_marker if heads[-1] == doc_marker else None)
         if not why and flag_on(toks, ("--admin",)):

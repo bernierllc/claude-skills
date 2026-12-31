@@ -1,7 +1,7 @@
 ---
 name: pr-merge-flow
 description: Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's project manager (PM) (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.
-version: 1.11.13
+version: 1.11.14
 author: Bernier LLC
 ---
 
@@ -256,8 +256,8 @@ a lookup that failed, an earlier attempt that ran steps, no billing annotation):
 pass its normal rule. A waived check that a ruleset requires counts as satisfied; a required check that is missing still blocks.
 
 Each waived check comes back as a `WAIVED billing-failed check …` line in the hook's `additionalContext` on the
-allowed merge (not plain stdout). The PM logs every line on nevar-platform-ops issue 463 and on the ACK log
-(issue 384 there), with the PR, head sha and run id.
+allowed merge (not plain stdout). The PM logs every line on the waiver's tracking issue and on the ACK log,
+with the PR, head sha and run id.
 
 **Temporary `--admin` exception (1.10.0, widened in 1.11.0, ask#463; same marker, only while a window is open):** GitHub's
 `gh pr merge` is refused under a `pull_request`-mode ruleset bypass unless it carries `--admin`. Matt decided
@@ -314,9 +314,7 @@ names that (repo, PR number) at its full head sha, the PR is a `ubicloud_pr` (so
 entry when its head is not `ci/ubicloud-runners`; a `ci/hub-runner-revendor` head is never waived on `main`), and the marker sha, the `--match-head-commit` sha and the live head all
 equal it. Every other rule above is unchanged: the same-repo head, the billing-failure proof, the live ruleset and classic
 protection reads under `--admin`, no `--auto`, one stand-alone merge call, and the 2026-12-31 expiry. A push to the PR
-moves its head, so the entry stops matching until a new release names the new sha. The table holds 15 PRs. 1.11.4 added the 14 held `ci/ubicloud-runners` PRs into main (tools #459, claude-skills #235,
-agency-agents #22, nevar-aec-catalog #36, neverhub #1, brain-trust-mcp #22, communitycenter #2, retrograde #3, aihelp #5,
-rondemo #6, spammer_evidence #18, review-gate-repro14 #7, symmetrical-octo-couscous-demo-repository #1, demo-repository #1),
+moves its head, so the entry stops matching until a new release names the new sha. The table holds 15 PRs. 1.11.4 added the 14 held `ci/ubicloud-runners` PRs into main (the held PRs, one entry each),
 each at its head, per the program manager's ruling work:ubicloud-rollout-finish (nevar-platform-ops issue 479 comment 8055038977,
 quoting Matt: "Let's get the rest of the runners wrapped up, moved over to ubicloud please."). The 1.11.3 entry (1.11.3
 replaced the 1.11.2 entry for #478) is `bernierllc/nevar-platform-ops` #466 at `96f76f49e34a4fcc893654ce198a7b08344842f0`

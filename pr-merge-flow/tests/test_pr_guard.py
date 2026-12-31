@@ -2169,7 +2169,7 @@ try:
     g.NOT_GREEN_UNTIL = D(2000, 1, 1)
     for _cmd in (WAIVE, ADMIN):
         _m = waive([good, bill_gate], cmd=_cmd, rules=OPEN_RULES) if _cmd == ADMIN else waive([good, bill_gate], cmd=_cmd)
-        assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m and "AEC project manager" in _m, _m
+        assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m and "project manager" in _m, _m
     g.NOT_GREEN_MAIN_PRS = {("o/r", 5): HEAD_SHA}  # 1.11.2: a named main-based PR expires with the rest
     _m = waive([good, bill_gate], base="main")
     assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m, _m
