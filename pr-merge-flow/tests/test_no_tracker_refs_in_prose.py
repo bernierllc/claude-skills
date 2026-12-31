@@ -17,9 +17,9 @@ TRACKER_REF = re.compile(r"ask#|\bissues?[ /]#?\d+")
 ALLOWED_MARKER_DATA = (
     re.compile(r"# not-green-ok: ask#463 8013193245 8016600761 <sha>$"),
     re.compile(r'^NOT_GREEN_REASON = "ask#463 8013193245 8016600761"'),
-    # the cited source of a verbatim Matt quote: a comment URL, kept so the quote stays checkable
-    re.compile(r"https://github\.com/bernierllc/nevar-platform-ops/issues/463#issuecomment-\d+"),
 )
+# the cited source of a verbatim Matt or agent quote: a comment URL, kept so the quote stays checkable
+QUOTE_SOURCE_URL = re.compile(r"https://github\.com/bernierllc/nevar-platform-ops/issues/\d+#issuecomment-\d+")
 ALLOWED_QUOTES = ()  # (path, exact line) of any other verbatim quote that must keep a tracker reference
 
 
@@ -27,7 +27,7 @@ def stray_refs():
     found = []
     for path in [SKILL / "SKILL.md", *sorted((SKILL / "scripts").glob("*.py")), *sorted(SKILL.glob("*.json"))]:
         for n, line in enumerate(path.read_text().splitlines(), 1):
-            if not TRACKER_REF.search(line):
+            if not TRACKER_REF.search(QUOTE_SOURCE_URL.sub("", line)):
                 continue
             rel = path.relative_to(SKILL).as_posix()
             if any(p.search(line) for p in ALLOWED_MARKER_DATA) or (rel, line) in ALLOWED_QUOTES:
@@ -50,6 +50,9 @@ class NoTrackerRefsInProse(unittest.TestCase):
         self.assertTrue(TRACKER_REF.search("per ask#463"))
         self.assertTrue(TRACKER_REF.search("nevar-platform-ops issue 479 comment 1"))
         self.assertFalse(any(p.search("log it on ask#463") for p in ALLOWED_MARKER_DATA))
+        url = "https://github.com/bernierllc/nevar-platform-ops/issues/479#issuecomment-1"
+        self.assertFalse(TRACKER_REF.search(QUOTE_SOURCE_URL.sub("", url)))
+        self.assertTrue(TRACKER_REF.search(QUOTE_SOURCE_URL.sub("", url + " and issue 463")))
 
 
 if __name__ == "__main__":

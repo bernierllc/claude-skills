@@ -1063,7 +1063,8 @@ def advisory_path(h, e, required_names):
     return next((p for n, p, ev in ADVISORY_CHECKS if e.get("name") == n and h.prov(e) == (p, ev)), None)
 
 
-# Temporary, narrow waiver for checks that GitHub never started because the account's billing failed (the billing waiver). Matt approved it for the ci/ubicloud-runners PR of each repo (comment 8013193245, decision 8016600761
+# Temporary, narrow waiver for checks that GitHub never started because the account's billing failed (the billing waiver).
+# Matt approved it for the ci/ubicloud-runners PR of each repo (comment 8013193245, decision 8016600761
 # "A is my decision."; widened by comment 8019777559, "You have my approval to do the needful to get this working, then
 # to get it secure. Do what you need to do.", read by Platform Ops and the program manager (PgM) as the same scoped procedure for
 # the remaining repos' ci/ubicloud-runners PRs into staging). 1.11.0 replaces the per-PR table with a pattern: a PR
@@ -1077,7 +1078,7 @@ NOT_GREEN_ORG = "bernierllc"
 NOT_GREEN_BRANCH = "ci/ubicloud-runners"
 NOT_GREEN_EXTRA_PRS = frozenset({("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2")})  # (repo, PR number, head branch)
 # 1.11.5: head branches covered on a NOT_GREEN_BASE (staging) base only, never main. Basis: the program manager's ruling
-# work:hub-runner-revendor in recorded comment 8059504641 item 2, which reads Matt's "You are approved
+# work:hub-runner-revendor at https://github.com/bernierllc/nevar-platform-ops/issues/479#issuecomment-8059504641 item 2, which reads Matt's "You are approved
 # to do what you need to do to get the repos working on ubicloud" and "roll this out to all the repos" as covering the
 # hub-runner re-vendor PRs; the ruling logs that reading as owed to Matt, so it is not his naming of this branch.
 NOT_GREEN_STAGING_BRANCHES = frozenset({"ci/hub-runner-revendor"})
@@ -1086,11 +1087,11 @@ NOT_GREEN_UNTIL = datetime.date(2026, 12, 31)  # last UTC day the waiver and the
 # pattern above, so it is covered only when (repo, PR number) is a key here and its live head equals the value.
 # 1.11.3: the one entry is nevar-platform-ops #466 (ci/ubicloud-runners into main, which carries the review-gate 5.4.1
 # re-vendor that main needs before any agent merge there passes review-gate's vendored-skill check). Basis: the program
-# manager's recorded ruling (comment 8050713584), quoting Matt on #478: "For #478, the nevar service
+# manager's recorded ruling (https://github.com/bernierllc/nevar-platform-ops/issues/384#issuecomment-8050713584), quoting Matt on #478: "For #478, the nevar service
 # template - we are a go on moving that forward. Do the needful to keep that moving forward." (her reading: the prerequisite
 # is the needful). #478 itself is no longer named: after #466 lands it syncs main and merges on green checks, no marker.
 # 1.11.4: the 14 held main-based ci/ubicloud-runners PRs, each at its head as of 2026-12-25 03:48Z. Basis: the program manager's
-# ruling work:ubicloud-rollout-finish in recorded comment 8055038977, quoting Matt: "Let's get the
+# ruling work:ubicloud-rollout-finish at https://github.com/bernierllc/nevar-platform-ops/issues/479#issuecomment-8055038977, quoting Matt: "Let's get the
 # rest of the runners wrapped up, moved over to ubicloud please." Every other main-based PR stays out until a ruling names
 # it. A head that moves needs a new entry, so a push can never ride an old one.
 NOT_GREEN_MAIN_PRS = {  # (repo, PR number) -> full 40-hex head sha

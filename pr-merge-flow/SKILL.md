@@ -315,11 +315,12 @@ entry when its head is not `ci/ubicloud-runners`; a `ci/hub-runner-revendor` hea
 equal it. Every other rule above is unchanged: the same-repo head, the billing-failure proof, the live ruleset and classic
 protection reads under `--admin`, no `--auto`, one stand-alone merge call, and the 2026-12-31 expiry. A push to the PR
 moves its head, so the entry stops matching until a new release names the new sha. The table holds 15 PRs. 1.11.4 added the 14 held `ci/ubicloud-runners` PRs into main (the held PRs, one entry each),
-each at its head, per the program manager's ruling work:ubicloud-rollout-finish (recorded comment 8055038977,
+each at its head, per the program manager's ruling work:ubicloud-rollout-finish (https://github.com/bernierllc/nevar-platform-ops/issues/479#issuecomment-8055038977,
 quoting Matt: "Let's get the rest of the runners wrapped up, moved over to ubicloud please."). The 1.11.3 entry (1.11.3
 replaced the 1.11.2 entry for #478) is `bernierllc/nevar-platform-ops` #466 at `96f76f49e34a4fcc893654ce198a7b08344842f0`
 (head branch `ci/ubicloud-runners`, which carries the review-gate 5.4.1 re-vendor that main needs before any agent merge
-there passes review-gate's vendored-skill check), named in the program manager's recorded ruling (comment 8050713584), which quotes Matt on #478: "For #478, the nevar service template - we are a go on moving that
+there passes review-gate's vendored-skill check), named in the program manager's recorded ruling (https://github.com/bernierllc/nevar-platform-ops/issues/384#issuecomment-8050713584), which quotes Matt on #478:
+"For #478, the nevar service template - we are a go on moving that
 forward. Do the needful to keep that moving forward." #478 itself is not named: after #466 lands it syncs main and
 merges on green checks with no marker. The marker's reason text is unchanged, so a PM's existing marker still works; the
 Matt-words source is that comment, recorded here and in the guard source, not in the marker. Every other main-based PR
@@ -331,7 +332,7 @@ Staging-only head branch (1.11.5): `NOT_GREEN_STAGING_BRANCHES` adds head branch
 `staging` base only. A PR with that head into `main` is never waived, even if `NOT_GREEN_MAIN_PRS` named it. Every other
 rule is unchanged: same-repo head, the billing-failure proof, exactly one ruleset on staging under `--admin`, the marker
 sha equal to the live head, no `--auto`, and the 2026-12-31 expiry. Basis: the program manager's ruling work:hub-runner-revendor
-(recorded comment 8059504641), which reads Matt's "You are approved to do what you need to do to get the
+(https://github.com/bernierllc/nevar-platform-ops/issues/479#issuecomment-8059504641), which reads Matt's "You are approved to do what you need to do to get the
 repos working on ubicloud" and "roll this out to all the repos" as covering these PRs and logs that reading as owed to
 Matt; the branch is not named in Matt's own words. The branch match is exact: `-v2`, a prefix, a suffix, a case change and
 another org are all refused.
