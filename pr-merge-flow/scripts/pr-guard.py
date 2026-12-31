@@ -23,8 +23,7 @@ text is what the agent sees.
    check SUCCESS/SKIPPED/NEUTRAL (PR #325 merged on a CANCELLED check). Fails closed.
    A merge commit into main (`--merge`, a promotion) also needs the pinned head to be the head of no other
    open PR, and check-guard-freshness.py must exit 0 for it on every such merge, whether or not the checks App
-   has published on the head (stale_guard). 1.7.0. Sole exception: the INTERIM one-time waiver for
-   github.com bernierllc/nevar-api PR 184 (BOOTSTRAP_WAIVER, 1.11.7, expires 2027-01-02, removed after use).
+   has published on the head (stale_guard). 1.7.0.
 5. No polling: `sleep` plus a `gh pr checks|view|status` / `gh run view|watch|list` query in
    one command. Use `gh pr checks <n> --watch --fail-fast` in the background instead.
 6. No Codex mention in a posted comment (`gh pr comment`, `gh issue comment`, `gh pr review`,
@@ -1398,32 +1397,6 @@ FRESHNESS_SCRIPT = Path(__file__).with_name("check-guard-freshness.py")
 FRESH_BUDGET_S = 20  # the open-PR lookup plus the script's two paginated listings, under hooks.json's timeout_ms
 
 
-# INTERIM one-time guard bootstrap, Matt's M4 approval (relayed by Program Cop · nevar.io, nevar-platform-ops#549):
-# bernierllc/nevar-api PR 184 promotes the App-publisher guard to main, so the guard run that would publish its App
-# check only exists once 184 is on main. Waives ONLY the freshness script's exit 1 with the "no App check of its own"
-# reason, for that repo and PR number (never a SHA: nevar-api tracks this file, so no SHA can name the final head),
-# and only before the expiry. Every other check in stale_guard still runs. Removed in the PR right after the merge.
-BOOTSTRAP_WAIVER = ("bernierllc/nevar-api", 184, datetime.datetime(2027, 1, 2, tzinfo=datetime.timezone.utc))
-BOOTSTRAP_HOST = "github.com"
-# The freshness script's own sentence (check-guard-freshness.py), anchored so no other diagnostic can carry it.
-BOOTSTRAP_REASON = ("::error::guard check not fresh for PR #{number} at {sha}: "
-                    "latest guard attempt {attempt} has no App check of its own (an older success does not count)")
-BOOTSTRAP_ATTEMPT = re.compile(r"\d+-\d+")
-
-
-def bootstrap_waived(host, repo, number, sha, detail):
-    """True only for the one waived host + repo + PR, when the WHOLE diagnostic is the one freshness sentence for
-    this PR and pinned head, before the expiry. It follows the PR's live head (no SHA can be named, see above);
-    the merge's --match-head-commit pin and every other check still apply to whatever head that is."""
-    w_repo, w_number, w_expiry = BOOTSTRAP_WAIVER
-    prefix, suffix = BOOTSTRAP_REASON.split("{attempt}")
-    prefix, suffix = prefix.format(number=number, sha=sha), suffix
-    return (host == BOOTSTRAP_HOST and repo == w_repo and number == w_number
-            and detail.startswith(prefix) and detail.endswith(suffix)
-            and BOOTSTRAP_ATTEMPT.fullmatch(detail[len(prefix):len(detail) - len(suffix)]) is not None
-            and datetime.datetime.now(datetime.timezone.utc) < w_expiry)
-
-
 def stale_guard(h, sha):
     """'' when a merge commit into main may go ahead, else why not. Runs right before the merge, on the pinned head,
     every time (no cached verdict). Two checks, in the plan's order:
@@ -1459,8 +1432,6 @@ def stale_guard(h, sha):
     except (OSError, subprocess.SubprocessError) as e:
         return f"the freshness check could not run ({e}); try again"
     detail = (out.stderr or out.stdout).strip() or f"exit {out.returncode}"
-    if out.returncode == 1 and bootstrap_waived(m.group(1), m.group(2), number, sha, detail):
-        return ""
     if out.returncode == 1:
         return f"the guard check is not fresh ({detail}). Re-run the guard job on PR #{number}, then merge"
     if out.returncode:

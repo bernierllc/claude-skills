@@ -1419,57 +1419,13 @@ res, runs, _ = promo(rollup=ok, fresh=_R(1, "", "no App check"))
 assert "is not fresh" in res and len(runs) == 1, res
 res, runs, paths = promo(rollup=ok)
 assert res is None and len(runs) == 1 and not any("check-suites" in x for x in paths), (res, paths)
-# INTERIM one-time bootstrap for nevar-api PR 184 (M4): waives only exit 1 "has no App check of its own", for that
-# repo + PR, before the expiry. The harness PR is o/r#5, so the waiver is pointed at it for the allow case.
+# The one-time nevar-api PR 184 waiver (1.11.7, M4) is gone: no waiver surface in the module, and the exact sentence
+# it used to waive is refused like any other not-fresh verdict, even in the waived repo's shape.
+assert not [n for n in dir(g) if n.startswith("BOOTSTRAP") or n == "bootstrap_waived"], dir(g)
 _NO_APP = _R(1, "", f"::error::guard check not fresh for PR #5 at {HEAD_SHA}: latest guard attempt 9-2 has no App "
                     "check of its own (an older success does not count)")
-_NO_ID = _R(1, "", f"::error::guard check not fresh for PR #5 at {HEAD_SHA}: latest guard run has no usable id/attempt "
-                   "('x has no App check of its own (an older success does not count)')")
-_future = g.datetime.datetime(2999, 1, 1, tzinfo=g.datetime.timezone.utc)
-_past = g.datetime.datetime(2000, 1, 1, tzinfo=g.datetime.timezone.utc)
-assert g.BOOTSTRAP_WAIVER[:2] == ("bernierllc/nevar-api", 184), g.BOOTSTRAP_WAIVER
-assert g.BOOTSTRAP_WAIVER[2] == g.datetime.datetime(2027, 1, 2, tzinfo=g.datetime.timezone.utc) and g.BOOTSTRAP_HOST == "github.com"
-assert "is not fresh" in promo(fresh=_NO_APP)[0]  # the shipped waiver names another repo + PR: o/r#5 is refused
-_shipped = g.BOOTSTRAP_WAIVER
-try:
-    g.BOOTSTRAP_WAIVER = ("o/r", 5, _future)
-    res, runs, _ = promo(fresh=_NO_APP)
-    assert res is None and len(runs) == 1, res  # the one waived case
-    assert "is not fresh" in promo(fresh=_R(1, "", "stale: a failed App check"))[0]  # another freshness reason
-    assert "could not be evaluated" in promo(fresh=_R(2, "", "has no App check of its own"))[0]  # exit 2 never waived
-    assert "open PRs with head" in promo(pulls=[{"number": 5, "state": "open", "head": {"sha": HEAD_SHA}},
-                                                {"number": 7, "state": "open", "head": {"sha": HEAD_SHA}}],
-                                         fresh=_NO_APP)[0]  # shared head still refuses
-    assert "is not PR #5's head" in promo("gh pr merge 5 --merge --match-head-commit " + "b" * 40, fresh=_NO_APP)[0]
-    assert "is not fresh" in promo(fresh=_NO_ID)[0]  # the phrase inside another diagnostic never waives
-    _exact = _NO_APP.stderr
-    assert "could not be evaluated" in promo(fresh=_R(2, "", _exact))[0]  # exit 2 with the exact sentence
-    assert "is not fresh" in promo(fresh=_R(1, "", _exact + "\n::error::guard check not fresh for PR #5 at "
-                                           + HEAD_SHA + ": latest guard attempt 9-2 App check is completed/failure"))[0]
-    assert "is not fresh" in promo(fresh=_R(1, "", "::warning::x\n" + _exact))[0]  # extra line, still refused
-    assert "is not fresh" in promo(fresh=_R(1, "", _exact + "\n" + _exact))[0]  # prefix+suffix match, attempt id is not
-    assert "is not fresh" in promo(fresh=_R(1, "", _exact.replace("PR #5", "PR #1")))[0]  # another PR named
-    assert "is not fresh" in promo(fresh=_R(1, "", _exact.replace(HEAD_SHA, "c" * 40)))[0]  # another head named
-    _host, g.BOOTSTRAP_HOST = g.BOOTSTRAP_HOST, "ghe.example.com"
-    try:
-        assert "is not fresh" in promo(fresh=_NO_APP)[0]  # another host (the harness runs on github.com)
-    finally:
-        g.BOOTSTRAP_HOST = _host
-    g.BOOTSTRAP_WAIVER = ("o/other", 5, _future)
-    assert "is not fresh" in promo(fresh=_NO_APP)[0]  # another repo
-    g.BOOTSTRAP_WAIVER = ("o/r", 6, _future)
-    assert "is not fresh" in promo(fresh=_NO_APP)[0]  # another PR number
-    g.BOOTSTRAP_WAIVER = ("o/r", 5, _past)
-    assert "is not fresh" in promo(fresh=_NO_APP)[0]  # expired
-    g.BOOTSTRAP_WAIVER = ("o/r", 5, _future)
-    _vendored, g.FRESHNESS_SCRIPT = g.FRESHNESS_SCRIPT, _fresh_dir / "absent.py"
-    try:
-        assert "is not vendored" in promo(fresh=_NO_APP)[0]  # missing script never waived
-    finally:
-        g.FRESHNESS_SCRIPT = _vendored
-finally:
-    g.BOOTSTRAP_WAIVER = _shipped
-assert "is not fresh" in promo(fresh=_NO_APP)[0]
+res, runs, _ = promo(fresh=_NO_APP)
+assert "is not fresh" in res and len(runs) == 1, res
 # The script is not vendored: refuse every promotion, App check or not.
 _vendored, g.FRESHNESS_SCRIPT = g.FRESHNESS_SCRIPT, _fresh_dir / "absent.py"
 try:
