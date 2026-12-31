@@ -1,6 +1,6 @@
 {
   "$schema": "https://bernierllc.com/schemas/hooks/v1.json",
-  "version": "1.11.10",
+  "version": "1.11.11",
   "hooks": [
     {
       "id": "pmf-pr-guard",

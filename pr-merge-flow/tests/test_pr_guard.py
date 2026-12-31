@@ -1420,18 +1420,18 @@ assert "is not fresh" in res and len(runs) == 1, res
 res, runs, paths = promo(rollup=ok)
 assert res is None and len(runs) == 1 and not any("check-suites" in x for x in paths), (res, paths)
 # No repo or PR is exempt from freshness: the freshness script's "no App check of its own" verdict is refused for
-# the harness PR and for bernierllc/nevar-api#184 itself (the PR a past one-time exception named), checked on the
-# real stale_guard so a re-added exception keyed on any name fails here.
+# the harness PR and for a second repo and PR number alike (a past one-time exception was keyed on one repo's PR),
+# checked on the real stale_guard so a re-added exception keyed on any name fails here.
 _NO_APP = _R(1, "", f"::error::guard check not fresh for PR #5 at {HEAD_SHA}: latest guard attempt 9-2 has no App "
                     "check of its own (an older success does not count)")
 res, runs, _ = promo(fresh=_NO_APP)
 assert "is not fresh" in res and len(runs) == 1, res
 _api0, _run0 = g._api, g.subprocess.run
 try:
-    g._api = lambda *a, **k: ([184], "")
-    g.subprocess.run = lambda *a, **k: _R(1, "", _NO_APP.stderr.replace("PR #5", "PR #184"))
+    g._api = lambda *a, **k: ([42], "")
+    g.subprocess.run = lambda *a, **k: _R(1, "", _NO_APP.stderr.replace("PR #5", "PR #42"))
     _h = __import__("types").SimpleNamespace(sha=HEAD_SHA, cwd=_fresh_dir,
-                                 view={"number": 184, "url": "https://github.com/bernierllc/nevar-api/pull/184"})
+                                 view={"number": 42, "url": "https://github.com/my-org/my-repo/pull/42"})
     assert "is not fresh" in g.stale_guard(_h, HEAD_SHA)
 finally:
     g._api, g.subprocess.run = _api0, _run0
