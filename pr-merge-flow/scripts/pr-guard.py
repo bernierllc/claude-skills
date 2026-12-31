@@ -1175,7 +1175,7 @@ def billing_failure(h, e):
 # Temporary doctor-only waiver (1.11.1), a second path apart from the ask#463 one above and never combined with it. Matt
 # answered "Yes, doctor only (Recommended)" to: "Allow a not-green waiver for ONE check only: the hosted, non-required
 # review-gate `doctor` check, which is red on the GitHub Actions billing stop? No --admin, no other red check waived, the
-# repo's project manager (PM) merges with --match-head-commit, and only for these PRs at their shas: nevar-mail #1430 (89fc888e),
+# repo's traffic cop merges with --match-head-commit, and only for these PRs at their shas: nevar-mail #1430 (89fc888e),
 # #1379 (b67d082d), #1382 (3d199af4); nevar-api #131 (96a53682); and later nevar-validator #8 and nevar.io #410 once
 # their repinned heads are green." (Platform Ops thread, relayed by the program manager (PgM); thread
 # t3-thread://v2/1c0b8f40-397d-471a-b754-95f25be35d88/mcp:launch:9eebc4ffcf9961cdfeab6912a664bdc48360b24a2470245f26c5ac7715e3e09b).

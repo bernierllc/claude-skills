@@ -1,7 +1,7 @@
 ---
 name: pr-merge-flow
 description: Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's project manager (PM) (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.
-version: 1.11.9
+version: 1.11.10
 author: Bernier LLC
 ---
 
@@ -355,7 +355,7 @@ review-gate `doctor` check is red on the GitHub Actions billing stop and is not 
 `.github/required-checks.json` requires every check green, so a red `doctor` blocks the merge. Matt's answer, relayed by the program manager (PgM)
 and not read by the AEC PM: "Yes, doctor only (Recommended)", to "Allow a not-green waiver for ONE check only: the
 hosted, non-required review-gate `doctor` check, which is red on the GitHub Actions billing stop? No --admin, no other
-red check waived, the repo's project manager (PM) merges with --match-head-commit, and only for these PRs at their shas".
+red check waived, the repo's traffic cop merges with --match-head-commit, and only for these PRs at their shas".
 Thread: [Platform Ops Agent](t3-thread://v2/1c0b8f40-397d-471a-b754-95f25be35d88/mcp:launch:9eebc4ffcf9961cdfeab6912a664bdc48360b24a2470245f26c5ac7715e3e09b).
 The marker goes in a comment (its own line or trailing) of the one stand-alone merge call:
 

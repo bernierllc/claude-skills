@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-31T08:49:35.074367+00:00",
+  "generatedAt": "2026-12-31T09:03:47.299830+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.1.2",
@@ -209,10 +209,10 @@
       "contentDigest": "sha256:879ae3b28761477e42c74d672af0072b2aa6a2fa8fc0d41c5b284eb97cde9417"
     },
     "pr-merge-flow": {
-      "version": "1.11.9",
+      "version": "1.11.10",
       "description": "Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's project manager (PM) (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:0392128b7cd741ff7c0b2a83041f9f4519e17070800d3ce25844e86500c35983"
+      "contentDigest": "sha256:c25613ce6f487045922eb25d67979ecffe3f8a54b670e6c2302dd757686baa29"
     },
     "prompter": {
       "version": "1.6.0",
