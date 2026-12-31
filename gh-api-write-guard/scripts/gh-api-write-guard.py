@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
 """PreToolUse guard: block an agent's `gh api` writes to GitHub objects an authorized human administrator owns.
 
-Blocks any non-GET/HEAD `gh api` call whose path is one of:
+When the hook can read the call, blocks a non-GET/HEAD `gh api` call whose path is one of:
   repos/<o>/<r>/environments/<name>[/...]      (except PUT/DELETE of .../secrets/<NAME>)
   repos/<o>/<r>/rulesets[/...]
   repos/<o>/<r>/branches/<b>/protection[/...]
-  orgs/...                                     (all org objects, rulesets included)
+  orgs/... and organizations/<id>/...          (every path under these roots, rulesets included)
+  enterprises/...                              (every path under this root, rulesets included)
+(Other organization and enterprise roots, teams/, scim/, admin/ and enterprise/, are not protected.)
 plus `gh api graphql` mutations naming branch protection, rulesets or environments, a repository PATCH that sets
-`default_branch` (or whose body cannot be inspected), and `gh repo edit --default-branch`. Direct `curl` and `wget`
-writes are refused for the same objects: any write to a ruleset path, a GraphQL mutation or opaque GraphQL body,
-and a repository write that sets `default_branch` or has a body the hook cannot read.
+`default_branch` (or whose body cannot be inspected), and `gh repo edit --default-branch`. When the hook can
+read the call, direct `curl` and `wget` writes are refused for the same objects: any write to a ruleset path, a
+GraphQL mutation or opaque GraphQL body, and a repository write that sets `default_branch` or has a body the hook
+cannot read. When the hook can read the call, a `gh alias` definition that could later make a protected write is
+refused when it is set. SKILL.md "Known limits" says what gets past.
 
-An agent can never change or delete an existing ruleset: PUT, PATCH and DELETE are refused through gh api, curl and
-wget, whatever else is on the line. The one write that can pass is CREATING a ruleset, and it is OFF BY DEFAULT: it
+PUT, PATCH and DELETE of an existing ruleset are refused through gh api, curl and wget when the hook can read the
+call (see "Known limits"). The one such write it allows by design is CREATING a ruleset, and it is OFF BY DEFAULT: it
 needs an installation file (see CONFIG_PATH and the skill's SKILL.md) holding five values (secret-store project,
-secret-store config, repository owner, ask repository, authority key). Without that file every create is refused.
+secret-store config, repository owner, ask repository, authority key). Without that file the hook allows no create that it reads (SKILL.md
+"Known limits" says what it does not read).
 With it, a create is allowed only in exactly this single-command shape:
 
   doppler run --only-secrets GH_TOKEN -p <project> -c <config> -- gh api -X POST repos/<owner>/<repo>/rulesets --input <file>  # ask: <issue URL>
@@ -29,11 +34,14 @@ above it), never from PATH.
 
 Threat model: the hook lexes the line the way bash does (see lex): operators count only when unquoted, redirections are
 removed, and every word records whether run-time expansion can change it (dynamic) or split it into more words
-(split). Decisions use those roles, never regexes over the text, so a quoted ';' or a body value reading '-X GET' is
-just data. A write whose endpoint is built at run time or is not canonical (%-encoded, dot segments, //) is blocked;
-so is a split word near a protected path, a gh subcommand built at run time, and xargs/eval/exec/source near `api`.
+(split). On a line it can lex, command decisions use those roles, so a quoted ';' or a body value reading '-X GET' is just
+data. Regexes over the text also decide: curl and wget hosts and protected paths, xargs/eval/exec/source near
+`api`, a line it cannot lex, a heredoc near a protected api path, an expansion cap and a crash of the hook. When it
+can read the call, it blocks a write whose endpoint is built at run time or is not canonical (%-encoded, dot
+segments, //), a split word near a protected path, a gh subcommand built at run time, and xargs/eval/exec/source
+near `api`.
 
-Scope: this guard catches honest and accidental protected writes only. Obfuscated spellings (ANSI-C quoting,
+Scope: this guard is aimed at honest and accidental protected writes only, and some get past (SKILL.md "Known limits"). Obfuscated spellings (ANSI-C quoting,
 ${IFS} standing in for whitespace, commands built at run time, a script or another client holding a credential with
 administration rights) are OUT OF SCOPE: the real control there is credential permissions. A text parser over shell
 input is not an access control; the hook is a guard rail for the agent's own shell.
@@ -51,7 +59,7 @@ import sys
 import time
 from urllib.parse import unquote
 
-HOOK_VERSION = "1.0.1"
+HOOK_VERSION = "1.1.0"
 
 VALUE_FLAGS = {"-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "--input",
                "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"}
@@ -62,13 +70,14 @@ PROTECTED = [
     (re.compile(r"^repos/[^/]+/[^/]+/environments/[^/]+(/.*)?$", re.I), "a deployment environment"),
     (re.compile(r"^repos/[^/]+/[^/]+/rulesets(/.*)?$", re.I), "a repository ruleset"),
     (re.compile(r"^repos/[^/]+/[^/]+/branches/.+/protection(/.*)?$", re.I), "branch protection"),
-    (re.compile(r"^orgs(/.*)?$", re.I), "an organization object"),
+    (re.compile(r"^(orgs|organizations)(/.*)?$", re.I), "an organization object"),
+    (re.compile(r"^enterprises(/.*)?$", re.I), "an enterprise object"),
 ]  # case-insensitive: a server that folds the case of a fixed segment must not get past the guard (GAWG-23)
 RULESET_COLLECTION = re.compile(r"^repos/([^/]+)/([^/]+)/rulesets$", re.I)
 REPO_ROOT = re.compile(r"^repos/[^/]+/[^/]+$", re.I)
 ENV_SECRET = re.compile(r"^repos/[^/]+/[^/]+/environments/[^/]+/secrets/[^/]+$", re.I)
 INDIRECT_ALWAYS = re.compile(r"(^|[\s;&|(])(\S*/)?(xargs|parallel|eval|exec|source|-exec|-execdir)(?=[\s<>|;&()]|$)")
-PROTECTED_HINT = re.compile(r"(?i)rulesets|environments|/protection|\borgs\b|graphql|default_branch|default-branch")
+PROTECTED_HINT = re.compile(r"(?i)rulesets|environments|/protection|\borgs\b|\borganizations/|\benterprises/|graphql|default_branch|default-branch")
 # Programs that only read: an indirect-exec word among their own arguments is data (a grep pattern, a file name), not a
 # command to run. Nothing else gets this allowance, so every other command keeps the strict check.
 READ_ONLY_EXES = frozenset(
@@ -77,7 +86,7 @@ READ_ONLY_EXES = frozenset(
 )  # exact spellings only: a project-local ./tools/grep is not a reader
 HEREDOC = re.compile(r"<<(?!<)")  # << or <<-, not the <<< here-string
 POSITIONAL = re.compile(r"\$\{?[@*0-9#]")
-GH_HINT = re.compile(r"(?i)\bapi\b|\bgh\b|rulesets|environments|/protection|\borgs/|graphql")
+GH_HINT = re.compile(r"(?i)\bapi\b|\bgh\b|rulesets|environments|/protection|\borgs/|\borganizations/|\benterprises/|graphql")
 BARE_GH = ("gh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh")  # names that mean gh when judging whether args are data
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 NON_CANONICAL = re.compile(r"%|//|#|(^|/)\.\.?(/|$)")  # gh drops a #fragment before sending, so it would hide the path (GAWG-16)
@@ -321,8 +330,10 @@ def words_of(command):
 
 def normalize(path):
     path = re.sub(r"^https?://[^/]+/", "", path)
-    path = path.split("?", 1)[0]
-    return path.lstrip("/").rstrip("/")
+    path = path.split("?", 1)[0].lstrip("/")
+    # GitHub Enterprise serves REST under api/v3/ and GraphQL at api/graphql. A doubled slash is left for NON_CANONICAL.
+    path = re.sub(r"(?i)^api/(?:v3/(?!/)|(?=graphql/?$))", "", path)
+    return path.rstrip("/")
 
 
 SHORT_VALUE = set("XfFHqtp")  # gh api shorthands that take a value
@@ -594,7 +605,7 @@ def resolve_binary(configured, system):
 
 def load_config():
     """-> (config dict, None) or (None, reason). Off by default: a missing, untrusted, unreadable or malformed
-    installation file refuses every create."""
+    installation file means no create the hook reads is allowed."""
     if not os.path.isfile(CONFIG_PATH):
         return None, f"no installation file at {CONFIG_PATH}; ruleset creation is off"
     why = untrusted_reason(CONFIG_PATH)
@@ -773,7 +784,16 @@ def _only_readers(cmds, subs, cmd):
         (ws := words_of(c)) and not any(w.dynamic for w in ws) and str(ws[0]) in READ_ONLY_EXES for c in cmds)
 
 
-def violations(cmd, depth=0):
+def violations(cmd, depth=0, defined=False, env=None):
+    if depth == 0:
+        _capped.clear()
+    found = _violations(cmd, depth, defined, env)
+    if depth == 0 and _capped and GH_HINT.search(cmd):
+        found.append("this line's variables are too many or too long to expand in full; write the literal command")
+    return found
+
+
+def _violations(cmd, depth, defined, env):
     if depth > 5:
         return ["shell nesting too deep to inspect"]
     flat = _flat(cmd)
@@ -785,13 +805,23 @@ def violations(cmd, depth=0):
                 "write the body to a file and run the literal command"]
     try:
         items, subs = lex(cmd)
-    except ValueError as e:  # bash cannot run most of these either; fail closed only near a protected write
+    except ValueError as e:  # bash can run some of these (`D=${1:-$(pwd)}`), so refuse the protected shapes
         # a curl/wget aimed at a repository or GraphQL URL is protected too (GAWG-07)
         client = re.search(r"\b(curl|wget)\b", flat) and re.search(r"repos/|graphql|rulesets", flat)
         if near or client:
             return [f"a gh api or curl/wget call near a protected path cannot be parsed ({e}); run the literal command alone"]
+        # an alias definition or repo edit on an unparsable line would otherwise run unjudged
+        # No `gh` requirement: the program name can be computed (`$g alias set`).
+        if re.search(r"\balias\b|\brepo\s+edit\b", flat):
+            return [f"a line with alias or repo edit cannot be parsed ({e}); run the literal command alone"]
         return []
     cmds = commands(items)
+    all_cmds = cmds + [c for body in subs for c in commands(body)]
+    # a line that defines a function can redefine gh, so gh's arguments are no longer known to be data
+    defines = defined or any(isinstance(a, Op) and isinstance(b, Op) and a == "(" and b == ")"
+                             for a, b in zip(items, items[1:])) \
+        or any(words_of(c)[:1] == ["function"] for c in all_cmds)
+    env = _assigned(all_cmds, env or {})
     # Only the submitted line can earn the exemption: a nested body is judged without the context (an earlier
     # function definition, say) that could change what its words run, so it stays strict (round 5 P1).
     readers_only = depth == 0 and _only_readers(cmds, subs, cmd)
@@ -800,10 +830,10 @@ def violations(cmd, depth=0):
     single = len(cmds) == 1 and not subs  # allowance: the gh api call is the whole line
     found = []
     for c in cmds:
-        found += check_command(c, depth, single, readers_only)
+        found += check_command(c, depth, single, readers_only, defines, env)
     for body in subs:  # a substitution runs too; its output only ever reaches the line as a dynamic word
         for c in commands(body):
-            found += check_command(c, depth + 1, False)
+            found += check_command(c, depth + 1, False, defines=defines, env=env)
     return found
 
 
@@ -863,7 +893,7 @@ def _decoded(s):
 
 
 def _api_shaped(p):
-    return re.match(r"(?i)/(?:api|repos|orgs|repositories)/", p) is not None or re.search(r"(?i)/branches/|graphql", p) is not None
+    return re.match(r"(?i)/(?:api|repos|orgs|organizations|enterprises|repositories)/", p) is not None or re.search(r"(?i)/branches/|graphql", p) is not None
 
 
 CLIENT_URL_SCHEME = re.compile(r"[A-Za-z][\w+.-]*://")
@@ -930,7 +960,7 @@ def _client_url_odd(w):
     decoded = _decoded(path)  # shapes are read after decoding, so %61pi/%72epos count (GAWG-56)
     api_shaped = _api_shaped(path) or _api_shaped(decoded)
     # a dotless bare word may be a file path, so it is judged only when it shows an API shape once decoded (GAWG-46, 48, 53, 58)
-    if not strong and not (api_shaped or re.search(r"(?i)/(?:repos|orgs|repositories)/", decoded)):
+    if not strong and not (api_shaped or re.search(r"(?i)/(?:repos|orgs|organizations|enterprises|repositories)/", decoded)):
         return False
     return (not host.isascii() or re.search(r"[%\[\]{}]|//", path) is not None
             or re.search(r"(?:^|/)\.\.?(?:/|$)", path) is not None
@@ -997,13 +1027,127 @@ def client_write_refusals(words):
     return []
 
 
+def _may_be_gh(w):
+    """gh by name, or a program name computed at run time, which could be gh."""
+    return w.dynamic or os.path.basename(w) == "gh"
+
+
 def repo_edit_default_branch(words):
-    """`gh repo edit ... --default-branch` anywhere in the words (gh found by name, never through a wrapper's data)."""
+    """`gh repo edit ... --default-branch` anywhere in the words (gh by name or computed, never through a wrapper's data)."""
     for k, w in enumerate(words):
-        if not w.dynamic and os.path.basename(w) == "gh" and words[k + 1:k + 3] == ["repo", "edit"]:
+        sub = words[k + 1:k + 3]
+        if _may_be_gh(w) and len(sub) == 2 and all(a.dynamic or a == b for a, b in zip(sub, ("repo", "edit"))):
             if any(a == "--default-branch" or a.startswith("--default-branch=") for a in words[k + 3:]):
                 return True
     return False
+
+
+REPO_EDIT_TEXT_FLAGS = ("--description", "-d", "--homepage", "-h", "--visibility", "--add-topic", "--remove-topic")
+
+
+def repo_edit_computed(words):
+    """A `gh repo edit` argument computed at run time could be --default-branch; only the quoted value of a text flag
+    is known to stay a value."""
+    for k, w in enumerate(words):
+        if _may_be_gh(w) and words[k + 1:k + 3] == ["repo", "edit"]:
+            rest = words[k + 3:]
+            if any(a.dynamic and (a.split or j == 0 or rest[j - 1] not in REPO_EDIT_TEXT_FLAGS)
+                   and not (re.match(r"--[a-z-]+=", a) and not a.split) for j, a in enumerate(rest)):
+                return True
+    return False
+
+
+def shell_text(words, env):
+    """The text a quoted variable hands to `eval` or `sh -c`, with the line's assignments filled in."""
+    for k, w in enumerate(words):
+        if w == "eval":
+            text = words[k + 1:]
+        elif os.path.basename(w) in ("sh", "bash", "zsh", "dash", "ksh"):
+            j = next((j for j in range(k + 1, len(words)) if re.fullmatch(r"-[a-z]*c[a-z]*", words[j])), None)
+            text = [] if j is None else [a for a in words[j + 1:] if a != "--"][:1]
+        else:
+            continue
+        if any(a.dynamic for a in text):
+            return _fill(" ".join(text), env)
+    return []
+
+
+def alias_refusal(words):
+    """gh stores an alias and runs it later under a name the guard never sees, so what it can expand to is judged here:
+    no import, no shell form, and nothing that is or can be completed into an api call or a repo edit."""
+    for k, w in enumerate(words):
+        group, verb = words[k + 1:k + 2], words[k + 2:k + 3]
+        if not _may_be_gh(w) or not group or not (group[0] == "alias" or group[0].dynamic):
+            continue
+        if group[0].dynamic:  # `gh "$a" set`; with both words computed, only a `set` that names api or repo
+            if verb != ["set"] or w.dynamic and not {"api", "repo"} & set(" ".join(words[k + 3:]).split()):
+                continue
+        if verb and verb[0].dynamic:
+            return "a gh alias command built at run time cannot be inspected"
+        if verb == ["import"]:
+            return "gh alias import (the imported aliases cannot be inspected)"
+        if verb != ["set"]:
+            continue
+        rest = words[k + 3:]
+        pos = [a for a in rest if a not in ("-s", "--shell", "--clobber", "--")]
+        if len(pos) != 2 or any(a.dynamic for a in rest) or pos[1] == "-":
+            return "a gh alias whose expansion cannot be read"
+        body = _flat(pos[1]).split()
+        if "-s" in rest or "--shell" in rest or (body and body[0].startswith("!")):
+            return "a shell gh alias (run the command directly)"
+        if "api" in body or "alias" in body or "$" in pos[1] \
+                or ("repo" in body and (body[-1] == "repo" or "edit" in body)):
+            return "a gh alias that can expand to an api call or a repo edit (run the command directly)"
+    return None
+
+
+VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+MAX_READINGS = 64
+# `g+=$g` doubles a value each time: unbounded, the hook would outlast its timeout, and a timed-out hook allows
+MAX_VALUE = 65536
+_capped = []  # non-empty once a cap has dropped part of a value: what was dropped was never judged
+
+
+def _cap(items, limit):
+    if len(items) > limit:
+        _capped.append(limit)
+    return items[:limit]
+
+
+def _assigned(cmds, env):
+    """env plus every literal NAME=value (or NAME+=value) on the line: name -> the values it may hold."""
+    env = {k: list(v) for k, v in env.items()}
+    for c in cmds:
+        for w in words_of(c):
+            m = re.match(r"(?s)^([A-Za-z_]\w*)(\+?)=(.*)$", w)
+            if not m:
+                continue
+            name, append, value = m.groups()
+            values = _fill(value, env) or [value]
+            if append:
+                values = [_cap(old + new, MAX_VALUE) for old in env.get(name, [""]) for new in values]
+            env[name] = _cap(list(dict.fromkeys(env.get(name, []) + values)), MAX_READINGS)
+    return env
+
+
+def _fill(text, env):
+    """Every way to fill the variables of text from env; [] when one of them is not set on the line."""
+    parts = VARIABLE.split(text)
+    out = [parts[0]]
+    for k in range(1, len(parts), 3):
+        values = env.get(parts[k] or parts[k + 1], [])
+        out = _cap([_cap(head + v + parts[k + 2], MAX_VALUE) for head in out for v in values], MAX_READINGS)
+    return out
+
+
+def readings(words, env):
+    """words as written, then as bash would split them after expanding the unquoted variables set on the line."""
+    out = [[]]
+    for w in words:
+        filled = _fill(str(w), env) if w.dynamic and w.split else []
+        options = [[Word(p) for p in f.split()] for f in filled if "$" not in f] or [[w]]
+        out = _cap([head + o for head in out for o in options], MAX_READINGS)
+    return [words] + [r for r in out if r != words]
 
 
 def repo_root_refusal(method, body):
@@ -1025,7 +1169,7 @@ def repo_root_refusal(method, body):
     return None
 
 
-def check_command(command, depth, single, readers_only=False):
+def check_command(command, depth, single, readers_only=False, defines=False, env=None):
     words = words_of(command)
     if not words:
         return []
@@ -1039,19 +1183,27 @@ def check_command(command, depth, single, readers_only=False):
     # When the command itself is gh (after NAME= assignments), its arguments are data (--body, --title, -f ...):
     # gh never runs them as shell. Any wrapper (env, doppler, sudo) keeps the recursion.
     head = next((k for k, w in enumerate(words) if not ASSIGNMENT.match(w)), len(words))
-    is_gh = head < len(words) and not words[head].dynamic and words[head] in BARE_GH
+    is_gh = not defines and head < len(words) and not words[head].dynamic and words[head] in BARE_GH
     found += client_write_refusals(words)
-    if repo_edit_default_branch(words):
+    read = readings(words, env or {})
+    alias = next(filter(None, map(alias_refusal, read)), None)
+    if alias:
+        found.append(alias)
+    if any(map(repo_edit_default_branch, read)):
         found.append("gh repo edit --default-branch (the default branch is an administrator's to change)")
+    elif repo_edit_computed(words):
+        found.append("a gh repo edit argument built at run time could be --default-branch; write the literal command")
+    for t in shell_text(words, env or {}):
+        found += violations(t, depth + 1, defines, env)
     # A plain reader (grep, cat, ...) never runs its arguments either; a quoted pattern naming `api` is data.
     is_reader = readers_only and head < len(words) and not words[head].dynamic and str(words[head]) in READ_ONLY_EXES
     for w in ([] if is_gh else words):  # nested shell body, e.g. sh -c '...' or doppler run -- bash -c '...'
         # a verified reader skips only the bare `api` trigger; curl/wget and `repo edit` words still recurse (round 4 P2)
         if (("api" in _flat(w) and not is_reader) or re.search(r"\b(curl|wget)\b|\brepo\s+edit\b", w)
-                or re.search(r"\b(curl|wget)\b|\brepo\s+edit\b", _flat(w))) and re.search(r"\s", w):
+                or re.search(r"\b(curl|wget)\b|\brepo\s+edit\b|\balias\s+(set|import)\b", _flat(w))) and re.search(r"\s", w):
             if POSITIONAL.search(w) and PROTECTED_HINT.search(text):  # bash -c 'gh api "$@"' _ <protected args>
                 found.append("a nested shell reading its arguments near a protected path cannot be inspected")
-            found += violations(w, depth + 1)
+            found += violations(w, depth + 1, defines, env)
     i = next((k for k, w in enumerate(words) if w == "api" and not w.dynamic), None)
     if i is None:
         head = next((w for w in words if not ASSIGNMENT.match(w)), None)
@@ -1104,8 +1256,9 @@ def main():
         return 0
     try:
         data = json.load(sys.stdin)
-    except json.JSONDecodeError:
-        return 0
+    except ValueError:  # an unreadable envelope means the command was never seen: fail closed
+        sys.stderr.write("gh-api-write-guard: blocked: the hook input is not valid JSON.\n")
+        return 2
     cmd = (data.get("tool_input") or {}).get("command") if isinstance(data, dict) else None
     if not isinstance(cmd, str):
         return 0
@@ -1113,14 +1266,14 @@ def main():
     CWD = data.get("cwd") or CWD
     try:
         found = violations(cmd)
-    except Exception as e:  # shortcut: any parser failure on a command that mentions gh api, curl or wget fails closed (GAWG-03)
+    except Exception as e:  # shortcut: a crash fails closed when the text names api, curl, wget, alias or repo edit (GAWG-03)
         found = [f"the command could not be inspected ({type(e).__name__})"] if re.search(
-            r"\bapi\b|\b(curl|wget)\b|\brepo\s+edit\b", cmd) else []
+            r"\bapi\b|\b(curl|wget|alias)\b|\brepo\s+edit\b", cmd) else []
     if not found:
         return 0
     sys.stderr.write(
         "gh-api-write-guard: blocked " + "; ".join(found) + ".\n"
-        "Environments, rulesets, branch protection, org settings and the default branch are for the installation's "
+        "Environments, rulesets, branch protection, organization and enterprise objects and the default branch are for the installation's "
         "authorized human administrator to change. An agent may never change or delete an existing ruleset. "
         "When the installation enables it (see the skill's SKILL.md), the one allowed write is creating a branch ruleset "
         "as `doppler run --only-secrets GH_TOKEN -p <project> -c <config> -- gh api -X POST repos/<owner>/<repo>/rulesets "

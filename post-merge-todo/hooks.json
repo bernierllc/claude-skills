@@ -1,0 +1,20 @@
+{
+  "$schema": "https://raw.githubusercontent.com/bernierllc/agents-environment-config/main/schemas/hooks.schema.json",
+  "version": "1.0.0",
+  "hooks": [],
+  "claude": [
+    {
+      "id": "pmt-post-merge-todo",
+      "event": "PostToolUse",
+      "matcher": "Bash",
+      "hooks": [
+        {
+          "type": "command",
+          "if": "Bash(gh pr merge *)",
+          "timeout": 30,
+          "command": "out=$(aec run-script skill:post-merge-todo post-merge-todo.py); rc=$?; printf '%s\\n' \"$out\" | grep '^{'; printf '%s\\n' \"$out\" | grep -v -e '^{' -e '^$' >&2; [ \"$rc\" = 0 ] || exit 1"
+        }
+      ]
+    }
+  ]
+}

@@ -27,6 +27,11 @@ class SkillSelftests(unittest.TestCase):
                             "--selftest"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_post_merge_todo_tests_pass(self):
+        r = subprocess.run(["python3", "-B", "-m", "unittest", "discover", "-s", str(ROOT / "post-merge-todo/tests")],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

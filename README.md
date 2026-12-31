@@ -63,6 +63,7 @@ This repository includes a diverse collection of example skills demonstrating di
 - ![Bernier LLC](assets/bernier-emoji-16.png) [**plan-labels**](plan-labels/SKILL.md) - Lint plan files in CI and at pre-commit: a valid status label, an owner, a ROADMAP link, park labels only in frontmatter or a heading suffix, and no pseudo-labels like Later or Tier 2
 - ![Bernier LLC](assets/bernier-emoji-16.png) [**plan-review**](plan-review/SKILL.md) - Audit and clean up plan files by correlating them with git branches and performing code inspection to determine actual completion state
 - ![Bernier LLC](assets/bernier-emoji-16.png) [**pr-merge-flow**](pr-merge-flow/SKILL.md) - Keep parallel PRs from restarting each other's CI: hand merges to the repo's traffic cop (never `--auto`) and sync the base only on a real conflict
+- ![Bernier LLC](assets/bernier-emoji-16.png) [**post-merge-todo**](post-merge-todo/SKILL.md) - Hand the agent the post-merge todo list after a pull request really merges, through a PostToolUse hook that never blocks
 - ![Bernier LLC](assets/bernier-emoji-16.png) [**adversarial-review**](adversarial-review/SKILL.md) - Codex-first adversarial PR review loop with required inline line-item comments
 - ![Bernier LLC](assets/bernier-emoji-16.png) [**review-gate**](review-gate/SKILL.md) - Enforce review before merge: trusted pull_request_target gate, doctor + merge guard
 - ![Bernier LLC](assets/bernier-emoji-16.png) [**resume**](resume/SKILL.md) - Pick up in-flight work by reconciling run state, the activity log and the tracker against git

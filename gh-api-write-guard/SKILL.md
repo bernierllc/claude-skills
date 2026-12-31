@@ -1,7 +1,7 @@
 ---
 name: gh-api-write-guard
-description: Use when installing or changing the PreToolUse hook that stops an agent from changing GitHub objects an administrator owns (repository and organization rulesets, branch protection, environments, the default branch) through gh api, gh repo edit, curl or wget, when switching on its one allowed write (creating a branch ruleset under a verified ask), or when a command was just refused with a gh-api-write-guard message. Ships the hook, the installation-file writer and its tests.
-version: 1.0.1
+description: Use when installing or changing the PreToolUse hook aimed at an agent's honest or accidental changes to GitHub objects an administrator owns (repository rulesets, branch protection, environments, the default branch, and anything under an orgs/, organizations/ or enterprises/ path) through gh api, gh repo edit, curl or wget (it refuses the forms it can read; some get past), when switching on its one allowed write (creating a branch ruleset under a verified ask), or when a command was just refused with a gh-api-write-guard message. Ships the hook, the installation-file writer and its tests.
+version: 1.1.0
 ---
 
 # gh-api-write-guard
@@ -10,16 +10,29 @@ A Claude Code `PreToolUse` hook on `Bash`, in `scripts/gh-api-write-guard.py`. E
 
 ## What it refuses
 
-- Any change to GitHub objects an administrator owns: ruleset paths, branch protection, environments (except a secret set or delete), every `orgs/` path, GraphQL mutations on those objects.
-- **Every PUT, PATCH and DELETE of a ruleset**, through `gh api`, `curl` and `wget`, whatever else is on the line. An agent cannot change or remove an existing ruleset.
-- **Default-branch changes**: a repository PATCH that sets `default_branch` or whose body cannot be inspected, and `gh repo edit --default-branch`, also in their `curl` and `wget` forms.
-- `curl` and `wget` writes of any method to a rulesets URL, and GraphQL writes through them that name a ruleset mutation or whose body cannot be read.
+Known exceptions are in "Known limits".
 
-The `curl` and `wget` check judges a write by its destination, so it over-refuses on purpose: any write whose command text holds a GitHub-named host or URL (even inside a body bound for another service), any write whose text contains `rulesets`, and any host written in a way the hook cannot read (computed, globbed, percent-encoded or non-ASCII) is refused, and so is any URL path that could be rewritten before it is sent (a percent escape, a dot segment, a doubled slash) or built with curl `--variable` or `--expand-url`. A computed value anywhere but the last path segment is refused too (it could expand to `repos/o/r`), so `/items/$ID/comments` on a local API needs the literal URL; a computed last segment after a literal prefix, such as a webhook token, stays open. A body value shaped like `user@host.tld/repos/o/r`, or a file operand shaped like `repos/o/r` (for example `-o repos/o/r`), is refused as well, because the hook does not know which options take a file. A dotless host such as `localhost` with an API-shaped path that holds a percent escape or a doubled slash (`localhost/api/items/%7Eme`) is refused too, and so is a file or format operand whose first part is computed or escaped and whose rest reads as an API path (`-o "$OUT/api/resp.json"`, `-w '%{http_code}/api/x'`).
+- A change to a ruleset, branch protection, an environment, or an object under an `orgs/`, `organizations/` or `enterprises/` path, when the hook can read the call.
+- A default-branch change, when the hook can read the call.
+- A `gh alias` definition that could make such a change later, when the hook can read the call.
+- A `curl` or `wget` write to a GitHub host, or to a destination that could be one of the above, when the hook can read the call. It over-refuses on purpose.
 
-Known limits of that check: a computed last segment that expands to `../repos/o/r/...` on a GitHub Enterprise host with a literal prefix; a host named only in a `Host:` header, `--resolve` or `--connect-to`; a GitHub Enterprise host whose name lacks `github` (for example `*.ghe.com`); a URL built entirely at run time, including a computed host with a short literal path (`"$BASE/r"`), which is not judged; URLs read from a file (`curl --url @file`, `wget -i`); and other clients, scripts or `curl -K` config files.
+## Known limits
 
-Scope: it stops honest and accidental writes. Obfuscated spellings, and a process that holds an administrator credential, are out of scope; the real control is credential permissions. A same-user process can also replace the hook.
+These pass, or can pass. They are classes, not a complete list; the open list, with examples, is in `plans/2026-12-31-gh-api-write-guard-fail-closed.md` in the skill's source repository. They apply to ruleset creation too.
+
+- Allowed by design: an environment secret set or delete, the one ruleset create below, and a quoted computed value of a `gh repo edit` text flag such as `--description`.
+- Commands built at run time: expansion forms, brace expansion, values set while the line runs, computed or split words.
+- Words or scripts fed in indirectly: `xargs` into `gh repo edit`, `eval` or `sh -c` with extra variables, options between `-c` and the script, a here-string, heredoc or pipe into a shell.
+- Other spellings and commands: flags before the subcommand, a branch rename through the API, `gh variable` and `gh secret` with `--org` and `gh variable` with `--env`, GraphQL mutations other than branch protection, ruleset and environment ones (`updateOrganization`), lines the hook cannot parse.
+- `curl` and `wget` destinations the hook does not see: a globbed host using `*` or `?`, a non-ASCII path, a GitHub URL after other text in a word, a URL built at run time, a computed last segment, a host named only in `Host:`, `--resolve` or `--connect-to`, a GitHub Enterprise host without `github` in its name, URLs read from a file, `curl -K`.
+- Organization and enterprise objects reached by other path roots: `teams/`, `scim/`, `admin/` and `enterprise/`.
+- Other clients and scripts.
+- Hook input that is valid JSON of an unexpected shape.
+
+Known false positives: a line that mentions `eval`, `source`, `xargs`, `parallel` or `exec` and `api` can be refused, in prose (`echo "do not source the api docs"`) or as a real command (`source .env && curl https://api.example.com/x`).
+
+Scope: it is aimed at honest and accidental writes; some get past ("Known limits"). Obfuscated spellings, and a process that holds an administrator credential, are out of scope; the real control is credential permissions. A same-user process can also replace the hook.
 
 ## The one allowed write: create a branch ruleset
 
@@ -33,7 +46,7 @@ python3 <skill dir>/install_config.py --remove      # creation off again
 
 `<skill dir>` is the installed skill directory (the one holding this file). Run the writer from there: it loads the hook from `scripts/` beside itself, so a copy of the hook alone cannot run it.
 
-The file is `~/.config/gh-api-write-guard/install.json`, mode 0600. A missing, untrusted, unreadable or malformed file means every create is refused. The hook reads the home directory from the account database, never from `$HOME`.
+The file is `~/.config/gh-api-write-guard/install.json`, mode 0600. With a missing, untrusted, unreadable or malformed file the hook allows no create that it reads; "Known limits" says what it does not read. The hook reads the home directory from the account database, never from `$HOME`.
 
 With the file in place, a create passes only in exactly this single-command shape:
 
@@ -48,7 +61,7 @@ doppler run --only-secrets GH_TOKEN -p <project> -c <config> -- gh api -X POST r
 
 ## Trust
 
-`gh`, `aec` and the installation file all pass one trust check, at install and on every call: owned by root or the current user, no group or other write bit, and no write-granting ACL on the file or any directory above it (`ls -lde` on macOS, `getfacl` where present; an unreadable ACL means refuse). They are found only by the absolute paths in the installation file, or in a fixed system list. Never through `PATH`. A configured path that fails the check is not replaced by a fallback.
+`gh`, `aec` and the installation file all pass one trust check on every call. At install the writer checks the installation file, and checks `gh` and `aec` only when `--gh-path` or `--aec-path` is given. The check is: owned by root or the current user, no group or other write bit, and no write-granting ACL on the file or any directory above it (`ls -lde` on macOS, `getfacl` where present; an unreadable ACL means refuse). A configured `gh` or `aec` path inside a git working tree or the working directory is also refused; the one exception is that a `.git` at `/opt/homebrew` or `/usr/local` itself does not count. They are found only by the absolute paths in the installation file, or in a fixed system list. Never through `PATH`. A configured path that fails the check is not replaced by a fallback.
 
 ## Wiring it
 
@@ -66,10 +79,12 @@ A machine counts as rolled out only when all hold: the settings' own command ans
 
 `pytest gh-api-write-guard/tests` (`guardlib.py` is the shared harness, `ported_rows.json` the earlier guard's rows):
 
+- `test_rule_quoted_words.py`: an `xargs`, `eval`, `exec` or `source` word inside a reader's own arguments is data; where the shell would run it, it is refused.
 - `test_review_round1.py`, `test_review_round2.py`: regression rows pinned from the adversarial review rounds, one test per finding.
 - `test_rule_ported_table.py`: the earlier guard's refusal and allowance tables on synthetic names; the creates it allowed that this version refuses are pinned.
 - `test_rule_ruleset_writes.py`: ruleset PUT, PATCH, DELETE, GraphQL, curl, wget and default-branch rows.
 - `test_create_allowed.py`: the one allowed shape and every way off it.
 - `test_trust_check.py`: ownership, mode bits, ACLs, symlinks, no fallback.
 - `test_envelope.py`: the real stdin envelope with stub `doppler` and `gh`: zero sends for refused forms, exactly one for the allowed create.
+- `test_real_parser.py`: quoting, chaining, heredocs, `gh alias`, computed program names and function definitions.
 - `test_install_config.py`, `test_generic.py` (no maintainer vocabulary on any shipped file).
