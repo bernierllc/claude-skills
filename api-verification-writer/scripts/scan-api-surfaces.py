@@ -54,10 +54,12 @@ PY_RE = re.compile(r"""@\s*\w+\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"]([^
 FLASK_RE = re.compile(r"""@\s*\w+\s*\.route\s*\(\s*['"]([^'"]+)['"](?:[^)]*methods\s*=\s*\[([^\]]*)\])?""")
 # Both anchor at a line start or right after a `;`, a `}` or a closed `*/` on the same line, so a `//` line
 # or `export` text after other code earlier on a line cannot match, and no lexer is needed.
-# shortcut: an `export` that is not tokenized can invent a route: at a line start inside a multi-line string or
-# block comment, or after a `;`, `}` or `*/` inside a string, template literal, regex literal or `//` comment on
-# the same line. A false positive is the safe direction for a verification-doc scanner (a dropped real route is
-# not), so there is no quote or comment heuristic; upgrade to a tokenizer if seen
+# shortcut: an `export` that is really text can invent a route: at a line start inside a multi-line string,
+# template literal or block comment, or after a `;`, `}` or `*/` inside a string, template literal, regex
+# literal, `//` comment or block comment (on one line, or on an inner line of a multi-line one). The other limit:
+# a comment between the export tokens (`export /*c*/ async function GET() {}`) is missed. An ordinary handler is
+# never dropped, and a false positive is the safe direction for a verification-doc scanner, so there is no quote
+# or comment heuristic; upgrade to a tokenizer if seen
 _EXPORT_START = r"(?:^|(?<=[;}])|(?<=\*/))[^\S\n]*(export)"
 NEXT_METHOD_RE = re.compile(
     _EXPORT_START + r"\s+(?:async\s+)?(?:function|const|let|var)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b", re.M)
