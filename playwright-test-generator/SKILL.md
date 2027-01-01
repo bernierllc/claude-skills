@@ -424,7 +424,7 @@ test.describe('Event Detail - Admin', () => {
 
 Set the repository variable `VERIFICATION_BASE_URL` and, for signed-in tests, the secret `VERIFICATION_STORAGE_STATE_JSON` (the contents of the state file).
 
-**A trace contains the session.** `trace.zip` records request cookies and `Authorization` headers, so anyone who can download the artifact can use that session. Use a least-privilege test account and keep retention short. The workflow restores no sign-in state in a repository that is not private.
+**A trace contains the session.** `trace.zip` records request cookies and `Authorization` headers, so anyone who can download the artifact can use that session. Use a least-privilege test account and keep retention short. The workflow restores sign-in state only in a private repository (not public or internal). A local run of the CI config writes traces too: add `tests/verification-playwright/test-results/` to `.gitignore`.
 
 ## Test Completeness Standards
 

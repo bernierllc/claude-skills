@@ -48,7 +48,7 @@ describe('CI proof templates', () => {
   };
 
   it('writes the state owner-only, exports just its path, prints nothing', async () => {
-    const { output, file, envFile } = await restore({ STATE_JSON: canary, PRIVATE_REPO: 'true' });
+    const { output, file, envFile } = await restore({ STATE_JSON: canary, REPO_VISIBILITY: 'private' });
     expect(output).toBe('');
     expect(readFileSync(file, 'utf8')).toBe(canary);
     expect(statSync(file).mode & 0o777).toBe(0o600);
@@ -56,14 +56,24 @@ describe('CI proof templates', () => {
   });
 
   it.each([
-    ['the repository is not private', { STATE_JSON: canary, PRIVATE_REPO: 'false' }],
-    ['the secret is unset', { STATE_JSON: '', PRIVATE_REPO: 'true' }],
+    ['the repository is public', { STATE_JSON: canary, REPO_VISIBILITY: 'public' }],
+    ['the repository is internal', { STATE_JSON: canary, REPO_VISIBILITY: 'internal' }],
+    ['the visibility is unknown', { STATE_JSON: canary, REPO_VISIBILITY: '' }],
+    ['the secret is unset', { STATE_JSON: '', REPO_VISIBILITY: 'private' }],
   ])('restores nothing and warns when %s', async (_, env) => {
     const { output, file, envFile } = await restore(env);
     expect(output).toContain('::warning::');
     expect(output).not.toContain('canary');
     expect(existsSync(file)).toBe(false);
     expect(existsSync(envFile)).toBe(false);
+  });
+
+  it('fails on a malformed secret without quoting it', async () => {
+    const error = await restore({ STATE_JSON: 'canary-session-value', REPO_VISIBILITY: 'private' }).catch((e) => e);
+    const output = `${error.stdout}${error.stderr}`;
+    expect(output).toContain('::error::');
+    expect(output).not.toContain('canary');
+    expect(existsSync(join(dir, 'env'))).toBe(false);
   });
 
   it('traces every test and uploads only the traces', () => {

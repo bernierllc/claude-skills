@@ -30,15 +30,20 @@ jobs:
       - name: Restore saved sign-in state
         env:
           STATE_JSON: ${{ secrets.VERIFICATION_STORAGE_STATE_JSON }}
-          PRIVATE_REPO: ${{ github.event.repository.private }}
+          REPO_VISIBILITY: ${{ github.event.repository.visibility }}
         run: |
-          if [ "$PRIVATE_REPO" != "true" ]; then
+          if [ "$REPO_VISIBILITY" != "private" ]; then
             echo "::warning::Not a private repository, so no sign-in state is restored and signed-in tests skip."
           elif [ -z "$STATE_JSON" ]; then
             echo "::warning::VERIFICATION_STORAGE_STATE_JSON is not set, so signed-in tests skip."
           else
             umask 077
             printf '%s' "$STATE_JSON" > "$RUNNER_TEMP/storage-state.json"
+            # Playwright's parse error quotes the file, so reject bad JSON here, silently.
+            if ! node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$RUNNER_TEMP/storage-state.json" >/dev/null 2>&1; then
+              echo "::error::VERIFICATION_STORAGE_STATE_JSON is not valid JSON."
+              exit 1
+            fi
             echo "VERIFICATION_STORAGE_STATE=$RUNNER_TEMP/storage-state.json" >> "$GITHUB_ENV"
           fi
       - run: npx playwright test -c tests/verification-playwright/playwright.ci.config.ts
