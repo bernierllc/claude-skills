@@ -1,0 +1,44 @@
+# Review Gate Sweep: a review-gate release opens the re-vendor PRs (scripts/sweep-review-gate.py --apply).
+#
+# Needs the repository secret REVIEW_GATE_SWEEP_TOKEN, a credential with Contents, Pull requests and Workflows
+# write on every repo that vendors review-gate. Without it this run fails and names the manual command.
+#
+# Trust: push to main only, so the script and the token are never reachable from a pull request's code.
+name: Review Gate Sweep
+
+on:
+  push:
+    branches: [main]
+    paths: ["review-gate/**"]
+
+permissions: {}
+
+concurrency:
+  group: review-gate-sweep
+
+jobs:
+  sweep:
+    name: Review Gate Sweep
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }} # holds a write token; vars is set by people with write access or org admins, never by a PR; CI_RUNNER must be an ephemeral one-job-per-VM runner, or one that never runs PR code (SKILL.md, 5.4.0)
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ secrets.REVIEW_GATE_SWEEP_TOKEN }}
+      OWNER: ${{ github.repository_owner }}
+    steps:
+      - name: Require the sweep credential
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::REVIEW_GATE_SWEEP_TOKEN is not set, so no re-vendor PRs were opened. Run: python3 scripts/sweep-review-gate.py --owner $OWNER --apply"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Open the re-vendor PRs
+        run: |
+          gh auth setup-git
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python3 scripts/sweep-review-gate.py --owner "$OWNER" --apply
