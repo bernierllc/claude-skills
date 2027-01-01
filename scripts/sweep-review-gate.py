@@ -6,12 +6,17 @@ usage: python3 scripts/sweep-review-gate.py (--owner ORG | OWNER/NAME ...) [--ap
 The re-vendor itself is review-gate/scripts/install-workflow.py --force, run from THIS checkout in a fresh clone; this
 script only finds the repos and opens the PRs. It never merges, never force-pushes, and is safe to re-run: a repo is
 left alone when it is current, has an open vendor PR (by branch, title or files; reported as needing a person when that
-PR would not pass), or had this release's PR closed. Current and open PRs are checked again just before the push.
+PR would not pass), had this release's PR closed, or already has this release's branch (its content is unknown, so no PR
+is opened from it). Current and open PRs are checked again just before the push.
+
+A repo with a `staging` branch promotes through it: staging is what is checked and what the PR targets, not main.
+
+Under GitHub Actions the log may be public: only counts are printed, plus lines for repos confirmed public.
 
 Lives here and not in review-gate/ on purpose: any file added to the skill changes its digest and puts every vendoring
 repo behind again.
 
-Exit 0 when nothing needs a person, 1 when a repo errored or needs a manual fix, 2 on a usage error or when this
+Exit 0 when nothing needs a person, 1 when a repo errored, could not be read (unverified) or needs a manual fix, 2 on a usage error or when this
 checkout is not the published review-gate.
 """
 from __future__ import annotations
@@ -19,9 +24,11 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # nothing new inside review-gate/, whose digest is checked below
@@ -55,6 +62,10 @@ class Failed(Exception):
     pass
 
 
+# what one repo can throw without the rest of the fleet being skipped
+ERRORS = (Failed, subprocess.SubprocessError, OSError, json.JSONDecodeError, KeyError)
+
+
 def run(args: list[str], cwd: Path | None = None) -> str:
     proc = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=300)
     if proc.returncode != 0:
@@ -73,12 +84,12 @@ def discover(owner: str) -> list[str]:
     return sorted(repos)
 
 
-def covering_prs(repo: str):
+def covering_prs(repo: str, base: str):
     """(number, head sha) of each open same-repo vendor PR: named or titled as one, or changing the vendored skill."""
     for pr in lines(f"repos/{repo}/pulls?state=open&per_page=100",
                     ".[] | {number, title, ref: .head.ref, sha: .head.sha, head: .head.repo.full_name}"):
-        if pr["head"] != repo:
-            continue  # a fork's PR must not be able to switch the sweep off
+        if pr["head"] != repo or pr["ref"] == base:
+            continue  # a fork's PR must not switch the sweep off; a staging -> main promotion is not a vendor PR
         title = pr["title"].lower()
         if pr["ref"].startswith("chore/review-gate") or ("review-gate" in title and "vendor" in title):
             yield pr["number"], pr["sha"]
@@ -95,11 +106,16 @@ def handled(repo: str, base: str) -> tuple[str, str] | None:
     if not problems:
         return "current", ""
     if any(p.startswith("UNVERIFIED") for p in problems):
-        return "error", problems[0]
-    covering = list(covering_prs(repo))
+        return "unverified", problems[0]
+    covering = list(covering_prs(repo, base))
+    unread = []
     for number, sha in covering:
-        if not vendored.check_head(repo, sha):
+        found = vendored.check_head(repo, sha)
+        if not found:
             return "open-pr", f"#{number} is current; it needs a merge"
+        unread += [p for p in found if p.startswith("UNVERIFIED")]
+    if unread:
+        return "unverified", unread[0]
     if covering:
         numbers = ", ".join(f"#{number}" for number, _ in covering)
         return "manual", f"open vendor PR {numbers} would not pass; update or close it"
@@ -136,23 +152,30 @@ def open_pr(repo: str, base: str, branch: str, version: str) -> str:
                 "-f", f"head={branch}", "-f", f"base={base}", "-f", f"body={body}", "--jq", ".html_url"]).strip()
 
 
-def sweep(repo: str, version: str, want: str, apply: bool) -> tuple[str, str] | None:
-    """(status, detail) for one repo; None when it has no review-gate workflow to keep current."""
+def sweep(repo: str, version: str, want: str, apply: bool, public: set[str]) -> tuple[str, str] | None:
+    """(status, detail) for one repo; None when it has no review-gate workflow to keep current.
+
+    Adds `repo` to `public` once GitHub confirms it is."""
     if repo.lower() == vendored.UPSTREAM_REPO:
         return None
+    asked = repo
     meta = json.loads(run(["gh", "api", f"repos/{repo}"]))
-    base = meta["default_branch"]
+    if meta.get("private") is False:
+        public.add(asked)
+    repo, default = meta["full_name"], meta["default_branch"]
     try:
-        entries = vendored._tree(repo, base)
+        entries = vendored._tree(repo, default)
     except vendored.Unverified as e:
         if "Git Repository is empty" in str(e):
             return None
         raise
     if not any(e.get("path") == ".github/workflows/review-gate.yml" for e in entries):
         return None
+    staging = lines(f"repos/{repo}/git/matching-refs/heads/staging", ".[].ref | @json")
+    base = "staging" if "refs/heads/staging" in staging else default
     skill, _, gitlink = vendored.head_ids(repo, base)
     if skill is None:
-        return "not-vendored", "no committed copy; a first install is not this sweep's job"
+        return "not-vendored", f"no committed copy on {base}; a first install is not this sweep's job"
     if done := handled(repo, base):
         return done
     if gitlink:
@@ -161,15 +184,12 @@ def sweep(repo: str, version: str, want: str, apply: bool) -> tuple[str, str] | 
     owner = repo.split("/")[0]
     if lines(f"repos/{repo}/pulls?state=closed&head={owner}:{branch}&per_page=100", ".[].number"):
         return "manual", f"a PR from {branch} was already closed and {base} is still behind"
-    refs = lines(f"repos/{repo}/git/matching-refs/heads/{branch}", ".[] | {ref, sha: .object.sha}")
-    pushed = next((r["sha"] for r in refs if r["ref"] == f"refs/heads/{branch}"), None)
-    if pushed and vendored.check_head(repo, pushed):
-        return "manual", f"branch {branch} exists and is not current; it is left as it is"
+    if f"refs/heads/{branch}" in lines(f"repos/{repo}/git/matching-refs/heads/{branch}", ".[].ref | @json"):
+        return "manual", f"branch {branch} already exists; read it and open its PR by hand, or delete it"
     if not apply:
         return "would-open", f"{base} <- {branch}"
-    if not pushed:  # a pushed, current branch with no PR is an earlier run that stopped before opening it
-        if late := revendor(repo, base, branch, version, want):
-            return late
+    if late := revendor(repo, base, branch, version, want):
+        return late
     return "opened", open_pr(repo, base, branch, version)
 
 
@@ -181,6 +201,7 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     if bool(args.repos) == bool(args.owner):
         parser.error("give either --owner or a list of repos")
+    in_actions = bool(os.environ.get("GITHUB_ACTIONS"))
     try:
         version, want = vendored.read_upstream()
         if vendored.dir_digest(SKILL_ROOT) != want:
@@ -188,22 +209,27 @@ def main(argv: list[str]) -> int:
                   f"{vendored.UPSTREAM_REPO} {vendored.UPSTREAM_REF}", file=sys.stderr)
             return 2
         repos = args.repos or discover(args.owner)
-    except (vendored.Unverified, Failed) as e:
-        print(f"error: {e}", file=sys.stderr)
+    except (vendored.Unverified, *ERRORS) as e:
+        print(f"error: {type(e).__name__ if in_actions else e}", file=sys.stderr)
         return 2
-    needs_person = 0
+    counts: Counter[str] = Counter()
+    public: set[str] = set()
     for repo in repos:
         try:
-            result = sweep(repo, version, want, args.apply)
-        except (Failed, vendored.Unverified, subprocess.TimeoutExpired) as e:
-            result = "error", str(e)
+            result = sweep(repo, version, want, args.apply, public)
+        except vendored.Unverified as e:
+            result = "unverified", str(e)
+        except ERRORS as e:
+            result = "error", f"{type(e).__name__}: {e}"
         if result is None:
             continue
-        needs_person += result[0] in ("error", "manual")
-        print(f"{result[0]:<12} {repo} {result[1]}".rstrip(), flush=True)
+        counts[result[0]] += 1
+        if not in_actions or repo in public:
+            print(f"{result[0]:<12} {repo} {result[1]}".rstrip(), flush=True)
+    print("totals: " + (", ".join(f"{n} {status}" for status, n in sorted(counts.items())) or "no repos"))
     if not args.apply:
         print("dry run: nothing was pushed or opened; pass --apply to open the would-open PRs")
-    return 1 if needs_person else 0
+    return 1 if counts["error"] or counts["manual"] or counts["unverified"] else 0
 
 
 if __name__ == "__main__":

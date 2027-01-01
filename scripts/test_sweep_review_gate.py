@@ -21,6 +21,7 @@ spec.loader.exec_module(sweep)
 REPO = "my-org/my-app"
 BRANCH = "chore/review-gate-9.9.9"
 REAL_RUN = sweep.run
+REAL_CHECK_HEAD, REAL_HEAD_IDS = sweep.vendored.check_head, sweep.vendored.head_ids
 
 
 def git(*args, cwd):
@@ -32,7 +33,7 @@ class Sweep(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
         env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
-               "GIT_COMMITTER_EMAIL": "t@example.com", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+               "GIT_COMMITTER_EMAIL": "t@example.com", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, "GITHUB_ACTIONS": ""}
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -48,7 +49,8 @@ class Sweep(unittest.TestCase):
         git("commit", "-m", "seed", cwd=seed)
         git("push", str(self.origin), "main", cwd=seed)
         self.open, self.files, self.closed, self.refs, self.created = [], [], [], [], []
-        self.problems = {"main": ["FAIL behind"]}
+        self.problems = {"main": ["FAIL behind"], "staging": ["FAIL behind"]}
+        self.private, self.staging, self.repos = True, False, []
         self.gitlink = None
         self.skill = {"SKILL.md": "x"}
         for target, name, value in (
@@ -62,30 +64,38 @@ class Sweep(unittest.TestCase):
         self.want = sweep.vendored.dir_digest(sweep.SKILL_ROOT)
 
     def fake_run(self, args, cwd=None):
+        """gh answers in the API's own shape, filtered by the script's real --jq expression."""
         if args[0] != "gh":
             return REAL_RUN(args, cwd)
         if args[1:3] == ["repo", "clone"]:
             return REAL_RUN(["git", "clone", *args[6:], self.origin.as_uri(), args[4]])
         path = args[2]
-        if path == f"repos/{REPO}":
-            return json.dumps({"default_branch": "main"})
-        if "state=open" in path:
-            items = [{"ref": "feat/x", "title": "feat: x", **pr} for pr in self.open]
+        if path.lower() == f"repos/{REPO}":
+            return json.dumps({"full_name": REPO, "default_branch": "main", "private": self.private})
+        if path.startswith("orgs/"):
+            data = self.repos
+        elif "state=open" in path:
+            data = [{"number": p["number"], "title": p.get("title", "feat: x"),
+                     "head": {"ref": p.get("ref", "feat/x"), "sha": p["sha"], "repo": {"full_name": p["head"]}}}
+                    for p in self.open]
         elif "/files" in path:
-            items = self.files
+            data = [{"filename": f} for f in self.files]
         elif "state=closed" in path:
-            items = self.closed
+            data = [{"number": n} for n in self.closed]
+        elif path.endswith("matching-refs/heads/staging"):
+            data = [{"ref": "refs/heads/staging"}] if self.staging else []
         elif "matching-refs" in path:
-            items = self.refs
+            data = [{"ref": r} for r in self.refs]
         elif path == f"repos/{REPO}/pulls":
             self.created.append(args)
-            return "https://example.com/pull/1\n"
+            data = {"html_url": "https://example.com/pull/1"}
         else:
             raise AssertionError(args)
-        return "".join(json.dumps(i) + "\n" for i in items)
+        return subprocess.run(["jq", "-rc", args[args.index("--jq") + 1]], input=json.dumps(data), check=True,
+                              capture_output=True, text=True).stdout
 
-    def run_sweep(self, apply=True):
-        return sweep.sweep(REPO, "9.9.9", self.want, apply)
+    def run_sweep(self, apply=True, repo=REPO):
+        return sweep.sweep(repo, "9.9.9", self.want, apply, set())
 
     def branches(self):
         return git("branch", "--format=%(refname:short)", cwd=self.origin).split()
@@ -151,17 +161,11 @@ class Sweep(unittest.TestCase):
     def test_closed_pr_submodule_and_stale_branch_need_a_person(self):
         self.closed = [3]
         self.assertEqual(self.run_sweep()[0], "manual")
-        self.closed, self.refs = [], [{"ref": f"refs/heads/{BRANCH}", "sha": "abc"}]
-        self.problems["abc"] = ["FAIL still behind"]
+        self.closed, self.refs = [], [f"refs/heads/{BRANCH}"]
         self.assertEqual(self.run_sweep()[0], "manual")
         self.refs, self.gitlink = [], ".claude/skills@abc"
         self.assertEqual(self.run_sweep()[0], "manual")
         self.assertEqual((self.branches(), self.created), (["main"], []))
-
-    def test_rerun_opens_the_pr_for_an_already_pushed_current_branch(self):
-        self.refs = [{"ref": f"refs/heads/{BRANCH}", "sha": "abc"}]
-        self.assertEqual(self.run_sweep()[0], "opened")
-        self.assertEqual(self.branches(), ["main"])  # nothing pushed again
 
     def test_existing_remote_branch_is_never_overwritten(self):
         theirs = git("commit-tree", "main^{tree}", "-p", "main", "-m", "someone else's work", cwd=self.origin).strip()
@@ -185,6 +189,75 @@ class Sweep(unittest.TestCase):
         with mock.patch.object(sweep.vendored, "read_upstream", lambda: ("9.9.9", "sha256:" + "0" * 64)), \
                 contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(sweep.main([REPO, "--apply"]), 2)
+
+
+    def test_staging_is_checked_and_targeted_and_its_promotion_pr_is_ignored(self):
+        git("branch", "staging", "main", cwd=self.origin)
+        self.staging, self.files = True, [".claude/skills/review-gate/SKILL.md"]
+        self.open = [{"number": 5, "head": REPO, "sha": "staging", "ref": "staging"}]
+        self.assertEqual(self.run_sweep()[0], "opened")
+        self.assertIn("base=staging", self.created[0])
+
+    def test_repo_name_case_does_not_hide_an_open_pr(self):
+        self.open = [{"number": 7, "head": REPO, "sha": "pr7", "ref": "chore/review-gate-x"}]
+        self.assertEqual(self.run_sweep(repo=REPO.upper())[0], "open-pr")
+
+    def test_discover_skips_archived_and_forks(self):
+        self.repos = [{"full_name": f"my-org/{n}", "archived": n == "old", "fork": n == "copy"}
+                      for n in ("b", "old", "copy", "a")]
+        self.assertEqual(sweep.discover("my-org"), ["my-org/a", "my-org/b"])
+
+    def test_unreadable_head_or_upstream_is_unverified(self):
+        def rate_limited(*a, **k):
+            raise sweep.vendored.Unverified("API rate limit exceeded")
+
+        with mock.patch.object(sweep.vendored, "check_head", REAL_CHECK_HEAD), \
+                mock.patch.object(sweep.vendored, "head_ids", REAL_HEAD_IDS), \
+                mock.patch.object(sweep.vendored, "_gh_get", rate_limited):
+            with mock.patch.object(sweep.vendored, "read_upstream", lambda: ("9.9.9", self.want)):
+                self.assertEqual(sweep.handled(REPO, "main")[0], "unverified")
+            with mock.patch.object(sweep.vendored, "read_upstream", rate_limited):
+                self.assertEqual(sweep.handled(REPO, "main")[0], "unverified")
+        self.open = [{"number": 7, "head": REPO, "sha": "pr7", "ref": "chore/review-gate-x"}]
+        self.problems["pr7"] = ["UNVERIFIED head: API rate limit exceeded"]
+        self.assertEqual(self.run_sweep()[0], "unverified")
+        self.assertEqual((self.branches(), self.created), (["main"], []))
+
+    def main_over(self, outcomes, **env):
+        """main() over repos whose sweep() returns, or raises, the given outcome."""
+        def fake_sweep(repo, version, want, apply, public):
+            outcome, is_public = outcomes[repo]
+            if is_public:
+                public.add(repo)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        out = io.StringIO()
+        with mock.patch.object(sweep, "sweep", fake_sweep), mock.patch.dict(os.environ, env), \
+                mock.patch.object(sweep.vendored, "read_upstream", lambda: ("9.9.9", self.want)), \
+                contextlib.redirect_stdout(out):
+            return sweep.main(list(outcomes)), out.getvalue()
+
+    def test_main_reports_every_repo_and_exits_nonzero(self):
+        fine = (("current", ""), False)
+        self.assertEqual(self.main_over({"o/a": fine, "o/b": (None, False)})[0], 0)
+        for bad in (("manual", "x"), ("unverified", "x"), KeyError("k"), OSError("o"),
+                    json.JSONDecodeError("j", "", 0), subprocess.CalledProcessError(1, "git"),
+                    sweep.vendored.Unverified("u")):
+            code, out = self.main_over({"o/a": (bad, False), "o/z": fine})
+            self.assertEqual(code, 1, bad)
+            self.assertIn("o/z", out)
+
+    def test_actions_log_names_only_confirmed_public_repos(self):
+        code, out = self.main_over({"o/secret": (("opened", "https://x/secret/pull/1"), False),
+                                    "o/hidden": (OSError("o/hidden broke"), False),
+                                    "o/open": (("current", ""), True)}, GITHUB_ACTIONS="true")
+        self.assertEqual(code, 1)
+        self.assertNotIn("secret", out)
+        self.assertNotIn("hidden", out)
+        self.assertIn("o/open", out)
+        self.assertIn("1 current, 1 error, 1 opened", out)
 
 
 if __name__ == "__main__":
