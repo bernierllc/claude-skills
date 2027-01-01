@@ -411,7 +411,7 @@ test.describe('Event Detail - Admin', () => {
 ```
 
 - Set `auth.ready: true` once the helper exists. The unset-variable skip happens at run time (skip reason 1), so no `.skip()` is written into the marked blocks.
-- One file is one identity. For several roles, export one constant per role, each from its own variable (`VERIFICATION_STORAGE_STATE_ADMIN`), and give the CI workflow one secret and restore step per variable.
+- One file is one identity. For several roles, export one constant per role, each from its own variable (`VERIFICATION_STORAGE_STATE_ADMIN`), and its own skip message naming that variable. Give the CI workflow one secret and restore step per variable, each writing its own file, or every role signs in as the last one restored.
 - A state file that is not valid JSON makes Playwright's error quote its first characters. Check for that before sharing local logs.
 - These tests must not sign out: that can revoke the saved session for every later test.
 

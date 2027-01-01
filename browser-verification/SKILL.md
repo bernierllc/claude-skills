@@ -303,7 +303,7 @@ Do not attempt to add frontmatter yourself — that is verification-writer's job
 
 ## Step 4: Run Verification Sections
 
-**Browser tool priority:** Use Chrome MCP (`mcp__claude-in-chrome__*`) as primary. Fall back to Playwright (`mcp__playwright__*`) if Chrome fails on a specific interaction.
+**Browser tool priority:** Use Chrome MCP (`mcp__claude-in-chrome__*`) as primary. Fall back to Playwright (`mcp__playwright__*`) if Chrome fails on a specific interaction. Non-interactive Mode uses Playwright MCP only.
 
 **For each section:**
 

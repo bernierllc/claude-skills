@@ -5,7 +5,8 @@
 # Assumes npm with a lockfile at the repository root: for pnpm, yarn or a
 # subdirectory, change the install step and the two paths below.
 # A run in which no test runs leaves no trace, and the upload step fails it.
-# Per-role state variables need one secret and one restore step per role.
+# Per-role state variables need one secret and one restore step per role, each
+# writing its own file name.
 name: verification-proof
 
 on:

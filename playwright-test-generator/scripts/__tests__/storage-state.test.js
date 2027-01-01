@@ -34,7 +34,7 @@ describe('CI proof templates', () => {
   let dir;
 
   afterEach(async () => {
-    await rm(dir, { recursive: true, force: true });
+    if (dir) await rm(dir, { recursive: true, force: true });
   });
 
   const restore = async (env) => {
@@ -79,6 +79,6 @@ describe('CI proof templates', () => {
   it('traces every test and uploads only the traces', () => {
     expect(read('templates/ci/playwright.ci.config.ts')).toContain("trace: 'on'");
     expect(workflow).toContain('runs-on: ubuntu-latest');
-    expect(workflow).toContain('test-results/**/trace.zip');
+    expect(workflow.match(/^\s+path: (.*)$/m)[1]).toBe('tests/verification-playwright/test-results/**/trace.zip');
   });
 });
