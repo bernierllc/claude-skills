@@ -190,6 +190,20 @@ class Sweep(unittest.TestCase):
         more = git("commit-tree", "main^{tree}", "-p", theirs, "-m", "more", cwd=self.origin).strip()
         git("branch", "-f", BRANCH, more, cwd=self.origin)
         self.assertEqual(self.run_sweep()[0], "manual")  # two commits
+        git("branch", "-D", BRANCH, cwd=self.origin)
+        self.refs, self.pr_fails = [], True
+        with self.assertRaises(sweep.Failed):
+            self.run_sweep()  # leaves a faithful re-vendor of the old main on the branch
+        old = git("rev-parse", "main", cwd=self.origin).strip()
+        blob = git("rev-parse", "main:.gitignore", cwd=self.origin).strip()
+        tree = subprocess.run(["git", "mktree"], cwd=self.origin, check=True, capture_output=True, text=True,
+                              input=git("ls-tree", "main", cwd=self.origin) + f"100644 blob {blob}\tbase-work.txt\n")
+        new = git("commit-tree", tree.stdout.strip(), "-p", old, "-m", "base work", cwd=self.origin).strip()
+        git("branch", "-f", "main", new, cwd=self.origin)
+        merge = git("commit-tree", f"{BRANCH}^{{tree}}", "-p", old, "-p", new, "-m", "merge", cwd=self.origin).strip()
+        git("branch", "-f", BRANCH, merge, cwd=self.origin)
+        self.refs, self.pr_fails = [f"refs/heads/{BRANCH}"], False
+        self.assertEqual(self.run_sweep()[0], "manual")  # a merge tip whose diff would delete base-work.txt
         self.assertEqual(self.created, [])
 
     def test_a_vendor_pr_into_another_branch_does_not_cover_staging(self):

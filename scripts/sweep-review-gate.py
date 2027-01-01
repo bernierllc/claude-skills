@@ -134,6 +134,10 @@ def revendor(repo: str, base: str, branch: str, version: str, want: str, pushed:
         run(["gh", "repo", "clone", repo, str(clone), "--", "--depth", "1", "--branch", base])
         if pushed:
             run(["git", "fetch", "--depth", "2", "origin", f"refs/heads/{branch}"], clone)
+            # a merge tip can match its first parent's re-vendor and still delete what the base has since added
+            header = run(["git", "cat-file", "-p", "FETCH_HEAD"], clone).split("\n\n")[0]
+            if sum(line.startswith("parent ") for line in header.splitlines()) != 1:
+                return "manual", f"branch {branch} does not end in a single-parent commit; read it, then delete it and re-run"
             run(["git", "checkout", "--detach", "FETCH_HEAD^"], clone)
         else:
             run(["git", "checkout", "-b", branch], clone)
