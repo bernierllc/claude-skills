@@ -555,6 +555,28 @@ def test_same_file_const_path_is_resolved_and_unsafe_ones_are_reported():
     assert run("const P = '/a' as string + id;\napp.get(P, h)\n") == ([], ["unparsed-route-call"])
     assert run("app.get(P, h)\nconst P = '/a'") == ([("get", "/a")], [])
     assert run("const P = '/a';\napp.get<{ Params: X }>(P, h)\n") == ([("get", "/a")], [])
+    # a shape the neighbouring tokens look like a route use but is a binding: url rename, method-named function or class member
+    for src in (
+        "function f(req) { const { url: P } = req; app.get(P, h) }",
+        "const f = ({ url: P }) => { app.get(P, h) }",
+        "for (const { url: P } of list) { app.route({ method: 'GET', url: P, handler: h }) }",
+        "function get(P, h) { app.get(P, h) }",
+        "class R { delete(P, h) { router.delete(P, h) } }",
+        "function f<T>(P, h) { app.get(P, h) }",
+        "const f = <T,>(P, h) => { app.get(P, h) }",
+    ):
+        got = run("const P = '/a';\n" + src + "\n")
+        assert got[0] == [] and got[1] == ["unparsed-route-call"], (src, got)
+    # two real uses of one constant both resolve
+    assert run("const P = '/a';\napp.get(P, h)\napp.post(P, h)\n") == ([("get", "/a"), ("post", "/a")], [])
+    # one row per remaining shape: call-result, dynamic template, second declarator, loop var, cross-scope, block scope, EOF
+    assert run("const P = mk('/a');\napp.get(P, h)\n") == ([], ["unparsed-route-call"])
+    assert run("const P = `/a/${x}`;\napp.get(P, h)\n") == ([], ["unparsed-route-call"])
+    assert run("const A = 1, P = '/a';\napp.get(P, h)\n") == ([], ["unparsed-route-call"])
+    assert run("const P = '/a';\nfor (const P of xs) { app.get(P, h) }\n") == ([], ["unparsed-route-call"])
+    assert run("function f() { const P = '/a'; }\nfunction g() { app.get(P, h) }\n") == ([], ["unparsed-route-call"])
+    assert run("{ const P = '/a'; }\napp.get(P, h)\n") == ([], ["unparsed-route-call"])
+    assert run("const P = `/a`;\napp.get(P, h)\n") == ([("get", "/a")], [])
 
 
 if __name__ == "__main__":

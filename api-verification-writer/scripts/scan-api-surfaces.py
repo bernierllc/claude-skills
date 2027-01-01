@@ -181,12 +181,12 @@ def _skip_generic(toks: list[tuple[str, str]], j: int) -> int | None:
 _CONTINUES = {"as", "satisfies", "in", "instanceof"}
 
 
-def _string_consts(toks: list[tuple[str, str]]) -> dict[str, str]:
-    """`const NAME = '/path'` at the top level of this file, for a route path written as NAME. A name is
-    resolved only when EVERY occurrence of it is that one declaration or a route-path use (`x.get(NAME,` or
-    `url: NAME,`). Any other occurrence (parameter, let/var, destructuring, import, a second declaration, a
-    call argument) drops it, so no scope analysis is needed and a shadowed name is never guessed. A value that
-    continues (`'/a' + b`, `'/a'.x`, `'/a' as string + b`) and a value not starting with "/" are dropped too.
+def _string_consts(toks: list[tuple[str, str]]) -> tuple[dict[str, str], dict[str, int]]:
+    """Candidates for `const NAME = '/path'` at the top level of this file, and how often each name occurs.
+    A candidate counts only when every occurrence is that declaration or a route use the readers consume
+    (`x.get(NAME,` or a depth-1 `url: NAME` in `x.route({`); `js_routes` checks that, so no neighbouring-token
+    guess decides a use. A value that continues (`'/a' + b`, `'/a'.x`, `'/a' as string + b`), one not starting
+    with "/", a nested or repeated declaration is never a candidate.
     shortcut: same file only, so an imported constant stays an `unparsed-route-call`; upgrade: real parser plan."""
     count: dict[str, int] = {}
     for kind, val in toks:
@@ -212,21 +212,11 @@ def _string_consts(toks: list[tuple[str, str]]) -> dict[str, str]:
             found[name] = value
         else:
             found[name] = ""  # declared again or unusable: never resolvable
-    uses: dict[str, int] = {}
-    for k, (kind, val) in enumerate(toks):
-        if kind != "id" or found.get(val) in (None, ""):
-            continue
-        prev, nxt = toks[k - 1] if k else ("", ""), toks[k + 1] if k + 1 < len(toks) else ("", "")
-        before = toks[k - 2] if k > 1 else ("", "")
-        route_arg = _is(prev, "(") and _is(nxt, ",") and (
-            (before[0] == "id" and before[1] in METHODS) or _is(before, ">"))
-        route_url = _is(prev, ":") and before[1] == "url" and (_is(nxt, ",") or _is(nxt, "}"))
-        if route_arg or route_url:
-            uses[val] = uses.get(val, 0) + 1
-    return {n: v for n, v in found.items() if v and count[n] == 1 + uses.get(n, 0)}
+    return {n: v for n, v in found.items() if v}, count
 
 
-def _route_object(toks: list[tuple[str, str]], k: int, consts: dict[str, str] | None = None) -> list[tuple[str, str]]:
+def _route_object(toks: list[tuple[str, str]], k: int, consts: dict[str, str] | None = None,
+                  used: list[str] | None = None) -> list[tuple[str, str]]:
     """(method, url) pairs from the object literal opening at toks[k]; only its own literal keys count."""
     if k >= len(toks) or not _is(toks[k], "{"):
         return []
@@ -258,6 +248,8 @@ def _route_object(toks: list[tuple[str, str]], k: int, consts: dict[str, str] | 
         ends = _is(after, ",") or _is(after, "}") or after in _CASTS
         if val == "url":
             if first[0] == "id" and ends and consts and first[1] in consts:
+                if used is not None:
+                    used.append(first[1])
                 first = ("str", consts[first[1]])
             url = first[1] if first[0] == "str" and ends else None
         elif first[0] == "str" and ends:
@@ -293,7 +285,9 @@ def js_routes(text: str, parsed: set[int] | None = None, ignored: set[int] | Non
     starts: list[int] = []
     comments: list[tuple[int, str]] = []
     toks, out = js_tokens(text, starts, comments), []
-    consts = _string_consts(toks)
+    consts, count = _string_consts(toks)
+    uses: dict[str, int] = {}
+    pending: list[tuple[int, list[tuple[str, str]], list[str]]] = []
     ignored = set() if ignored is None else ignored
     ignored.update(_line_of(text, pos + m.start()) for pos, c in comments for m in IGNORE_RE.finditer(c))
     for i in range(len(toks) - 3):
@@ -305,19 +299,25 @@ def js_routes(text: str, parsed: set[int] | None = None, ignored: set[int] | Non
         j = _skip_generic(toks, i + 3)
         if j is None or j + 1 >= len(toks) or not _is(toks[j], "("):
             continue
-        found = []
+        found, used = [], []
         if name == "route":
-            found = _route_object(toks, j + 1, consts)
+            found = _route_object(toks, j + 1, consts, used)
         elif toks[j + 1][0] == "str" and j + 2 < len(toks) and (
                 _is(toks[j + 2], ",") or _is(toks[j + 2], ")") or toks[j + 2] in _CASTS):
             found = [(name, toks[j + 1][1])]
         elif toks[j + 1][0] == "id" and toks[j + 1][1] in consts and j + 2 < len(toks) and _is(toks[j + 2], ","):
             found = [(name, consts[toks[j + 1][1]])]
+            used.append(toks[j + 1][1])
         if _line_of(text, starts[i]) in ignored:
             continue
-        out += found
-        if found and parsed is not None:
-            parsed.add(starts[i])
+        for n in used:
+            uses[n] = uses.get(n, 0) + 1
+        pending.append((starts[i], found, used))
+    for start, found, used in pending:
+        if found and all(count[n] == 1 + uses[n] for n in used):
+            out += found
+            if parsed is not None:
+                parsed.add(start)
     return out
 
 
