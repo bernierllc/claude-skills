@@ -34,6 +34,7 @@ Every tool call passes through here, so non-Bash input exits at once.
 import base64
 import json
 import os
+import random
 import re
 import shlex
 import signal
@@ -417,9 +418,7 @@ def pr_state(d):
         if not branch or branch == "HEAD":
             return None
         for attempt in range(2):
-            out = subprocess.run(
-                ["gh", "pr", "view", branch, "--json", "state,baseRefName,mergeStateStatus"],
-                cwd=d, capture_output=True, text=True, timeout=_hook_timeout(8))
+            out = _gh(["gh", "pr", "view", branch, "--json", "state,baseRefName,mergeStateStatus"], HOOK_END, 8, d)
             if out.returncode != 0:
                 return None
             pr = json.loads(out.stdout)
@@ -683,11 +682,9 @@ def pr_create_dirs(cmd, cwd):
 def unpinned_fork(cwd):
     """Return 'owner/repo (fork of parent)' when cwd is a fork with no gh default repo."""
     try:
-        if subprocess.run(["gh", "repo", "set-default", "--view"], cwd=cwd,
-                          capture_output=True, text=True, timeout=_hook_timeout(8)).stdout.strip():
+        if _gh(["gh", "repo", "set-default", "--view"], HOOK_END, 8, cwd).stdout.strip():
             return None
-        out = subprocess.run(["gh", "repo", "view", "--json", "nameWithOwner,isFork,parent"],
-                             cwd=cwd, capture_output=True, text=True, timeout=_hook_timeout(8))
+        out = _gh(["gh", "repo", "view", "--json", "nameWithOwner,isFork,parent"], HOOK_END, 8, cwd)
         r = json.loads(out.stdout) if out.returncode == 0 else {}
         if r.get("isFork") and r.get("parent"):
             p = r["parent"]
@@ -788,6 +785,32 @@ def _hook_timeout(cap):
     return t
 
 
+# GitHub's wording for primary and secondary limits, on gh's stderr.
+RATE_LIMITED = re.compile(r"rate limit (already )?exceeded|secondary rate limit|submitted too quickly|HTTP 429", re.I)
+RATE_LIMIT_BACKOFF_S = 2.0
+
+
+def _gh(argv, deadline, cap, cwd):
+    """One gh call of at most cap seconds, never past the deadline; once more, after a jittered backoff, only
+    when it failed on a rate limit and the deadline has room. Otherwise the first result is returned and the
+    caller treats it as before. Raises OutOfTime when no time is left for the first call."""
+    def attempt(timeout):
+        return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+
+    timeout = _left(deadline, cap)
+    if timeout is None:
+        raise OutOfTime
+    out = attempt(timeout)
+    if out.returncode == 0 or not RATE_LIMITED.search(out.stderr or ""):
+        return out
+    wait = RATE_LIMIT_BACKOFF_S * (1 + random.random())  # jitter: a fleet of guards must not retry in step
+    if _left(deadline - wait, cap) is None:
+        return out
+    time.sleep(wait)
+    timeout = _left(deadline, cap)
+    return out if timeout is None else attempt(timeout)
+
+
 def green(e):
     # Check runs carry `conclusion` (empty while running); status contexts carry `state`.
     return (e.get("conclusion") or e.get("state") or "").upper() in GREEN
@@ -812,15 +835,14 @@ def _api(pr, path, jq, cwd, deadline):
     it on stdout, e.g. "404 Branch not protected"), else gh's stderr, so callers can tell a documented
     404 from a failure."""
     m = PR_URL.fullmatch(pr.get("url") or "")
-    timeout = _left(deadline, 15)
     if not m:
         return None, "no PR URL"
-    if timeout is None:
+    if _left(deadline, 15) is None:
         CUT_SHORT.append(path)
         return None, "gh time budget spent"
     try:
-        out = subprocess.run(["gh", "api", "--hostname", m.group(1), "--paginate", f"repos/{m.group(2)}/{path}",
-                              "--jq", f"{jq} | tojson"], cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        out = _gh(["gh", "api", "--hostname", m.group(1), "--paginate", f"repos/{m.group(2)}/{path}",
+                   "--jq", f"{jq} | tojson"], deadline, 15, cwd)
     except (OSError, subprocess.SubprocessError) as e:
         if isinstance(e, subprocess.TimeoutExpired):
             CUT_SHORT.append(path)
@@ -1077,13 +1099,12 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None):
         return f"can't resolve the merge's working directory ({cwd}); pass -R owner/repo"
     CUT_SHORT.clear()
     deadline = min(time.monotonic() + GH_BUDGET_S, HOOK_END)
-    timeout = _left(deadline, 8)
-    if timeout is None:  # the hook's budget is spent: refuse now rather than let the hook time out (which allows)
+    if _left(deadline, 8) is None:  # the hook's budget is spent: refuse now rather than let the hook time out (which allows)
         return OUT_OF_TIME
     try:
-        out = subprocess.run(["gh", "pr", "view", *([ref] if ref else []), *(["-R", repo] if repo else []), "--json",
-                              "statusCheckRollup,mergeStateStatus,headRefOid,number,url,headRefName,headRepository,baseRefName"],
-                             cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        out = _gh(["gh", "pr", "view", *([ref] if ref else []), *(["-R", repo] if repo else []), "--json",
+                   "statusCheckRollup,mergeStateStatus,headRefOid,number,url,headRefName,headRepository,baseRefName"],
+                  deadline, 8, cwd)
         if out.returncode != 0:
             return f"gh failed: {out.stderr.strip()}"
         view = json.loads(out.stdout)

@@ -38,6 +38,13 @@ jobs:
       contents: read # load the scripts from the default branch; read PR heads' trees
       pull-requests: read # list open PRs and read their heads
     steps:
+      # Every repo that vendors this file has the same cron. Wait 0-299 s, picked from the repo name, so they do
+      # not all call GitHub in the same minute. Done here, not in the cron, so the installed file stays identical.
+      - name: Spread the daily start across repos
+        if: github.event_name == 'schedule'
+        env:
+          REPO: ${{ github.repository }}
+        run: sleep $(( $(printf %s "$REPO" | cksum | cut -d ' ' -f1) % 300 ))
       - name: Mint a short-lived App token for the gate nudge
         id: app
         if: env.HAS_GATE_REFRESH_APP == 'true'

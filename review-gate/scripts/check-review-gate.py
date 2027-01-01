@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -96,14 +97,35 @@ def gh_deadline(deadline: float | None) -> Iterator[None]:
         _GH_DEADLINE.reset(token)
 
 
+# GitHub's wording for primary and secondary limits, on gh's stderr.
+RATE_LIMITED = re.compile(r"rate limit (already )?exceeded|secondary rate limit|submitted too quickly|HTTP 429", re.I)
+RATE_LIMIT_BACKOFF_S = 2.0
+
+
+def retry_rate_limit(attempt: Any, deadline: float | None) -> subprocess.CompletedProcess:
+    """attempt() once more, after a jittered backoff, only when it failed on a rate limit and the deadline has
+    room. Otherwise the first result is returned, and the caller blocks on it as before."""
+    proc = attempt()
+    if proc.returncode == 0 or not RATE_LIMITED.search(proc.stderr or ""):
+        return proc
+    wait = RATE_LIMIT_BACKOFF_S * (1 + random.random())  # jitter: a fleet of guards must not retry in step
+    if deadline is not None and deadline - time.monotonic() < wait + 1:
+        return proc
+    time.sleep(wait)
+    return attempt()
+
+
 def run_by_deadline(cmd: list[str], **kw: Any) -> subprocess.CompletedProcess:
     """subprocess.run cut off at the gh_deadline in force (none outside one); raises TimeoutExpired when spent.
     Every gh subprocess on the merge-guard path goes through here, so one budget covers them all."""
     deadline = _GH_DEADLINE.get()
-    timeout = None if deadline is None else deadline - time.monotonic()
-    if timeout is not None and timeout <= 0:
-        raise subprocess.TimeoutExpired(cmd, 0)
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kw)
+
+    def attempt() -> subprocess.CompletedProcess:
+        timeout = None if deadline is None else deadline - time.monotonic()
+        if timeout is not None and timeout <= 0:
+            raise subprocess.TimeoutExpired(cmd, 0)
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kw)
+    return retry_rate_limit(attempt, deadline)
 
 
 def _describe_call(args: list[str]) -> str:
