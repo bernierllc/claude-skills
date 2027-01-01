@@ -584,11 +584,12 @@ def scan_code(root: Path, nested_repos: list[str], findings: list[dict] | None =
             for path, methods in FLASK_RE.findall(text):
                 for meth in re.findall(r"[A-Za-z]+", methods or "") or ["GET"]:
                     routes.append({"method": meth.upper(), "path": normalize(path), "file": rel, "framework": "flask"})
-    # one route, one entry: the same (method, path) can be registered from several files
-    seen: dict[tuple[str, str], dict] = {}
+    # one registration, one entry. Paths are router-relative (mount prefixes are not resolved), so the same
+    # (method, path) in two files can be two different routes; only a repeat within one file is a duplicate.
+    seen: dict[tuple[str, str, str], dict] = {}
     for r in routes:
         if r["method"] != "OPTIONS":  # CORS preflight, never documented
-            seen.setdefault((r["method"], r["path"]), r)
+            seen.setdefault((r["method"], r["path"], r["file"]), r)
     return list(seen.values())
 
 
@@ -600,6 +601,36 @@ def same_route(spec_path: str, code_path: str) -> bool:
     """Code paths often omit a mount prefix, so accept a suffix match on segment boundaries."""
     spec_path, code_path = canon(spec_path), canon(code_path)
     return spec_path == code_path or (code_path != "/" and spec_path.endswith(code_path))
+
+
+def documented_routes(spec_ops: list[dict], code_routes: list[dict]) -> set[int]:
+    """Indexes of the code routes the spec documents. A route whose path equals an operation's is documented by
+    it. A route that only suffix-matches (it omits a mount prefix) is documented only if it holds its own
+    operation: two routers that both say `/items` cannot both be the one documented `/v1/hello/a/items`, and
+    the scan cannot tell which mount is which, so the extra route is left undocumented (a bipartite matching)."""
+    match = lambda o, r: o["method"] == r["method"] and same_route(o["path"], r["path"])
+    documented: set[int] = set()
+    candidates: list[list[int]] = []  # per operation with no exact route: the routes it could document by suffix
+    for o in spec_ops:
+        exact = [i for i, r in enumerate(code_routes) if match(o, r) and canon(o["path"]) == canon(r["path"])]
+        documented.update(exact)
+        if not exact:
+            candidates.append([i for i, r in enumerate(code_routes) if match(o, r)])
+    owner: dict[int, int] = {}  # route index -> the candidate list that holds it
+
+    def assign(k: int, seen: set[int]) -> bool:
+        for i in candidates[k]:
+            if i in documented or i in seen:
+                continue
+            seen.add(i)
+            if i not in owner or assign(owner[i], seen):
+                owner[i] = k
+                return True
+        return False
+
+    for k in range(len(candidates)):
+        assign(k, set())
+    return documented | set(owner)
 
 
 def drift(spec_ops: list[dict], code_routes: list[dict], findings: list[dict]) -> None:
@@ -616,10 +647,15 @@ def drift(spec_ops: list[dict], code_routes: list[dict], findings: list[dict]) -
                                    "this is probably the wrong spec (a runtime-built spec? a legacy file?) or the wrong scope. "
                                    "Pass the real spec via --openapi <file|url> and/or scope with --prefix. Per-route drift suppressed."})
         return
-    for r in code_routes:
-        if not any(o["method"] == r["method"] and same_route(o["path"], r["path"]) for o in spec_ops):
+    documented = documented_routes(spec_ops, code_routes)
+    for i, r in enumerate(code_routes):
+        if i not in documented:
+            shared = any(o["method"] == r["method"] and same_route(o["path"], r["path"]) for o in spec_ops)
             findings.append({"kind": "undocumented-route", "id": f"{r['method']} {r['path']}", "file": r["file"],
-                             "detail": "route exists in code but not in the OpenAPI spec"})
+                             "detail": "the spec operation this route's path matches is already taken by another route "
+                                       "with the same router-relative path (mount prefixes are not resolved); "
+                                       "document this route's own mount path, or acknowledge it with --exclude"
+                                       if shared else "route exists in code but not in the OpenAPI spec"})
     for o in spec_ops:
         if not any(o["method"] == r["method"] and same_route(o["path"], r["path"]) for r in code_routes):
             findings.append({"kind": "spec-without-route", "id": f"{o['method']} {o['path']}",
