@@ -87,8 +87,11 @@ describe('CI proof templates', () => {
     expect(existsSync(join(dir, 'env'))).toBe(false);
   });
 
-  it('fails a private run whose specs need a state that no secret supplies', async () => {
-    const error = await restore({ STATE_JSON: '', REPO_VISIBILITY: 'private' }, generated).catch((e) => e);
+  it.each([
+    ['the documented helper', generated],
+    ['bracket access', "process.env['VERIFICATION_STORAGE_STATE']"],
+  ])('fails a private run that needs an unset secret: %s', async (_, helper) => {
+    const error = await restore({ STATE_JSON: '', REPO_VISIBILITY: 'private' }, helper).catch((e) => e);
     expect(error.stdout).toContain('::error::');
   });
 
@@ -97,6 +100,22 @@ describe('CI proof templates', () => {
     expect(read('templates/ci/playwright.ci.config.ts')).toContain("trace: 'on'");
     expect(workflow).toContain('runs-on: ubuntu-latest');
     expect(workflow.match(/^\s+path: (.*)$/m)[1]).toBe('tests/verification-playwright/test-results/**/trace.zip');
+  });
+});
+
+describe('generated spec gate, other helpers', () => {
+  let dir;
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('finds the strategy and leaks in any helper file', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'gate-'));
+    await mkdir(join(dir, 'tests/verification-playwright/helpers'), { recursive: true });
+    await writeFile(join(dir, 'tests/verification-playwright/helpers/session.js'), 'const STORAGE_STATE = process.env.VERIFICATION_STORAGE_STATE;\nconsole.log(STORAGE_STATE);');
+    const results = await checkSpecArtifacts({ items: {} }, dir);
+    expect(results.map((r) => r.status)).toEqual(['fail']);
   });
 });
 
@@ -113,6 +132,9 @@ describe('generated spec gate', () => {
     ['rejects a read file', 'const s = readFileSync(process.env.VERIFICATION_STORAGE_STATE);', 'fail'],
     ['rejects an attached file', "await test.info().attach('s', { path: STORAGE_STATE });", 'fail'],
     ['rejects a required file', 'const s = require(STORAGE_STATE);', 'fail'],
+    ['rejects a resolved require', 'require(path.resolve(STORAGE_STATE));', 'fail'],
+    ['rejects code after a comment', '/* x */ console.log(STORAGE_STATE);', 'fail'],
+    ['accepts a logged role skip reason', 'console.log(STORAGE_STATE_ADMIN_SKIP);', 'pass'],
     ['accepts a warning comment', '// never console.log STORAGE_STATE', 'pass'],
     ['accepts a logged skip reason', 'console.warn(STORAGE_STATE_SKIP);', 'pass'],
     ['accepts a required helper', "const { STORAGE_STATE } = require('../helpers/auth');", 'pass'],

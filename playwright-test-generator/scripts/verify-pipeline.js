@@ -180,12 +180,12 @@ export async function checkItemConsistency(manifest, projectDir) {
 
 // The saved sign-in state is a credential: specs may hand its path to Playwright, nothing else.
 // Same-line matches only: a tripwire for the obvious cases, not a proof.
-const STATE_LEAK = /readFile|createReadStream|(require|import)\(\s*(process\.env\.)?\w*STORAGE_STATE|console\.|process\.std(out|err)|\.attach\(/;
+const STATE_LEAK = /readFile|createReadStream|(require|import)\([^)'"]*STORAGE_STATE|console\.|process\.std(out|err)|\.attach\(/;
 
 function leaksState(content) {
   return content.split('\n').some(line => {
-    const code = line.replace(/STORAGE_STATE_SKIP\w*/g, '');
-    return !/^\s*(\/\/|\/?\*)/.test(code) && code.includes('STORAGE_STATE') && STATE_LEAK.test(code);
+    const code = line.replace(/STORAGE_STATE\w*SKIP\w*/g, '');
+    return !/^\s*(\/\/|\*(?!\/)|\/\*(?!.*\*\/))/.test(code) && code.includes('STORAGE_STATE') && STATE_LEAK.test(code);
   });
 }
 
@@ -195,10 +195,12 @@ function leaksState(content) {
 export async function checkSpecArtifacts(manifest, projectDir) {
   const specFiles = [...new Set(Object.values(manifest.items).map(i => i.spec_file).filter(Boolean))];
   const results = [];
-  const helper = 'tests/verification-playwright/helpers/auth.ts';
-  const helperPath = join(projectDir, helper);
-  const helperSource = existsSync(helperPath) ? readFileSync(helperPath, 'utf8') : '';
-  for (const file of [...specFiles, helper]) {
+  const helperDir = 'tests/verification-playwright/helpers';
+  const helpers = existsSync(join(projectDir, helperDir))
+    ? readdirSync(join(projectDir, helperDir)).filter(f => /\.[cm]?[jt]s$/.test(f)).map(f => `${helperDir}/${f}`)
+    : [];
+  const helperSource = helpers.map(f => readFileSync(join(projectDir, f), 'utf8')).join('\n');
+  for (const file of [...specFiles, ...helpers]) {
     const fullPath = join(projectDir, file);
     if (!existsSync(fullPath)) continue; // missing-spec is reported by checkSpecFiles
     const content = readFileSync(fullPath, 'utf8');

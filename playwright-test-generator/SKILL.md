@@ -412,10 +412,10 @@ test.describe('Event Detail - Admin', () => {
 ```
 
 - Set `auth.ready: true` once the helper exists. The unset-variable skip happens at run time (skip reason 1), so no `.skip()` is written into the marked blocks.
-- One file is one identity. For several roles, export one constant per role, each from its own variable (`VERIFICATION_STORAGE_STATE_ADMIN`), and its own skip message naming that variable. Give the CI workflow one secret and restore step per variable, each writing its own file, or every role signs in as the last one restored.
+- One file is one identity. For several roles, export one constant per role, each from its own variable (`VERIFICATION_STORAGE_STATE_ADMIN`), and its own skip message naming that variable. Give the CI workflow one secret and restore step per variable, each writing its own file and naming its variable in the `grep`, or every role signs in as the last one restored.
 - A state file that is not valid JSON makes Playwright's error quote its first characters. Check for that before sharing local logs.
 - These tests must not sign out: that can revoke the saved session for every later test.
-- `verify-pipeline.js` catches the obvious cases, one line in a spec or `helpers/auth.ts` that reads, logs or attaches the state. Passing it does not prove the rule above was followed.
+- `verify-pipeline.js` catches the obvious cases, one line in a spec or a `helpers/` file that reads, logs or attaches the state. Passing it does not prove the rule above was followed.
 
 ### CI proof run (trace as evidence)
 
@@ -428,9 +428,11 @@ test.describe('Event Detail - Admin', () => {
 | `templates/ci/playwright.ci.config.ts` | `tests/verification-playwright/playwright.ci.config.ts` |
 | `templates/ci/verification-proof.yml` | `.github/workflows/verification-proof.yml` |
 
+When installing, also append `test-results/` to `tests/verification-playwright/.gitignore`: a local run of the CI config writes traces too.
+
 The templates assume npm at the repository root, and a run in which no test runs fails on purpose, because there is no trace to keep. Set the repository variable `VERIFICATION_BASE_URL` and, for signed-in tests, the secret `VERIFICATION_STORAGE_STATE_JSON` (the contents of the state file). `npx playwright codegen --save-storage=<file> <url>` opens a browser where a person signs in, and saves the state on close. Write that file outside the repository, delete it once the secret is set, and replace the secret when the session expires (GitHub caps a secret at 48 KB). In a private repository the run fails if `helpers/` uses the variable and the secret is unset.
 
-**A trace contains the session.** `trace.zip` records request cookies, `Authorization` headers, typed values, response bodies, screenshots and page snapshots, so anyone who can download the artifact can use that session. Use a least-privilege test account and keep retention short. The workflow fails in a public or internal repository, where traces cannot be kept safely. A local run of the CI config writes traces too: when installing, append `test-results/` to `tests/verification-playwright/.gitignore`.
+**A trace contains the session.** `trace.zip` records request cookies, `Authorization` headers, typed values, response bodies, screenshots and page snapshots, so anyone who can download the artifact can use that session. Use a least-privilege test account and keep retention short. The workflow fails in a public or internal repository, where traces cannot be kept safely.
 
 ## Test Completeness Standards
 
@@ -871,7 +873,7 @@ Browser-verification findings feed back to verification-writer, which updates do
 ### 4.3.0
 - **`storage-state` auth strategy.** Specs take the path of a saved sign-in state from `VERIFICATION_STORAGE_STATE`, never read or log the file, and skip with a reason when it is unset.
 - **CI proof run.** `templates/ci/` adds a Playwright config with `trace: 'on'` and a run-after-merge workflow that uploads the traces. Private repositories only.
-- `verify-pipeline.js` flags the obvious same-line cases of a spec or auth helper reading, logging or attaching the sign-in state.
+- `verify-pipeline.js` flags the obvious same-line cases of a spec or helper reading, logging or attaching the sign-in state.
 
 ### 4.0.3
 

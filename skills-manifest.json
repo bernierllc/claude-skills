@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2027-01-01T03:51:42.870087+00:00",
+  "generatedAt": "2027-01-01T03:55:37.963564+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.1.4",
@@ -46,7 +46,7 @@
       "version": "2.6.0",
       "description": "Use when performing manual QA verification of web application features in a browser, running verification checklists, testing a feature and its tangential features after code changes, or running an unattended CI check with a saved sign-in state",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:10f119ed736bd5a60c7a5dd619018c6318951ef244445b5d74f54c1a2086ee6f"
+      "contentDigest": "sha256:93b1da702bc798d9a6e44df4f3bed77be862833eda356644077f601618474384"
     },
     "bug-echo": {
       "version": "1.8.1",
@@ -201,7 +201,7 @@
     "playwright-test-generator": {
       "version": "4.3.0",
       "description": "Convert verification docs to Playwright tests incrementally. Read verification checklists from docs/verification/, diff against a manifest, and produce or patch Playwright .spec.ts files. Support incremental updates, test pinning, missing data-testid tracking, hook-driven automation, auth-aware test generation, version-tracked derivative metadata, interaction classification, and completeness enforcement. Use when setting up automated regression testing from verification docs, when verification docs change, or when manifest items are flagged pending_generation.",
-      "contentDigest": "sha256:5d137d8edd3f678d8694787a087c33e420ae8cd9d32e3fe5e3efd685b7211a6a"
+      "contentDigest": "sha256:b9ab6ea1cc40481fadeaa97f6a3a88cc4a8a71b9c39f5c51492f8534798bb830"
     },
     "playwright-test-runner": {
       "version": "1.5.0",

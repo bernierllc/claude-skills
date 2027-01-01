@@ -52,7 +52,7 @@ On `missing-state-file`, stop and report that `VERIFICATION_STORAGE_STATE` point
 
 **The state file is a credential.** Never open, read, copy, print or log the file or its path. Never dump cookies, local storage, `Cookie`, `Set-Cookie` or `Authorization` header values, tokens in URLs, or response bodies that carry them into the conversation or the run log, and do not call tools that read browser storage.
 
-**Browser:** use Playwright MCP only, because Chrome MCP cannot load a state file. Whoever starts the run starts the server with the state loaded (`--isolated --storage-state=<path>`). If Playwright MCP is not available, stop and report it. Before passing a signed-in section, confirm something only the named role sees when signed in; a sign-in page or redirect can render cleanly. If a signed-in page behaves as signed out, record the section BLOCKED ("saved sign-in state not loaded or expired").
+**Browser:** use Playwright MCP only, because Chrome MCP cannot load a state file. Whoever starts the run starts the server with the state loaded (`--isolated --storage-state=<path>`). If Playwright MCP is not available, stop and report it. Before passing a signed-in section, confirm something that identifies the named role, such as the account name or role badge; a sign-in page or redirect can render cleanly. If a signed-in page behaves as signed out, record the section BLOCKED ("saved sign-in state not loaded or expired").
 
 These rules replace their interactive counterparts:
 - No login pause, no login attempt, no questions and no waiting for approval.
@@ -63,7 +63,7 @@ These rules replace their interactive counterparts:
 - The state is one identity, and the request names its role. If the scope has signed-in sections and no role is named, stop and report it. Run public sections and that role's sections; record other roles BLOCKED. Do not clear cookies or sign out, which can revoke the saved session.
 - Skip the log-management questions and leave `.gitignore` alone.
 - Do not invoke verification-writer, which asks questions and rewrites docs. List stale or missing items in the log. If there are no checklist docs, stop and report that.
-- End the log and the terminal summary with `Blocked: <items>`, `Not run: <items>` and one line, `GATE: PASS` or `GATE: FAIL`. It is FAIL on any failed, fixed or systemic item, any BLOCKED item, page or section that is public or belongs to the named role, or when nothing passed. Every "stop and report" above, including a failed preflight, also ends with `GATE: FAIL`.
+- End the log and the terminal summary with `Blocked: <items>`, `Not run: <items>` and one line, `GATE: PASS` or `GATE: FAIL`. It is FAIL on any failed, fixed or systemic item, any BLOCKED item, page or section that is public or belongs to the named role, or when nothing passed. `Not run` is only for those destructive steps; anything else unfinished is BLOCKED. Every "stop and report" in this skill, including a failed preflight, also ends with `GATE: FAIL`.
 
 ## When to Use
 
@@ -76,7 +76,7 @@ These rules replace their interactive counterparts:
 
 You MUST complete these in order:
 
-0. **Preflight** — run `bash scripts/preflight.sh` from the skill directory. If exit code is 0, continue. If non-zero, print its stdout verbatim to the user and STOP. The preflight verifies that `docs/verification/pages/` exists and contains at least one `.md` file. This check runs before memory lookup so a stale memory pointing at a deleted docs path can't lead to a confused fallback. Then run the check in "Non-interactive Mode".
+0. **Preflight** — first run the check in "Non-interactive Mode". Then run `bash scripts/preflight.sh` from the skill directory. If exit code is 0, continue. If non-zero, print its stdout verbatim to the user and STOP. The preflight verifies that `docs/verification/pages/` exists and contains at least one `.md` file. This check runs before memory lookup so a stale memory pointing at a deleted docs path can't lead to a confused fallback.
 1. **Find verification docs**
 2. **Determine scope and depth**
 3. **Detect environment**
