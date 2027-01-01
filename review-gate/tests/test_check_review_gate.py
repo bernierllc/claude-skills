@@ -2336,7 +2336,7 @@ if m:
     print(json.dumps({"permission": perm} if perm != "MISSING" else {})); sys.exit(0)
 q = next(a[6:] for a in args if a.startswith("query="))
 open(os.environ["FAKE_GQL"] + ".gql", "a").write("1\n")  # one line per GraphQL call
-var =dict(a.split("=", 1) for a in args[args.index("graphql"):] if "=" in a and not a.startswith("query="))
+var = dict(a.split("=", 1) for a in args[args.index("graphql"):] if "=" in a and not a.startswith("query="))
 i = int(var.get("cursor", "0"))
 def page(pages, i):
     return {"pageInfo": {"hasNextPage": i + 1 < len(pages), "endCursor": str(i + 1)}, "nodes": pages[i]}
@@ -2345,6 +2345,9 @@ if "node(id" in q:
     print(json.dumps({"data": {"node": {"comments": page(pages, i)}}})); sys.exit(0)
 m = re.search(r"pullRequest\(number:\$number\) \{\s*(\w+)\(first", q)
 if not m:  # the combined query: the PR's scalars and page 1 of every connection it names
+    for needle in ("labels(first: 50)", "reviews(first: 50)", "comments(first: 50)", "reviewThreads(first: 50)",
+                   "commit { oid }", "authorAssociation", "headRefOid"):
+        assert needle in q, "combined query lost " + needle
     out = dict(fx["pr"])
     for f in ("labels", "reviews", "comments", "reviewThreads"):
         if f not in fx.get("missing", ()):
@@ -2412,10 +2415,9 @@ for field in ("labels", "reviews", "comments", "reviewThreads"):
 # GraphQL calls per pr_payload: one for the whole PR, however many threads it has; a connection (or a
 # thread's comments) longer than one page adds exactly one call per further page, never one per thread.
 def _gql_calls(fx):
-    Path(str(Path(_gd, "fx.json")) + ".gql").unlink(missing_ok=True)
-    _run(fx)  # also runs the script in a subprocess; count only the in-process pr_payload below
-    Path(str(Path(_gd, "fx.json")) + ".gql").unlink(missing_ok=True)
     path = Path(_gd, "fx.json")
+    path.write_text(_json.dumps(fx))
+    Path(str(path) + ".gql").unlink(missing_ok=True)
     old = os.environ.copy(); os.environ.update(PATH=f"{_gd}:{os.environ['PATH']}", FAKE_GQL=str(path))
     try:
         g.pr_payload("o", "r", 7)
