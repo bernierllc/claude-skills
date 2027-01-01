@@ -1845,3 +1845,23 @@ assert limited_merge(1) == (None, 2), limited_merge(1)
 for failures, err, calls in ((2, LIMIT, 2), (1, "GraphQL: Could not resolve to a PullRequest", 1)):
     msg, n = limited_merge(failures, err)
     assert n == calls and f"gh failed: {err}" in msg, (msg, n)
+
+# No retry for a secondary limit or without room for the backoff, and a spent budget never calls gh.
+def limited_call(err, left):
+    calls = []
+    def run(args, **kw):
+        calls.append(args)
+        return _R(1, "", err)
+    g.subprocess.run = run
+    try:
+        out = g._gh(["gh", "api", "x"], g.time.monotonic() + left, 8, ".")
+        return out.returncode, out.stderr, len(calls)
+    except g.OutOfTime:
+        return "spent", len(calls)
+    finally:
+        g.subprocess.run = _run
+
+SECONDARY = "gh: You have exceeded a secondary rate limit (HTTP 403)"
+for err, left, want in ((SECONDARY, 10, (1, SECONDARY, 1)), (LIMIT, 1.005, (1, LIMIT, 1)),
+                        (LIMIT, -1, ("spent", 0))):
+    assert limited_call(err, left) == want, (err, left, limited_call(err, left))

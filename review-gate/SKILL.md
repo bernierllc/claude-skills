@@ -1,7 +1,7 @@
 ---
 name: review-gate
 description: Enforce adversarial review before merge via a trusted pull_request_target gate and PreToolUse merge guard. Use when installing review gates on a repo, when merge must wait for unresolved threads or unanswered P2s, or when doctoring whether a repo's ruleset and review-gate.yml are configured. Companion to adversarial-review and pr-merge-flow.
-version: 5.4.3
+version: 5.4.4
 author: Bernier LLC
 ---
 
@@ -66,6 +66,8 @@ aec run-script skill:review-gate reply-close.py -- -R my-org/my-app --pr 12 --th
 Name exactly one disposition: `--fixed` (writes `fixed in <head>`), `--tracked <Notion URL>` (only when the fix is a separate planned unit that already has a plan file; otherwise fix the P2 now) or `--not-a-finding <reason>`. Nothing is inferred, and fixed is never the default. `--head` must equal the PR's live head, or the helper refuses, so a reply cannot vouch for a head nobody reviewed. It refuses a thread from another PR and a `--thread` that is not a `PRRT_` id, and warns when your repo permission is below write, since the gate then counts the reply only if GitHub lists you as an owner, member or collaborator. `--dry-run` runs every check and prints the reply without posting it. Exit 0 = posted (or the dry run passed), 1 = a check failed and nothing was posted, 2 = usage or API error. It never resolves the thread and never changes labels, the body or checks: it prints the command that re-fires the gate, for you to run.
 
 3.4.0 adds `scripts/reply-close.py` (above) and `tests/test_reply_close.py`. Authors run it through `aec run-script`; it is not vendored into repos, and the workflow, checker and detector bytes are unchanged, so there is nothing to re-vendor.
+
+Upgrading to 5.4.4 (tests only; no check changed). `tests/test_rate_limit_retry.py` no longer loads pr-merge-flow's `pr-guard.py`, so it passes in a repo where pr-merge-flow is older or absent. The cases for the guard now live in pr-merge-flow 1.12.2's own tests, and pr-merge-flow's behaviour does not change. The workflows and `scripts/` are unchanged. A vendored 5.4.3 is reported as behind upstream until you re-vendor with the fix command the gate prints.
 
 Upgrading to 5.4.3 (one retry on a rate limit; no check changed). A `gh` call made by the merge guard or the gate checker that fails with GitHub's primary rate-limit message (not a secondary limit) is retried once after 2 to 4 seconds, when its time budget has room; anything else blocks as before. The child check scripts' own REST calls are not retried. The daily refresh now waits 0 to 299 seconds, picked from the repo name, before it starts. Re-vendor as for any release: `aec install skill review-gate`, then `aec run-script skill:review-gate install-workflow.py --force`, then commit the skill, the two workflows and `scripts/`.
 
