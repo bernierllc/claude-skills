@@ -2335,6 +2335,7 @@ if m:
         print("gh: Server Error (HTTP 502)", file=sys.stderr); sys.exit(1)
     print(json.dumps({"permission": perm} if perm != "MISSING" else {})); sys.exit(0)
 q = next(a[6:] for a in args if a.startswith("query="))
+open(os.environ["FAKE_GQL"] + ".gql", "a").write("1\n")  # one line per GraphQL call
 var = dict(a.split("=", 1) for a in args[args.index("graphql"):] if "=" in a and not a.startswith("query="))
 i = int(var.get("cursor", "0"))
 def page(pages, i):
@@ -2343,8 +2344,15 @@ if "node(id" in q:
     pages = fx["thread_pages"][var["id"]]
     print(json.dumps({"data": {"node": {"comments": page(pages, i)}}})); sys.exit(0)
 m = re.search(r"pullRequest\(number:\$number\) \{\s*(\w+)\(first", q)
-if not m:
-    print(json.dumps({"data": {"repository": {"pullRequest": fx["pr"]}}})); sys.exit(0)
+if not m:  # the combined query: the PR's scalars and page 1 of every connection it names
+    for needle in ("labels(first: 50)", "reviews(first: 50)", "\n      comments(first: 50)", "reviewThreads(first: 50)",
+                   "commit { oid }", "authorAssociation", "headRefOid"):
+        assert needle in q, "combined query lost " + needle
+    out = dict(fx["pr"])
+    for f in ("labels", "reviews", "comments", "reviewThreads"):
+        if f not in fx.get("missing", ()):
+            out[f] = page(fx[f], 0)
+    print(json.dumps({"data": {"repository": {"pullRequest": out}}})); sys.exit(0)
 field = m.group(1)
 if field in fx.get("missing", ()):
     print(json.dumps({"data": {"repository": {"pullRequest": {}}}})); sys.exit(0)
@@ -2403,6 +2411,34 @@ for field in ("labels", "reviews", "comments", "reviewThreads"):
     assert isinstance(_r, RuntimeError) and _rc == 2, (field, _r, _out)
     assert f"pullRequest.{field}" in _out, _out
 
+
+# GraphQL calls per pr_payload: one for the whole PR, however many threads it has; a connection (or a
+# thread's comments) longer than one page adds exactly one call per further page, never one per thread.
+def _gql_calls(fx):
+    path = Path(_gd, "fx.json")
+    path.write_text(_json.dumps(fx))
+    Path(str(path) + ".gql").unlink(missing_ok=True)
+    old = os.environ.copy(); os.environ.update(PATH=f"{_gd}:{os.environ['PATH']}", FAKE_GQL=str(path))
+    try:
+        g.pr_payload("o", "r", 7)
+    finally:
+        os.environ.clear(); os.environ.update(old)
+    log = Path(str(path) + ".gql")
+    return len(log.read_text().split()) if log.exists() else 0
+_closed = lambda i: _thread(f"T{i}", [_p2_root, _closer])
+_one = dict(labels=[[{"name": "review:high"}]], reviews=[[]], comments=[[]])
+# one call for the whole PR, with no threads or with 50 (a full page) of them
+assert _gql_calls(_fixture(**_one, reviewThreads=[[]])) == 1
+assert _gql_calls(_fixture(**_one, reviewThreads=[[_closed(i) for i in range(50)]])) == 1
+# the default fixture has a second page on each of the four connections: 1 + 4
+assert _gql_calls(_fixture()) == 5
+# only reviewThreads has a second page: 1 + 1, with or without 50 threads on each page
+assert _gql_calls(_fixture(**_one, reviewThreads=[[], [_closed(1)]])) == 2
+assert _gql_calls(_fixture(**_one, reviewThreads=[[_closed(i) for i in range(50)], [_closed(99)]])) == 2
+# two threads with a second page of comments each: +1 per such thread, not per thread
+_fx = _fixture(**_one, reviewThreads=[[_thread("A", [_p2_root], more=True), _thread("B", [_p2_root], more=True), _closed(3)]],
+               thread_pages={"A": [[], [_closer]], "B": [[], [_closer]]})
+assert _gql_calls(_fx) == 3
 
 # a next page with no cursor fails closed instead of returning page 1
 try:
