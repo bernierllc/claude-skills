@@ -141,8 +141,7 @@ ACTIONS_APP = 15368
 def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(), owners=None, titles=None,
         branches=None, host="github.com", calls=None, check_runs=None, cr=None, policy=NOT_FOUND, rules=(),
         protection=NOT_PROTECTED, base="main", pulls=None, fresh=_R(0, "guard check fresh"),
-        steps=None, annotations=None, head_ref="feat", extra_jobs=None, head_repo="o/r",
-        classic=NOT_PROTECTED, bypass="pull_requests_only"):
+        head_ref="feat"):
     """`gh pr view` returns the rollup for PR o/r#5 (head branch feat); `gh api .../actions/runs` resolves
     each run id to its workflow file. By default a run's path follows its workflowName; `paths` overrides
     it per run id (None = the API does not list that run), `events` the event, `owners` its pull_requests
@@ -168,10 +167,6 @@ def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(),
                 calls.append(args)
         if args[:2] == ["gh", "api"] and api_rc:
             return _R(api_rc, "", "boom")
-        if args[:2] == ["gh", "api"] and path.startswith("repos/o/r/actions/jobs/"):  # a job's steps (billing waiver)
-            return _jq(args, {"steps": [{"name": "s"}] * (steps or {}).get(path.rpartition("/")[2], 0)}, 0)
-        if args[:2] == ["gh", "api"] and path.endswith("/annotations"):  # a check run's annotations (billing waiver)
-            return _jq(args, [{"message": m} for m in (annotations or {}).get(path.split("/")[-2], [])], 0)
         if args[:2] == ["gh", "api"] and ("/check-runs" in path or "/check-suites" in path):
             app_q = path.partition("check-suites?app_id=")[2].partition("&")[0]
             assert path in (f"repos/o/r/commits/{HEAD_SHA}/check-runs?filter=all&per_page=100",
@@ -200,12 +195,6 @@ def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(),
                 return policy
             text = policy if isinstance(policy, str) else json.dumps(policy)
             return _jq(args, {"type": "file", "encoding": "base64", "content": base64.b64encode(text.encode()).decode()}, 0)
-        if args[:2] == ["gh", "api"] and path.endswith("/protection"):  # classic protection, the --admin check
-            assert path == f"repos/o/r/branches/{quote(base, safe='')}/protection", args
-            return classic if isinstance(classic, _R) else _jq(args, classic, 0)
-        if args[:2] == ["gh", "api"] and "/rulesets/" in path:  # one ruleset, the --admin check
-            assert re.fullmatch(r"repos/o/r/rulesets/\d+", path), args  # the id comes from rules/branches (1.11.0)
-            return bypass if isinstance(bypass, _R) else _jq(args, {"current_user_can_bypass": bypass}, 0)
         if args[:2] == ["gh", "api"] and "/rules/branches/" in path:
             assert path == f"repos/o/r/rules/branches/{quote(base, safe='')}?per_page=100", args
             return rules if isinstance(rules, _R) else _jq(args, list(rules), 0)
@@ -227,10 +216,9 @@ def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(),
         if args[:2] == ["gh", "api"] and "/jobs?" in path:
             run_id = re.search(r"/runs/(\d+)/jobs", path).group(1)
             jobs = [{"id": int(m.group(2)), "name": e.get("name"), "conclusion": e.get("conclusion") or None,
-                     "steps": [{"name": "s"}] * (steps or {}).get(m.group(2), 0)}
+                     "steps": []}
                     for e in rollup or [] if id(e) not in {id(f) for f in forged}
                     and (m := g.RUN_ID.search(e.get("detailsUrl") or "")) and m.group(1) == run_id]
-            jobs += (extra_jobs or {}).get(run_id, [])  # earlier attempts of a job: {"id","name","conclusion","steps"}
             return _jq(args, {"jobs": jobs}, api_rc)
         if args[:2] == ["gh", "api"]:
             assert f"head_sha={HEAD_SHA}" in path, args
@@ -247,7 +235,7 @@ def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(),
             return _jq(args, {"workflow_runs": out}, api_rc)
         return _R(rc, json.dumps({"statusCheckRollup": rollup, "headRefOid": HEAD_SHA, "number": 5,
                                   "url": f"https://{host}/o/r/pull/5", "headRefName": head_ref,
-                                  "headRepository": {"nameWithOwner": head_repo}, "baseRefName": base}), err)
+                                  "headRepository": {"nameWithOwner": "o/r"}, "baseRefName": base}), err)
     return run
 
 _run = g.subprocess.run
@@ -1797,508 +1785,40 @@ for c in more_fine:
 for c in ["gh pr merge 5 -R o/r --subject \"$X GH_REPO\"", "gh pr merge 5 -R o/r --body \"$(export GH_REPO=a/b)\"",
           "gh pr merge 5 -R o/r --subject 'a' ; export GH_REPO=x/y"]:
     assert g.selector_risk(c), c
-# ---- 1.9.0: not-green-ok waives GitHub's billing refusals on the ask#463 PRs, nothing else ----
-# 1.11.0: a pattern (head branch exactly ci/ubicloud-runners in the org) plus one named exception, not a PR table.
-assert (g.NOT_GREEN_ORG, g.NOT_GREEN_BRANCH) == ("bernierllc", "ci/ubicloud-runners")
-assert g.NOT_GREEN_EXTRA_PRS == {("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2")}
-for _repo, _n, _br, _ok in [("bernierllc/nevar-api", 129, "ci/ubicloud-runners", True),
-                            ("bernierllc/nevar-app", 69, "ci/ubicloud-runners", True),
-                            ("bernierllc/any-future-repo", 1, "ci/ubicloud-runners", True),
-                            ("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2", True),
-                            ("bernierllc/nevar-plan", 179, "ci/ubicloud-runners-v2", False),  # the exception is one PR
-                            ("bernierllc/nevar-platform-ops", 466, "ci/ubicloud-runners", True),
-                            ("bernierllc/nevar-platform-ops", 478, "feat/service-template-render", False),  # 1.11.3: 478 needs no waiver
-                            ("bernierllc/nevar-api", 129, "ci/ubicloud-runners-v2", False),
-                            ("bernierllc/nevar-api", 129, "ci/ubicloud-runners-x", False),
-                            ("bernierllc/nevar-api", 129, "ci/ubicloud-runner", False),
-                            ("bernierllc/nevar-api", 129, "feat/ci/ubicloud-runners", False),
-                            ("bernierllc/nevar-api", 129, "CI/ubicloud-runners", False),
-                            ("bernierllc/nevar-api", 129, "main", False),
-                            ("bernierllc/nevar-api", 129, "refs/heads/ci/ubicloud-runners", False),
-                            ("bernierllc/nevar-api", 129, "ci/ubicloud-runners ", False),
-                            ("BernierLLC/nevar-api", 129, "ci/ubicloud-runners", False),
-                            ("bernierllc-evil/nevar-api", 129, "ci/ubicloud-runners", False),
-                            ("other/nevar-api", 129, "ci/ubicloud-runners", False)]:
-    assert g.ubicloud_pr(_repo, _n, _br) is _ok, (_repo, _n, _br)
-assert g.NOT_GREEN_BASE == "staging"
-assert g.BILLING_ANNOTATION.startswith("The job was not started because recent account payments have failed")
-_real_until = g.NOT_GREEN_UNTIL
-g.NOT_GREEN_UNTIL = g.datetime.date.max  # hermetic: the waiver tests must not depend on today's date
-_real_org, _real_extra = g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS
-g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = "o", frozenset()  # the stub PRs live in o/r
-BR = "ci/ubicloud-runners"
-ADMIN_RID = 777  # the stub's one ruleset on staging (read live)
-MARK = f"# not-green-ok: {g.NOT_GREEN_REASON} {HEAD_SHA}"
-WAIVE = f"{PIN} {MARK}"
-BILL = [g.BILLING_ANNOTATION]
-def jid(e):
-    return g.RUN_ID.search(e["detailsUrl"]).group(2)
-def waive(rollup, notes=None, cmd=WAIVE, bill=True, **kw):
-    kw.setdefault("head_ref", BR)
-    kw.setdefault("base", "staging")
-    if bill:
-        kw.setdefault("annotations", {jid(e): BILL for e in rollup if e.get("conclusion") == "FAILURE"})
-    return guard(rollup, notes, cmd=cmd, **kw)
+# ---- the not-green-ok waivers and the --admin exception are retired (claude-skills#270) ----
+# The guard has no waiver: a red check blocks, and a leftover marker is just a shell comment.
+for _gone in ("NOT_GREEN_UNTIL", "NOT_GREEN_ORG", "NOT_GREEN_BRANCH", "NOT_GREEN_MAIN_PRS", "NOT_GREEN_EXTRA_PRS",
+              "NOT_GREEN_STAGING_BRANCHES", "NOT_GREEN_REASON", "NOT_GREEN_BASE", "BILLING_ANNOTATION", "DOCTOR_WAIVER_PRS",
+              "DOCTOR_WAIVER_REASON", "NO_CLASSIC_PROTECTION", "waiver_sha", "waiver_applies", "waiver_expired",
+              "billing_failure", "ubicloud_pr", "doctor_sha", "doctor_applies", "doctor_waived", "admin_refusal"):
+    assert not hasattr(g, _gone), _gone
+_src = Path(g.__file__).read_text()
+_md = Path(g.__file__).parent.parent / "SKILL.md"
+_doc = _md.read_text() if _md.exists() else ""  # the parity replay runs a baseline copy of this file with no SKILL.md beside it
+for _text in (_src, _doc):  # nothing org-, repo- or incident-specific ships in the skill
+    for _word in ("bernierllc", "not-green-ok", "NOT_GREEN", "ubicloud", "nevar-", "ask#463"):
+        assert _word not in _text, _word
+
+
 def blocked(m, *words):
     assert m and m.startswith("Blocked: checks are not all green") and all(w in m for w in words), m
 
-assert g.waiver_sha(MARK) == HEAD_SHA
-assert g.waiver_sha(f"{MARK}\n{MARK}") == HEAD_SHA
-assert g.waiver_sha(f"{MARK}\n# not-green-ok: {g.NOT_GREEN_REASON} {'b' * 40}") is None  # two shas: ambiguous
-for bad_marker in ["# not-green-ok: ask#999 8013193245 8016600761 " + HEAD_SHA, f"# not-green-ok: ask#463 8013193245 {HEAD_SHA}",
-                   f"# not-green-ok: {g.NOT_GREEN_REASON} abc1234", f"# not-green-ok: {g.NOT_GREEN_REASON}",
-                   f"# not-green-ok: {g.NOT_GREEN_REASON} {HEAD_SHA} and more", f"echo '{MARK}'",
-                   f"echo x\n  {MARK[2:]}"]:
-    assert g.waiver_sha(bad_marker) is None, bad_marker
 
-bill_gate = ck("Review Gate", "FAILURE", wf="Review Gate")
-bill_nsync = ck("Notion Sync", "FAILURE", wf="Notion Sync")
+red_gate = ck("Review Gate", "FAILURE", wf="Review Gate")
 good = ck("Test & Build")
-# Accept: every red check is a billing refusal on a listed PR at the marked, pinned, live head. Each is logged.
-notes = []
-assert waive([good, bill_gate, bill_nsync], notes) is None
-assert len(notes) == 2 and all(n.startswith("WAIVED billing-failed check ") and HEAD_SHA in n for n in notes), notes
-assert f"(run {rid(bill_gate)}," in notes[0] and "Review Gate" in notes[0], notes
-# ...also when the failed check is a required one (the ruleset names Review Gate), but a missing required check still blocks.
-assert waive([good, bill_gate], policy=EMPTY, rules=RULESET_GATE) is None
-blocked(waive([good], policy=EMPTY, rules=RULESET_GATE), "required check Review Gate is MISSING")
-# The same rollup without the marker, or with it aimed at another sha, blocks exactly as before.
-blocked(waive([good, bill_gate], cmd=PIN), "Review Gate: FAILURE")
-other = "b" * 40
-blocked(waive([good, bill_gate], cmd=f"{PIN} # not-green-ok: {g.NOT_GREEN_REASON} {other}"), "Review Gate: FAILURE")
-blocked(waive([good, bill_gate], cmd=f"gh pr merge 5 --squash --match-head-commit {other} # not-green-ok: {g.NOT_GREEN_REASON} {other}"),
-        "Review Gate: FAILURE")  # marker and pin agree, the PR's live head is another sha
-blocked(waive([good, bill_gate], cmd=f"{PIN} # not-green-ok: ask#999 8013193245 8016600761 {HEAD_SHA}"), "Review Gate: FAILURE")
-blocked(waive([good, bill_gate], cmd=f"{PIN} --body '{MARK}'"), "Review Gate: FAILURE")  # quoted text is not a comment
-# Only the listed PRs: another head ref, another repo, a fork branch, another host.
-blocked(waive([good, bill_gate], head_ref="feat"), "Review Gate: FAILURE")
-blocked(waive([good, bill_gate], head_ref="ci/ubicloud-runners-v2"), "Review Gate: FAILURE")
-blocked(waive([good, bill_gate], host="ghe.example.com"), "Review Gate: FAILURE")
-blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")  # a main-based PR needs its own table entry
-# 1.11.2: a main-based PR is waived only when NOT_GREEN_MAIN_PRS names (repo, number) at exactly the marked live head.
-# 1.11.3: the one entry is nevar-platform-ops #466 at its re-vendor head.
-# 1.11.4: plus the 14 held main-based ci/ubicloud-runners PRs of ruling work:ubicloud-rollout-finish, each at one head.
-assert g.NOT_GREEN_MAIN_PRS[("bernierllc/nevar-platform-ops", 466)] == "96f76f49e34a4fcc893654ce198a7b08344842f0"
-assert len(g.NOT_GREEN_MAIN_PRS) == 15 and all(re.fullmatch(r"[0-9a-f]{40}", v) for v in g.NOT_GREEN_MAIN_PRS.values())
-assert sorted(k for k in g.NOT_GREEN_MAIN_PRS if k[1] != 466) == [('bernierllc/agency-agents', 22), ('bernierllc/aihelp', 5), ('bernierllc/brain-trust-mcp', 22), ('bernierllc/claude-skills', 235), ('bernierllc/communitycenter', 2), ('bernierllc/demo-repository', 1), ('bernierllc/nevar-aec-catalog', 36), ('bernierllc/neverhub', 1), ('bernierllc/retrograde', 3), ('bernierllc/review-gate-repro14', 7), ('bernierllc/rondemo', 6), ('bernierllc/spammer_evidence', 18), ('bernierllc/symmetrical-octo-couscous-demo-repository', 1), ('bernierllc/tools', 459)]  # the ruling's 14, nothing else
-assert ("bernierllc/nevar-aec-catalog", 37) not in g.NOT_GREEN_MAIN_PRS  # excluded: not in the ruling
-assert not any(k[0] == "bernierllc/shopify-shadow-cart" for k in g.NOT_GREEN_MAIN_PRS)
-_real_main = g.NOT_GREEN_MAIN_PRS
-g.NOT_GREEN_MAIN_PRS = {("o/r", 5): HEAD_SHA}
-assert waive([good, bill_gate], base="main") is None
-blocked(waive([good, bill_gate]), "Review Gate: FAILURE")  # a PR named for main is waived on main only, never retargeted to staging
-g.NOT_GREEN_MAIN_PRS = {("o/r", 6): HEAD_SHA}
-assert waive([good, bill_gate]) is None  # staging is unchanged for every PR the table does not name
-g.NOT_GREEN_MAIN_PRS = {("o/r", 5): HEAD_SHA}
-blocked(waive([good, bill_gate], base="main", head_ref="ci/ubicloud-runners-v2"), "Review Gate: FAILURE")  # branch must match
-blocked(waive([good, bill_gate], base="main", head_ref="feat"), "Review Gate: FAILURE")
-blocked(waive([good, bill_gate], base="main", head_repo="u/r"), "Review Gate: FAILURE")
-blocked(waive([good, bill_gate], base="main", host="ghe.example.com"), "Review Gate: FAILURE")
-blocked(waive([good, bill_gate], base="release"), "Review Gate: FAILURE")  # only staging or a named main PR
-g.NOT_GREEN_MAIN_PRS = {("o/r", 5): "c" * 40}  # named at another head: a push after the ask cannot ride the entry
-blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")
-g.NOT_GREEN_MAIN_PRS = {("o/r", 6): HEAD_SHA}  # another PR number in the same repo
-blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")
-g.NOT_GREEN_MAIN_PRS = {("x/r", 5): HEAD_SHA}  # the same number in another repo
-blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")
-g.NOT_GREEN_MAIN_PRS = {}
-blocked(waive([good, bill_gate], base="main"), "Review Gate: FAILURE")
-g.NOT_GREEN_MAIN_PRS = _real_main
-# the shipped entry end to end through waiver_applies: org and tables real
-g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = _real_org, _real_extra
-_p466 = {"url": "https://github.com/bernierllc/nevar-platform-ops/pull/466", "number": 466, "baseRefName": "main",
-         "headRefName": "ci/ubicloud-runners", "headRefOid": "96f76f49e34a4fcc893654ce198a7b08344842f0",
-         "headRepository": {"nameWithOwner": "bernierllc/nevar-platform-ops"}}
-assert g.waiver_applies(_p466, _p466["headRefOid"])
-_other = "5" * 40
-assert not g.waiver_applies({**_p466, "headRefOid": _other}, _other)  # a push after the ask
-assert not g.waiver_applies({**_p466, "baseRefName": "staging"}, _p466["headRefOid"])  # retargeted
-assert not g.waiver_applies({**_p466, "number": 478}, _p466["headRefOid"])
-_t459 = {**_p466, "url": "https://github.com/bernierllc/tools/pull/459", "number": 459,
-         "headRefOid": "8bb246f6907a8b297e06888941a86ea0c1c45083", "headRepository": {"nameWithOwner": "bernierllc/tools"}}
-assert g.waiver_applies(_t459, _t459["headRefOid"])  # 1.11.4
-assert not g.waiver_applies({**_t459, "headRefOid": _other}, _other)  # a push after the ruling
-# 1.11.5: ci/hub-runner-revendor is covered on a staging base only, by exact branch name, in the org
-assert g.NOT_GREEN_STAGING_BRANCHES == {"ci/hub-runner-revendor"}
-_hub = {**_p466, "url": "https://github.com/bernierllc/nevar-dns/pull/15", "number": 15, "baseRefName": "staging",
-        "headRefName": "ci/hub-runner-revendor", "headRefOid": "9" * 40, "headRepository": {"nameWithOwner": "bernierllc/nevar-dns"}}
-assert g.waiver_applies(_hub, _hub["headRefOid"])
-assert not g.waiver_applies({**_hub, "baseRefName": "main"}, _hub["headRefOid"])  # never main
-_main_named = dict(g.NOT_GREEN_MAIN_PRS)
-g.NOT_GREEN_MAIN_PRS[("bernierllc/nevar-dns", 15)] = _hub["headRefOid"]
-assert not g.waiver_applies({**_hub, "baseRefName": "main"}, _hub["headRefOid"])  # not even if the main table named it
-g.NOT_GREEN_MAIN_PRS.clear(); g.NOT_GREEN_MAIN_PRS.update(_main_named)
-for _br in ["ci/hub-runner-revendor-v2", "ci/hub-runner-revendor ", "CI/hub-runner-revendor", "ci/hub-runner-revendo",
-            "feat/ci/hub-runner-revendor", "refs/heads/ci/hub-runner-revendor", "x-ci/hub-runner-revendor"]:
-    assert not g.waiver_applies({**_hub, "headRefName": _br}, _hub["headRefOid"]), _br
-assert not g.waiver_applies({**_hub, "url": "https://github.com/other/nevar-dns/pull/15",
-                             "headRepository": {"nameWithOwner": "other/nevar-dns"}}, _hub["headRefOid"])  # another org
-assert not g.waiver_applies({**_hub, "headRepository": {"nameWithOwner": "u/nevar-dns"}}, _hub["headRefOid"])  # a fork
-assert not g.waiver_applies(_hub, "8" * 40)  # marker sha is not the live head
-# 1.11.3: #478 is no longer named anywhere, on main or retargeted to staging
-_p478 = {**_p466, "url": "https://github.com/bernierllc/nevar-platform-ops/pull/478", "number": 478,
-         "headRefName": "feat/service-template-render", "headRefOid": "583ee0304cf32863605dbf5404644f37b12a4d8c"}
-assert not g.waiver_applies(_p478, _p478["headRefOid"])
-assert not g.waiver_applies({**_p478, "baseRefName": "staging"}, _p478["headRefOid"])
-g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = "o", frozenset()
-blocked(waive([good, bill_gate], head_repo="u/r"), "Review Gate: FAILURE")  # a fork's branch of the same name
-g.NOT_GREEN_ORG = "other"
-blocked(waive([good, bill_gate]), "Review Gate: FAILURE")
-g.NOT_GREEN_ORG = "o"
-# The named exception is one PR number on one branch: -v2 is waived only there.
-g.NOT_GREEN_EXTRA_PRS = frozenset({("o/r", 5, "ci/ubicloud-runners-v2")})
-assert waive([good, bill_gate], head_ref="ci/ubicloud-runners-v2") is None
-g.NOT_GREEN_EXTRA_PRS = frozenset({("o/r", 6, "ci/ubicloud-runners-v2")})
-blocked(waive([good, bill_gate], head_ref="ci/ubicloud-runners-v2"), "Review Gate: FAILURE")
-g.NOT_GREEN_EXTRA_PRS = frozenset()
-blocked(waive([good, bill_gate], cmd=f"gh pr merge 5 --squash --match-head-commit {other} {MARK}"), "Review Gate: FAILURE")  # marker is the live head, the pin is not
-# Marker forms: a heredoc body, a second different marker with the pin given twice, a marker only in a heredoc.
-assert "run the merge on its own" in waive([good, bill_gate], cmd=f"{PIN} --body-file - <<EOF\n{MARK}\nEOF")  # refused before any waiver
-assert g.waiver_sha(f"cat <<EOF\n{MARK}\nEOF") is None  # and a heredoc line is no comment
-blocked(waive([good, bill_gate], cmd=f"{PIN} {MARK}\n# not-green-ok: {g.NOT_GREEN_REASON} {other}"), "Review Gate: FAILURE")
-# A refused rerun never hides a real failure: an earlier attempt of the same job that ran steps blocks the waiver.
-rr = rid(bill_gate)
-blocked(waive([good, bill_gate], extra_jobs={rr: [{"id": 777, "name": "Review Gate", "conclusion": "failure", "steps": [{"name": "s"}]}]}),
-        "Review Gate: FAILURE")
-assert waive([good, bill_gate], extra_jobs={rr: [{"id": 778, "name": "Review Gate", "conclusion": "failure", "steps": []}]}) is None
-assert waive([good, bill_gate], extra_jobs={rr: [{"id": 779, "name": "Other job", "conclusion": "success", "steps": [{"name": "s"}]}]}) is None
-# ...also when the earlier attempt is a different run of the same workflow on this PR (a newer run superseded it).
-_old = "5550001"
-_oldjob = {_old: [{"id": 780, "name": "Review Gate", "conclusion": "failure", "steps": [{"name": "s"}]}]}
-_oldwf = {_old: ".github/workflows/review-gate.yml"}
-blocked(waive([good, bill_gate], paths=_oldwf, extra_jobs=_oldjob), "Review Gate: FAILURE")
-_oldjob[_old][0]["steps"] = []  # the older run was a refusal too: still waived
-assert waive([good, bill_gate], paths=_oldwf, extra_jobs=_oldjob) is None
-# A job that ran steps costs one lookup, not three (the annotations call is skipped).
-_calls = []
-waive([good, bill_gate], steps={jid(bill_gate): 2}, calls=_calls)
-assert not any(str(x).endswith("/annotations") for c in _calls for x in c), _calls
-# Only that exact failure: steps ran, other or extra or missing annotation text, another conclusion, another app.
-blocked(waive([good, bill_gate], steps={jid(bill_gate): 2}), "Review Gate: FAILURE")
-blocked(waive([good, bill_gate], annotations={jid(bill_gate): ["Process completed with exit code 1."]}), "Review Gate: FAILURE")
-blocked(waive([good, bill_gate], annotations={jid(bill_gate): BILL + ["Process completed with exit code 1."]}), "Review Gate: FAILURE")
-blocked(waive([good, bill_gate], annotations={jid(bill_gate): [g.BILLING_ANNOTATION.rstrip(".") + "."]}), "Review Gate: FAILURE")
-blocked(waive([good, bill_gate], annotations={jid(bill_gate): []}), "Review Gate: FAILURE")
-for concl in ("CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"):
-    e = ck("Review Gate", concl, wf="Review Gate")
-    blocked(waive([good, e], annotations={jid(e): BILL}), f"Review Gate: {concl}")
-forged = ck("Review Gate", "FAILURE", wf="Review Gate")
-forged["_app"] = 4242  # same name and job URL, published by another app that holds checks:write
-blocked(waive([good, forged], annotations={jid(forged): BILL}), "Review Gate: FAILURE")
-# One unwaivable check blocks the whole merge, and the waivable ones are not reported as waived.
-real_red = ck("Test & Build", "FAILURE")
-notes = []
-blocked(waive([bill_gate, real_red], notes, annotations={jid(bill_gate): BILL}), "Test & Build: FAILURE")
-assert notes == [], notes
-# A lookup that fails waives nothing; --admin and --auto stay blocked; a status context is never waived.
-blocked(waive([good, bill_gate], api_rc=1), "Review Gate: FAILURE")
-assert "never bypass" in waive([good, bill_gate], cmd=f"{PIN} --admin {MARK}")
-assert "never `--auto`" in waive([good, bill_gate], cmd=f"{PIN} --auto {MARK}")
-blocked(waive([good, {"context": "ci/x", "state": "FAILURE"}]), "ci/x: FAILURE")
-g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = _real_org, _real_extra
-# With the real org, the o/r test PR gets no waiver at all.
-blocked(waive([good, bill_gate]), "Review Gate: FAILURE")
+_old_markers = [f"# not-green-ok: ask#463 8013193245 8016600761 {HEAD_SHA}", f"# not-green-ok: doctor-only {HEAD_SHA}"]
+for _mark in _old_markers:
+    for _kw in ({}, {"base": "staging", "head_ref": "ci/ubicloud-runners"}, {"base": "main"}):
+        blocked(guard([good, red_gate], cmd=f"{PIN} {_mark}", **_kw), "Review Gate: FAILURE")
+        assert guard([good], cmd=f"{PIN} {_mark}", **_kw) is None  # all green: the comment changes nothing
+        # --admin is refused outright, with or without the old marker, red or green
+        for _rollup in ([good, red_gate], [good]):
+            _m = guard(_rollup, cmd=f"{PIN} --admin {_mark}", **_kw)
+            assert _m and "never bypass required checks with --admin" in _m, _m
+            _m = guard(_rollup, cmd=f"{PIN} --admin", **_kw)
+            assert _m and "never bypass required checks with --admin" in _m, _m
+# the advisory doctor path is untouched: a red pinned doctor is still advisory only with the policy file, never waived by a marker
+_m = guard([gate, doctor_red], cmd=f"{PIN} # not-green-ok: doctor-only {HEAD_SHA}", rules=RULESET_GATE)
+assert _m and "doctor: FAILURE" in _m, _m
 
-# ---- --admin (ask#463, Matt via comment 8018266995: "Option 1, allow --admin for those five PRs") ----
-# 1.11.0 (Matt, comment 8019777559, read by Platform Ops and the program manager (PgM) as the same scoped procedure for the
-# remaining repos): --admin covers the same PRs as the waiver (ubicloud_pr), and the ruleset id is read live, not pinned.
-g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = "o", frozenset()
-assert not hasattr(g, "ADMIN_RULESETS") and not hasattr(g, "NOT_GREEN_PRS")
-ADMIN = f"{PIN} --admin\n{MARK}"  # one stand-alone merge call, the marker on its own comment line
-OPEN_RULES = [{"type": "pull_request", "ruleset_id": ADMIN_RID}, {"type": "deletion", "ruleset_id": ADMIN_RID}]
-def req_rule(*contexts, rid=ADMIN_RID):
-    return {"type": "required_status_checks", "ruleset_id": rid,
-            "parameters": {"required_status_checks": [{"context": c} for c in contexts]}}
-def admin(rollup=None, notes=None, cmd=ADMIN, **kw):
-    kw.setdefault("rules", OPEN_RULES)
-    return waive(rollup or [good, bill_gate], notes, cmd=cmd, **kw)
-def refused(m, *words):
-    assert m and m.startswith("Blocked: never bypass required checks with --admin") and all(w in m for w in words), m
-# Accept: marker, pinned live head, a billing-failed check waived, the pinned ruleset applies to staging, no classic
-# protection, and the ruleset's bypass is open for pull requests. Both the waiver and the --admin use are logged.
-notes = []
-assert admin(notes=notes) is None
-assert len(notes) == 2 and notes[0].startswith("WAIVED billing-failed check Review Gate") \
-    and notes[1].startswith("ADMIN merge (--admin) of 5") and HEAD_SHA in notes[1] and "the waiver's tracking issue" in notes[1], notes
-assert admin(cmd=f"{PIN} --admin {MARK}") is None  # the marker as a trailing comment is the same comment
-assert admin(cmd=f"{PIN} --admin=true\n{MARK}") is None
-# Without the marker, or at another sha, --admin is the old refusal.
-assert waive([good, bill_gate], cmd=f"{PIN} --admin") == "Blocked: never bypass required checks with --admin; fix the red check or ask the repo owner."
-refused(admin(cmd=f"{PIN} --admin\n# not-green-ok: ask#999 8013193245 8016600761 {HEAD_SHA}"))
-blocked(admin(cmd=f"{PIN} --admin\n# not-green-ok: {g.NOT_GREEN_REASON} {other}"), "Review Gate: FAILURE")
-# A marker with nothing to waive buys no --admin: an all-green PR merges the plain way.
-refused(admin([good]), "billing-failed check was waived")
-# The window must be open right now, read live: never, always, exempt, an unknown word, a failed or cut-short read.
-for closed in ("never", "always", "exempt", "pull_requests", "", None):
-    refused(admin(bypass=closed), f"ruleset {ADMIN_RID} is not open")
-refused(admin(bypass=_gh_error(403, "Forbidden")), "not open")
-refused(admin(bypass=_R(0, "")), "not open")
-# The pinned ruleset must apply to the base branch, and classic protection (which --admin also skips) must be absent.
-refused(admin(rules=[]), "exactly one ruleset")
-refused(admin(rules=OPEN_RULES + [{"type": "deletion", "ruleset_id": 1}]), "exactly one ruleset")  # --admin skips it too
-refused(admin(rules=[{"type": "pull_request", "ruleset_id": "777"}]), "exactly one ruleset")  # an id is an integer
-for _bad_id in (True, 0, -5, 1.0, None, {"a": 1}, [1]):  # not a positive integer: a clean refusal, never a crash
-    refused(admin(rules=[{"type": "pull_request", "ruleset_id": _bad_id}]), "exactly one ruleset")
-# The one ruleset that applies is the one whose window is read (1.11.0: not a pinned id).
-_calls = []
-assert admin(rules=[{"type": "pull_request", "ruleset_id": 4242}], calls=_calls) is None
-assert any(str(x).endswith("/rulesets/4242") for c in _calls for x in c), _calls
-blocked(admin(rules=_gh_error(500, "boom")), "lookup unavailable under --admin")  # the required checks can't be read
-# --admin skips the base branch's required checks, so the guard enforces them with no policy file: a required
-# check missing from the rollup, or red, blocks; one that is present and green, or waived, does not.
-blocked(admin(rules=OPEN_RULES + [req_rule("Missing Check")]), "required check Missing Check is MISSING")
-blocked(admin(rules=OPEN_RULES + [req_rule("Review Gate", "Missing Check")]), "Missing Check is MISSING")
-blocked(admin([good, bill_gate, real_red], rules=OPEN_RULES + [req_rule("Test & Build")], annotations={jid(bill_gate): BILL}),
-        "Test & Build")
-assert admin(rules=OPEN_RULES + [req_rule("Review Gate")]) is None  # required and waived (billing-failed)
-assert admin(rules=OPEN_RULES + [req_rule(good["name"])]) is None  # required and green
-blocked(admin(rules=OPEN_RULES + [req_rule("Missing Check", rid=1)], cmd=ADMIN), "Missing Check is MISSING")  # any ruleset's
-# The same holds when the repo has a policy file (empty, or unreadable): --admin never relies on it alone, and a failed
-# required-check read blocks even though the policy's own requirements are met (round 3 P1).
-blocked(admin(rules=OPEN_RULES + [req_rule("Missing Check")], policy=EMPTY), "required check Missing Check is MISSING")
-blocked(admin(rules=_gh_error(500, "boom"), policy=EMPTY), "lookup unavailable under --admin")
-blocked(admin(policy=_gh_error(500, "boom")), "lookup unavailable under --admin")
-assert admin(policy=EMPTY) is None
-# No advisory exemption under --admin: a pinned advisory check (doctor) that is red blocks it, and a plain merge it does not.
-_adv = dict(policy=EMPTY, annotations={jid(bill_gate): BILL})
-blocked(admin([good, bill_gate, doctor_red], rules=OPEN_RULES + [req_rule("Review Gate")], **_adv), "doctor: FAILURE")
-assert waive([good, bill_gate, doctor_red], rules=RULESET_GATE, **_adv) is None
-# A lookup that fails once and then answers (admin_refusal re-reads rules/branches) still blocks: not_green sees the failure.
-for _once in ("rules/branches/", "/protection"):
-    _first = [True]
-    _inner = _gh(rollup=[good, bill_gate], head_ref=BR, base="staging", rules=OPEN_RULES + [req_rule("Missing Check")],
-                 annotations={jid(bill_gate): BILL}, policy=EMPTY)
-    def _run_once(args, *a, _inner=_inner, _once=_once, **k):
-        if args[:2] == ["gh", "api"] and _once in next(x for x in args if x.startswith("repos/")) and _first[0]:
-            _first[0] = False
-            return _gh_error(500, "boom")
-        return _inner(args, *a, **k)
-    g.subprocess.run = _run_once
-    try:
-        _m = g.check(ADMIN, "/r")
-    finally:
-        g.subprocess.run = _run
-    blocked(_m, "lookup unavailable under --admin")
-# Without --admin the same rules change nothing (a plain merge has GitHub enforce them).
-assert waive([good, bill_gate], rules=OPEN_RULES + [req_rule("Missing Check")]) is None
-refused(admin(classic={"url": "https://api.github.com/repos/o/r/branches/staging/protection"}), "classic branch protection")
-refused(admin(classic=_gh_error(403, "Forbidden")), "classic branch protection")
-refused(admin(classic=_gh_error(404, "Not Found")), "classic branch protection")  # only "Branch not protected" counts as none
-# Only a ubicloud_pr gets --admin. Another head branch (the -v2 name included), another org and a base other than
-# staging fall back to the not-green block, so --admin never reaches the window read.
-blocked(admin(head_ref="feat"), "Review Gate: FAILURE")
-blocked(admin(head_ref="ci/ubicloud-runners-v2"), "Review Gate: FAILURE")
-blocked(admin(head_ref="ci/ubicloud-runners-x"), "Review Gate: FAILURE")
-blocked(admin(base="main"), "Review Gate: FAILURE")  # unnamed main-based PR (the named-PR cases follow the waiver tests)
-g.NOT_GREEN_MAIN_PRS = {("o/r", 5): HEAD_SHA}
-assert admin(base="main") is None  # named at this head; admin_refusal still reads the live ruleset and classic protection
-refused(admin(base="main", classic={"url": "https://api.github.com/repos/o/r/branches/main/protection"}), "classic branch protection")
-refused(admin(base="main", rules=OPEN_RULES + [{"type": "pull_request", "ruleset_id": 778}]), "ruleset")  # main has more than one ruleset
-g.NOT_GREEN_MAIN_PRS = {}
-blocked(admin(head_repo="u/r"), "Review Gate: FAILURE")
-g.NOT_GREEN_ORG = "other"
-blocked(admin(), "Review Gate: FAILURE")
-g.NOT_GREEN_ORG = "o"
-# The named exception (nevar-plan #178 in production) gets --admin on its own PR number only.
-g.NOT_GREEN_EXTRA_PRS = frozenset({("o/r", 5, "ci/ubicloud-runners-v2")})
-assert admin(head_ref="ci/ubicloud-runners-v2") is None
-refused(admin(head_ref="ci/ubicloud-runners-v2", bypass="never"), "not open")
-g.NOT_GREEN_EXTRA_PRS = frozenset({("o/r", 6, "ci/ubicloud-runners-v2")})
-blocked(admin(head_ref="ci/ubicloud-runners-v2"), "Review Gate: FAILURE")
-g.NOT_GREEN_EXTRA_PRS = frozenset()
-# --auto stays blocked, with the marker or without, and --admin never rides in a merge that is not the only command.
-assert "never `--auto`" in admin(cmd=f"{PIN} --admin --auto\n{MARK}")
-assert "run the merge on its own" in admin(cmd=f"echo hi && {PIN} --admin\n{MARK}")
-# --disable-auto merges nothing and skips the lookups, so it never carries --admin (even with a well-formed marker).
-refused(admin(cmd=f"{PIN} --admin --disable-auto\n{MARK}"))
-refused(admin(cmd=f"{PIN} --admin --disable-auto=true\n{MARK}"))
-# A lookup the time limit cuts short refuses too, whichever of the three it is: the required-check reads
-# (rules/branches/, /protection) run inside not_green under --admin and stop it, the ruleset read stops --admin itself.
-for _hit in ("rules/branches/", "/protection", "/rulesets/"):
-    _inner = _gh(rollup=[good, bill_gate], head_ref=BR, base="staging", rules=OPEN_RULES,
-                 annotations={jid(bill_gate): BILL})
-    def _run_cut_admin(args, *a, _inner=_inner, _hit=_hit, **k):
-        if args[:2] == ["gh", "api"] and _hit in next(x for x in args if x.startswith("repos/")):
-            raise g.subprocess.TimeoutExpired(args, k.get("timeout", 15))
-        return _inner(args, *a, **k)
-    g.subprocess.run = _run_cut_admin
-    try:
-        _m = g.check(ADMIN, "/r")
-    finally:
-        g.subprocess.run = _run
-    if _hit == "/rulesets/":
-        refused(_m, "could not")
-    else:
-        blocked(_m, g.OUT_OF_TIME)
-# The checks that --admin skips are still checked: a real red check blocks it as it blocks a plain merge.
-blocked(admin([bill_gate, real_red], annotations={jid(bill_gate): BILL}), "Test & Build: FAILURE")
-# Mock validation: against bodies recorded from the real API the guard reads the window as closed, and the same
-# body with only the bypass word changed as open. The PR is a real-org one (nevar-app #69), so the real pattern runs.
-_adm = REC["admin_window"]
-def _replay_admin(args, *a, **k):
-    path = next(x for x in args if x.startswith("repos/"))
-    if path.endswith("/protection"):
-        return _gh_error(404, "Branch not protected")
-    return _jq(args, _adm["ruleset"] if "/rulesets/" in path else _adm["rules_branch"], 0)
-_av = {"url": "https://github.com/bernierllc/nevar-app/pull/69", "number": 69, "headRefName": BR,
-       "baseRefName": "staging", "headRefOid": HEAD_SHA, "headRepository": {"nameWithOwner": "bernierllc/nevar-app"}}
-_ah = type("H", (), {"cwd": None, "deadline": 0})()
-g.NOT_GREEN_ORG = _real_org
-g.subprocess.run = _replay_admin
-try:
-    _ah.deadline = g.time.monotonic() + 15
-    assert "is not open" in g.admin_refusal(_ah, _av, HEAD_SHA, [good]), "recorded closed window"
-    _adm["ruleset"]["current_user_can_bypass"] = "pull_requests_only"
-    _ah.deadline = g.time.monotonic() + 15
-    assert g.admin_refusal(_ah, _av, HEAD_SHA, [good]) == ""
-    _ah.deadline = g.time.monotonic() + 15
-    assert "billing waiver" in g.admin_refusal(_ah, dict(_av, headRefName="feat"), HEAD_SHA, [good])  # other branch
-    assert "billing waiver" in g.admin_refusal(_ah, dict(_av, baseRefName="main"), HEAD_SHA, [good])  # base main
-    assert "billing waiver" in g.admin_refusal(_ah, _av, HEAD_SHA, [])  # nothing was waived
-finally:
-    g.subprocess.run = _run
-g.NOT_GREEN_ORG, g.NOT_GREEN_EXTRA_PRS = _real_org, _real_extra
-# With the real org, the o/r test PR is waived nothing, so --admin never gets past the not-green block.
-blocked(waive([good, bill_gate], cmd=ADMIN, rules=OPEN_RULES), "Review Gate: FAILURE")
-# Expiry: the real date is 2026-12-31 (UTC), inclusive; after it the marker blocks the waiver and --admin, naming the owner.
-D = g.datetime.date
-assert _real_until == D(2026, 12, 31)
-g.NOT_GREEN_UNTIL = _real_until
-try:
-    assert g.waiver_expired(D(2026, 12, 31)) is False and g.waiver_expired(D(2027, 1, 1)) is True
-    g.NOT_GREEN_UNTIL = D(2000, 1, 1)
-    for _cmd in (WAIVE, ADMIN):
-        _m = waive([good, bill_gate], cmd=_cmd, rules=OPEN_RULES) if _cmd == ADMIN else waive([good, bill_gate], cmd=_cmd)
-        assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m and "claude-skills project manager" in _m, _m
-    g.NOT_GREEN_MAIN_PRS = {("o/r", 5): HEAD_SHA}  # 1.11.2: a named main-based PR expires with the rest
-    _m = waive([good, bill_gate], base="main")
-    assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m, _m
-finally:
-    g.NOT_GREEN_UNTIL = g.datetime.date.max
-    g.NOT_GREEN_MAIN_PRS = {}
-# the shipped table is full lowercase 40-hex shas keyed (repo, int PR number)
-assert all(isinstance(k[1], int) and k[0].count("/") == 1 and len(v) == 40 and v == v.lower() and set(v) <= set("0123456789abcdef")
-           for k, v in _real_main.items())
-
-# ---- 1.11.1: the doctor-only waiver, a second path apart from ask#463 ----
-# Matt: "Yes, doctor only (Recommended)" (Platform Ops thread, relayed by the program manager (PgM)). One check, six PRs at their
-# shas, no --admin, no --auto, nothing else red.
-assert g.DOCTOR_WAIVER_REASON == "doctor-only"
-assert (g.DOCTOR_CHECK, g.DOCTOR_WORKFLOW, g.DOCTOR_EVENT) == ("doctor", DOCTOR_PATH, "pull_request")
-_real_doctor = g.DOCTOR_WAIVER_PRS
-assert _real_doctor == {
-    ("bernierllc/nevar-mail", 1430): "89fc888ebfdb1b1ef2f18a482312b086e3dc97c8",
-    ("bernierllc/nevar-mail", 1379): "b67d082d17e947231b5e29c05113bb9853ddc59c",
-    ("bernierllc/nevar-mail", 1382): "3d199af47b0d3bbcc99e75f3e304048d8cc6f573",
-    ("bernierllc/nevar-api", 131): "96a5368269f3f80c66dd76abbfefa3a977369c3a",
-    ("bernierllc/nevar-validator", 8): "de1ce851aa6c97147c3d5c5cbec1b530595c97c7",
-    ("bernierllc/nevar.io", 410): "3dccebc07b9c802f701035d808b9e406c150402f"}
-DM = f"# not-green-ok: doctor-only {HEAD_SHA}"
-DCMD = f"{PIN} {DM}"
-assert g.doctor_sha(DM) == HEAD_SHA and g.doctor_sha(f"{DM}\n{DM}") == HEAD_SHA
-assert g.doctor_sha(f"{DM}\n# not-green-ok: doctor-only {other}") is None  # two shas: ambiguous
-for _bad in [MARK, f"# not-green-ok: doctor {HEAD_SHA}", "# not-green-ok: doctor-only abc1234", "# not-green-ok: doctor-only",
-             f"{DM} and more", f"echo '{DM}'", f"cat <<EOF\n{DM}\nEOF"]:
-    assert g.doctor_sha(_bad) is None, _bad
-assert g.waiver_sha(DM) is None and g.doctor_sha(MARK) is None  # the markers are distinct: neither unlocks the other
-def dred(concl="FAILURE", wf="Review Gate Doctor"):
-    return ck("doctor", concl, wf=wf)
-def dwaive(rollup, notes=None, cmd=DCMD, **kw):
-    """The doctor-only waiver on PR o/r#5 into staging; every red doctor job carries the billing annotation."""
-    ann = {jid(e): BILL for e in rollup if e.get("name") == "doctor" and e.get("conclusion") == "FAILURE"}
-    return waive(rollup, notes, cmd=cmd, bill=False, **{"annotations": ann, **kw})
-g.DOCTOR_WAIVER_PRS = {("o/r", 5): HEAD_SHA}
-# Accept: a billing-failed doctor on a listed PR at its pinned live head, every other check green. It is logged.
-notes, _d = [], dred()
-assert dwaive([good, _d], notes) is None
-assert len(notes) == 1 and notes[0].startswith("WAIVED doctor check") and HEAD_SHA in notes[0] \
-    and f"(run {rid(_d)}," in notes[0] and "doctor-only" in notes[0], notes
-assert dwaive([good, gate, dred()], policy=EMPTY, rules=RULESET_GATE) is None  # another required check, green
-assert dwaive([good, dred()], policy=TB_CI) is None  # a policy file that does not name doctor
-# Refuse: the marker, the pin, the live head and the table's sha must all agree.
-blocked(dwaive([good, dred()], cmd=PIN), "doctor: FAILURE")
-blocked(dwaive([good, dred()], cmd=f"{PIN} # not-green-ok: doctor-only {other}"), "doctor: FAILURE")
-blocked(dwaive([good, dred()], cmd=f"gh pr merge 5 --squash --match-head-commit {other} # not-green-ok: doctor-only {other}"),
-        "doctor: FAILURE")  # marker and pin agree, the PR's live head is another sha
-blocked(dwaive([good, dred()], cmd=f"gh pr merge 5 --squash --match-head-commit {other} {DM}"), "doctor: FAILURE")
-blocked(dwaive([good, dred()], cmd=f"{PIN} --body '{DM}'"), "doctor: FAILURE")  # quoted text is not a comment
-g.DOCTOR_WAIVER_PRS = {("o/r", 5): other}  # the table names another sha for this PR
-blocked(dwaive([good, dred()]), "doctor: FAILURE")
-g.DOCTOR_WAIVER_PRS = {("o/r", 6): HEAD_SHA}  # an unlisted PR
-blocked(dwaive([good, dred()]), "doctor: FAILURE")
-g.DOCTOR_WAIVER_PRS = {("other/r", 5): HEAD_SHA}  # an unlisted repo
-blocked(dwaive([good, dred()]), "doctor: FAILURE")
-g.DOCTOR_WAIVER_PRS = {("o/r", 5): HEAD_SHA}
-blocked(dwaive([good, dred()], base="main"), "doctor: FAILURE")  # the six PRs go into staging
-blocked(dwaive([good, dred()], head_repo="u/r"), "doctor: FAILURE")  # a fork's branch
-blocked(dwaive([good, dred()], host="ghe.example.com"), "doctor: FAILURE")
-# Refuse: any other red check blocks the whole merge (a billing-failed one too: that is the ask#463 path), and nothing is logged.
-notes = []
-blocked(dwaive([real_red, dred()], notes), "Test & Build: FAILURE")
-assert notes == [], notes
-_d2 = dred()
-blocked(dwaive([good, bill_gate, _d2], annotations={jid(bill_gate): BILL, jid(_d2): BILL}), "Review Gate: FAILURE")
-blocked(dwaive([good, {"context": "ci/x", "state": "FAILURE"}, dred()]), "ci/x: FAILURE")
-# Refuse: a doctor that is not the billing refusal: steps ran, other, extra or missing annotation, another conclusion.
-_x = dred()
-blocked(dwaive([good, _x], steps={jid(_x): 2}), "doctor: FAILURE")
-blocked(dwaive([good, _x], annotations={jid(_x): ["Process completed with exit code 1."]}), "doctor: FAILURE")
-blocked(dwaive([good, _x], annotations={jid(_x): BILL + ["Process completed with exit code 1."]}), "doctor: FAILURE")
-blocked(dwaive([good, _x], annotations={jid(_x): []}), "doctor: FAILURE")
-for _c in ("CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"):
-    _y = dred(_c)
-    blocked(dwaive([good, _y], annotations={jid(_y): BILL}), f"doctor: {_c}")
-_f = dred()
-_f["_app"] = 4242  # same name and job URL, published by another app that holds checks:write
-blocked(dwaive([good, _f], annotations={jid(_f): BILL}), "doctor: FAILURE")
-_z = dred(wf="Notion Sync")  # a job named doctor from another workflow file
-blocked(dwaive([good, _z], annotations={jid(_z): BILL}), "doctor: FAILURE")
-_ev = dred()
-blocked(dwaive([good, _ev], annotations={jid(_ev): BILL}, events={rid(_ev): "pull_request_target"}), "doctor: FAILURE")
-blocked(dwaive([good, {"context": "doctor", "state": "FAILURE"}]), "doctor: FAILURE")  # a status context is never a job
-# Refuse: a refused rerun never hides a real failure of the same job.
-_w = dred()
-blocked(dwaive([good, _w], extra_jobs={rid(_w): [{"id": 777, "name": "doctor", "conclusion": "failure", "steps": [{"name": "s"}]}]}),
-        "doctor: FAILURE")
-# Refuse: doctor is required by any source (policy file, ruleset, classic protection), or a lookup did not answer.
-DOC_POLICY = {"schema": 1, "required": [{"name": "doctor", "workflow": DOCTOR_PATH, "event": "pull_request"}]}
-blocked(dwaive([good, dred()], policy=DOC_POLICY), "doctor: FAILURE")
-blocked(dwaive([good, dred()], rules=[req_rule("doctor")]), "doctor: FAILURE")
-_cl = REC["classic_protection"]  # classic protection naming doctor as a required context
-blocked(dwaive([good, dred()], protection=dict(_cl, contexts=["doctor"], checks=[dict(_cl["checks"][0], context="doctor")])), "doctor: FAILURE")
-blocked(dwaive([good, dred()], policy=_gh_error(500, "boom")), "doctor: FAILURE")  # an unreadable policy fails closed
-blocked(dwaive([good, dred()], policy="not json"), "doctor: FAILURE")
-blocked(dwaive([good, dred()], api_rc=1), "doctor: FAILURE")
-blocked(dwaive([good, dred()], rules=_gh_error(500, "boom")), "doctor: FAILURE")  # only the rules lookup failed
-blocked(dwaive([good, dred()], protection=_gh_error(500, "boom")), "doctor: FAILURE")  # only classic protection failed
-# Refuse: only the job named doctor is waived, even in the doctor workflow and with the billing signature.
-_d3, _l3 = dred(), ck("lint", "FAILURE", wf="Review Gate Doctor")
-blocked(dwaive([good, _d3, _l3], annotations={jid(_d3): BILL, jid(_l3): BILL}), "lint: FAILURE")
-# doctor_applies on its own: the run-provenance check already refuses a fork's jobs, so pin each clause directly.
-_v = {"url": "https://github.com/o/r/pull/5", "number": 5, "headRefOid": HEAD_SHA, "baseRefName": "staging",
-      "headRepository": {"nameWithOwner": "o/r"}}
-assert g.doctor_applies(_v, HEAD_SHA)
-assert not g.doctor_applies(dict(_v, headRepository={"nameWithOwner": "u/r"}), HEAD_SHA)  # a fork's branch
-assert not g.doctor_applies(dict(_v, headRepository=None), HEAD_SHA)
-assert not g.doctor_applies(dict(_v, headRefOid=other), HEAD_SHA)  # the live head moved
-assert not g.doctor_applies(dict(_v, baseRefName="main"), HEAD_SHA)
-assert not g.doctor_applies(dict(_v, url="https://ghe.example.com/o/r/pull/5"), HEAD_SHA)
-assert not g.doctor_applies(_v, None)
-# Refuse: --admin (the doctor marker unlocks nothing there), both markers together, --auto, not stand-alone.
-assert "never takes --admin" in dwaive([good, dred()], cmd=f"{PIN} --admin\n{DM}")
-assert "never takes --admin" in dwaive([good, dred()], cmd=f"{PIN} --admin\n{DM}", rules=OPEN_RULES)
-assert "never takes --admin" in dwaive([good, dred()], cmd=f"{PIN} --admin\n{DM}\n{MARK}", rules=OPEN_RULES)
-assert "never takes --admin" in dwaive([good, dred()], cmd=f"{PIN}\n{DM}\n{MARK}")
-assert "never `--auto`" in dwaive([good, dred()], cmd=f"{PIN} --auto {DM}")
-assert "never bypass" in dwaive([good, dred()], cmd=f"{PIN} --admin")  # no marker: --admin is blocked as before
-assert "run the merge on its own" in dwaive([good, dred()], cmd=f"{PIN} --body-file - <<EOF\n{DM}\nEOF")
-# Refuse: after expiry the marker blocks, naming the owner.
-try:
-    g.NOT_GREEN_UNTIL = D(2000, 1, 1)
-    _m = dwaive([good, dred()])
-    assert _m and _m.startswith("Blocked:") and "expired after 2000-01-01" in _m and "doctor-only" in _m, _m
-finally:
-    g.NOT_GREEN_UNTIL = g.datetime.date.max
-g.DOCTOR_WAIVER_PRS = _real_doctor
-blocked(dwaive([good, dred()]), "doctor: FAILURE")  # with the real table, the o/r test PR gets no waiver
 print("ok")

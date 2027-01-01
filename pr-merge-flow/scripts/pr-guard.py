@@ -16,8 +16,7 @@ text is what the agent sees.
    targets the UPSTREAM repo (a claude-skills PR landed on anthropics/skills
    this way, 2026-09-28). Blocked until the target is explicit.
 
-4. No ungated merge. `gh pr merge --admin` and `--auto` are always blocked, except the temporary, window-gated
-   `--admin` of a ci/ubicloud-runners PR (1.10.0, widened 1.11.0; SKILL.md) (Review Gate does not
+4. No ungated merge. `gh pr merge --admin` and `--auto` are always blocked (Review Gate does not
    re-run on late review/thread events, so auto-merge can land a PR a late P2 should have
    stopped). Every merge pins the reviewed head with `--match-head-commit <sha>` and needs every
    check SUCCESS/SKIPPED/NEUTRAL (PR #325 merged on a CANCELLED check). Fails closed.
@@ -33,7 +32,6 @@ text is what the agent sees.
 Every tool call passes through here, so non-Bash input exits at once.
 """
 import base64
-import datetime
 import json
 import os
 import re
@@ -851,7 +849,7 @@ def run_workflows(pr, cwd, deadline):
     Two PRs can share a head sha (one branch into staging and main), and every run on that sha is in
     the rollup. A run belongs to this PR only when its pull_requests list is exactly this PR, its head
     branch and repo are this PR's, and a review-gate run-name names no other PR. A run listing several
-    PRs, or none (forks), is ambiguous and supersedes nothing (nevar-fund#27 Codex P1 r4582757746)."""
+    PRs, or none (forks), is ambiguous and supersedes nothing (Codex P1 r4582757746)."""
     sha, number = pr.get("headRefOid") or "", pr.get("number")
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         return {}
@@ -1063,211 +1061,9 @@ def advisory_path(h, e, required_names):
     return next((p for n, p, ev in ADVISORY_CHECKS if e.get("name") == n and h.prov(e) == (p, ev)), None)
 
 
-# Temporary, narrow waiver for checks that GitHub never started because the account's billing failed (the billing waiver).
-# Matt approved it for the ci/ubicloud-runners PR of each repo (comment 8013193245, decision 8016600761
-# "A is my decision."; widened by comment 8019777559, "You have my approval to do the needful to get this working, then
-# to get it secure. Do what you need to do.", read by Platform Ops and the program manager (PgM) as the same scoped procedure for
-# the remaining repos' ci/ubicloud-runners PRs into staging). 1.11.0 replaces the per-PR table with a pattern: a PR
-# qualifies when its head is NOT_GREEN_BRANCH (or, on a staging base only, one of NOT_GREEN_STAGING_BRANCHES) in a repo of
-# NOT_GREEN_ORG, or is one of NOT_GREEN_EXTRA_PRS (nevar-plan
-# #178 uses -v2). Retire it: delete this block, waiver_sha, waiver_applies, billing_failure and the `waive` argument of
-# not_green once those PRs have merged.
-NOT_GREEN_REASON = "ask#463 8013193245 8016600761"  # unchanged in 1.11.0, so a PM's existing marker still works
-NOT_GREEN_BASE = "staging"
-NOT_GREEN_ORG = "bernierllc"
-NOT_GREEN_BRANCH = "ci/ubicloud-runners"
-NOT_GREEN_EXTRA_PRS = frozenset({("bernierllc/nevar-plan", 178, "ci/ubicloud-runners-v2")})  # (repo, PR number, head branch)
-# 1.11.5: head branches covered on a NOT_GREEN_BASE (staging) base only, never main. Basis: the program manager's ruling
-# work:hub-runner-revendor at https://github.com/bernierllc/nevar-platform-ops/issues/479#issuecomment-8059504641 item 2, which reads Matt's "You are approved
-# to do what you need to do to get the repos working on ubicloud" and "roll this out to all the repos" as covering the
-# hub-runner re-vendor PRs; the ruling logs that reading as owed to Matt, so it is not his naming of this branch.
-NOT_GREEN_STAGING_BRANCHES = frozenset({"ci/hub-runner-revendor"})
-NOT_GREEN_UNTIL = datetime.date(2026, 12, 31)  # last UTC day the waiver and the --admin exception work; the waiver's owner, the PM, retires or extends it
-# 1.11.2: PRs whose base is main, each named at one head sha, and only those. A main-based PR is outside the staging
-# pattern above, so it is covered only when (repo, PR number) is a key here and its live head equals the value.
-# 1.11.3: the one entry is nevar-platform-ops #466 (ci/ubicloud-runners into main, which carries the review-gate 5.4.1
-# re-vendor that main needs before any agent merge there passes review-gate's vendored-skill check). Basis: the program
-# manager's recorded ruling (https://github.com/bernierllc/nevar-platform-ops/issues/384#issuecomment-8050713584), quoting Matt on #478: "For #478, the nevar service
-# template - we are a go on moving that forward. Do the needful to keep that moving forward." (her reading: the prerequisite
-# is the needful). #478 itself is no longer named: after #466 lands it syncs main and merges on green checks, no marker.
-# 1.11.4: the 14 held main-based ci/ubicloud-runners PRs, each at its head as of 2026-12-25 03:48Z. Basis: the program manager's
-# ruling work:ubicloud-rollout-finish at https://github.com/bernierllc/nevar-platform-ops/issues/479#issuecomment-8055038977, quoting Matt: "Let's get the
-# rest of the runners wrapped up, moved over to ubicloud please." Every other main-based PR stays out until a ruling names
-# it. A head that moves needs a new entry, so a push can never ride an old one.
-NOT_GREEN_MAIN_PRS = {  # (repo, PR number) -> full 40-hex head sha
-    ("bernierllc/nevar-platform-ops", 466): "96f76f49e34a4fcc893654ce198a7b08344842f0",
-    ("bernierllc/tools", 459): "8bb246f6907a8b297e06888941a86ea0c1c45083",
-    ("bernierllc/claude-skills", 235): "01889dc9e38fd5dea2751191bbf5628747d4330c",
-    ("bernierllc/agency-agents", 22): "eb758bc4e1f25b3e939a45e6abdd080b8046fd28",
-    ("bernierllc/nevar-aec-catalog", 36): "e6e55d73ad10f062351a670629e42123e079d02c",
-    ("bernierllc/neverhub", 1): "949dab94718ed84c353004b8ddd24d4853a9f627",
-    ("bernierllc/brain-trust-mcp", 22): "530591fb0e0e7ebe66a2a0151e776fe83bb5cefc",
-    ("bernierllc/communitycenter", 2): "e86dbcd9a45c429f2c8e73f6292cc4991570f26d",
-    ("bernierllc/retrograde", 3): "2e0fe3001aa94f7308b5dbb3a939da086d1e46f1",
-    ("bernierllc/aihelp", 5): "35ef200ff1834d2b2757f1d38a0e1465cda0a3d4",
-    ("bernierllc/rondemo", 6): "b7544101ed01822eca5a8a8e9a953d38131f3f81",
-    ("bernierllc/spammer_evidence", 18): "75186602f3c6cadd1006f127f47bf07fbb2c3803",
-    ("bernierllc/review-gate-repro14", 7): "8aae382ca1e6e64a1fe091651c581aa5e0626a4e",
-    ("bernierllc/symmetrical-octo-couscous-demo-repository", 1): "97ddc198d9e62678b845c02b736ab1f27556435c",
-    ("bernierllc/demo-repository", 1): "df5589e169d89c595ad57b24a4490497e352eb6c",
-}
-
-
-def waiver_expired(today=None):
-    """True once the UTC date is after NOT_GREEN_UNTIL. today is for tests."""
-    return (today or datetime.datetime.now(datetime.timezone.utc).date()) > NOT_GREEN_UNTIL
-
-
-BILLING_ANNOTATION = ("The job was not started because recent account payments have failed or your spending limit "
-                      "needs to be increased. Please check the 'Billing & plans' section in your settings")
-
-
-def waiver_sha(cmd):
-    """The head sha of a real `# not-green-ok: <NOT_GREEN_REASON> <40-hex sha>` comment, else None. Several
-    different shas are ambiguous and waive nothing."""
-    shas = {m.group(1) for c in shell_comments(cmd)
-            if (m := re.fullmatch(rf"#\s*not-green-ok:\s*{re.escape(NOT_GREEN_REASON)}\s+([0-9a-f]{{40}})\s*", c))}
-    return shas.pop() if len(shas) == 1 else None
-
-
-def ubicloud_pr(repo, number, branch):
-    """A PR the billing waiver may cover: head exactly NOT_GREEN_BRANCH in a NOT_GREEN_ORG repo, or a named exception."""
-    return (repo.partition("/")[0] == NOT_GREEN_ORG and (branch == NOT_GREEN_BRANCH or branch in NOT_GREEN_STAGING_BRANCHES)) \
-        or (repo, number, branch) in NOT_GREEN_EXTRA_PRS
-
-
-def waiver_applies(view, sha):
-    """True when this PR qualifies (ubicloud_pr: same-repo branch into NOT_GREEN_BASE on github.com, or into main when
-    NOT_GREEN_MAIN_PRS names it at exactly sha) and sha is its live head."""
-    m = PR_URL.fullmatch(view.get("url") or "")
-    base = view.get("baseRefName")
-    return bool(m and m.group(1) == "github.com" and sha and view.get("headRefOid") == sha
-                and ubicloud_pr(m.group(2), view.get("number"), view.get("headRefName"))
-                and ((base == NOT_GREEN_BASE and (m.group(2), view.get("number")) not in NOT_GREEN_MAIN_PRS)
-                     or (base == "main" and view.get("headRefName") not in NOT_GREEN_STAGING_BRANCHES
-                         and NOT_GREEN_MAIN_PRS.get((m.group(2), view.get("number"))) == sha))
-                and (view.get("headRepository") or {}).get("nameWithOwner") == m.group(2))
-
-
-def billing_failure(h, e):
-    """True when e is an authenticated Actions job of this PR that GitHub refused to start for billing: conclusion
-    failure, no steps, and only the billing annotation. prov() proves the job is this PR's own, published by the
-    Actions app (a third-party check run cannot forge the annotation). The collapse shows only a job's latest attempt,
-    so every attempt of a same-named job in this PR's runs of that workflow must also have run no steps: a refused
-    rerun never hides a real failure. Any lookup that does not answer is False."""
-    wf = h.prov(e) if check_state(e) == "FAILURE" else None
-    if not wf:
-        return False
-    job = RUN_ID.search(e["detailsUrl"]).group(2)
-    runs = [r for r, w in h.workflows.items() if w == wf]
-    h.deadline = min(h.deadline + PER_RUN_EXTRA_S * (2 + len(runs)), HOOK_END)  # sized per candidate, as for runs_to_look_up
-    if _api_lines(h.view, f"actions/jobs/{job}", ".steps | length", h.cwd, h.deadline) != [0]:
-        return False
-    for run in runs:
-        rows = _api_lines(h.view, f"actions/runs/{run}/jobs?filter=all&per_page=100",
-                          ".jobs[] | [.name, (.steps | length)]", h.cwd, h.deadline)
-        if not rows or any(len(r) != 2 or (r[0] == check_label(e) and r[1] != 0) for r in rows):
-            return False
-    notes = _api_lines(h.view, f"check-runs/{job}/annotations", ".[].message", h.cwd, h.deadline)
-    return bool(notes) and all(n == BILLING_ANNOTATION for n in notes)
-
-
-# Temporary doctor-only waiver (1.11.1), a second path apart from the billing waiver above and never combined with it. Matt
-# answered "Yes, doctor only (Recommended)" to: "Allow a not-green waiver for ONE check only: the hosted, non-required
-# review-gate `doctor` check, which is red on the GitHub Actions billing stop? No --admin, no other red check waived, the
-# repo's traffic cop merges with --match-head-commit, and only for these PRs at their shas: nevar-mail #1430 (89fc888e),
-# #1379 (b67d082d), #1382 (3d199af4); nevar-api #131 (96a53682); and later nevar-validator #8 and nevar.io #410 once
-# their repinned heads are green." (Platform Ops thread, relayed by the program manager (PgM); thread
-# t3-thread://v2/1c0b8f40-397d-471a-b754-95f25be35d88/mcp:launch:9eebc4ffcf9961cdfeab6912a664bdc48360b24a2470245f26c5ac7715e3e09b).
-# It waives only the check named `doctor` of review-gate-doctor.yml, and only when it carries the billing signature
-# (billing_failure) and is required by no source. A moved head waives nothing. Retire with the billing waiver
-# (same NOT_GREEN_UNTIL): delete this block, doctor_sha, the `doctor` argument of not_green (with its doc_waived lines) and its branch in _check.
-DOCTOR_WAIVER_REASON = "doctor-only"
-DOCTOR_CHECK, DOCTOR_WORKFLOW, DOCTOR_EVENT = ADVISORY_CHECKS[0]
-DOCTOR_WAIVER_PRS = {  # (repo, PR number) -> its full head sha (#8 and #410: approved once green; the guard cannot check that)
-    ("bernierllc/nevar-mail", 1430): "89fc888ebfdb1b1ef2f18a482312b086e3dc97c8",
-    ("bernierllc/nevar-mail", 1379): "b67d082d17e947231b5e29c05113bb9853ddc59c",
-    ("bernierllc/nevar-mail", 1382): "3d199af47b0d3bbcc99e75f3e304048d8cc6f573",
-    ("bernierllc/nevar-api", 131): "96a5368269f3f80c66dd76abbfefa3a977369c3a",
-    ("bernierllc/nevar-validator", 8): "de1ce851aa6c97147c3d5c5cbec1b530595c97c7",
-    ("bernierllc/nevar.io", 410): "3dccebc07b9c802f701035d808b9e406c150402f",
-}
-
-
-def doctor_sha(cmd):
-    """The head sha of a real `# not-green-ok: doctor-only <40-hex sha>` comment, else None (several shas: None)."""
-    shas = {m.group(1) for c in shell_comments(cmd)
-            if (m := re.fullmatch(rf"#\s*not-green-ok:\s*{re.escape(DOCTOR_WAIVER_REASON)}\s+([0-9a-f]{{40}})\s*", c))}
-    return shas.pop() if len(shas) == 1 else None
-
-
-def doctor_applies(view, sha):
-    """True when this PR is in DOCTOR_WAIVER_PRS at exactly sha, which is also its live head: a same-repo branch into
-    NOT_GREEN_BASE on github.com."""
-    m = PR_URL.fullmatch(view.get("url") or "")
-    return bool(m and m.group(1) == "github.com" and sha and view.get("headRefOid") == sha
-                and DOCTOR_WAIVER_PRS.get((m.group(2), view.get("number"))) == sha
-                and view.get("baseRefName") == NOT_GREEN_BASE
-                and (view.get("headRepository") or {}).get("nameWithOwner") == m.group(2))
-
-
-def doctor_waived(h, view, bad, policy, why):
-    """(red doctor jobs the marker may waive, the base branch's required checks when they were read). Waives a red
-    `doctor` job only when it is an authenticated job of review-gate-doctor.yml (h.prov), carries the billing
-    signature, and no source requires a check named doctor (the policy file, rulesets, classic protection). Fails
-    closed: an unreadable policy or a lookup that did not answer waives nothing."""
-    cands = [e for e in bad if e.get("name") == DOCTOR_CHECK and h.prov(e) == (DOCTOR_WORKFLOW, DOCTOR_EVENT)]
-    if not cands or why or not view.get("baseRefName"):
-        return [], None
-    base_req = branch_required(h, view["baseRefName"])
-    names = {n for n, _ in (policy or ())} | {n for n, _ in base_req}
-    if h.failed or DOCTOR_CHECK in names:
-        return [], base_req
-    return [e for e in cands if billing_failure(h, e)], base_req
-
-
-# Temporary `--admin` exception for the same PRs (the billing waiver; Matt, via Platform Ops' comment 8018266995: "Option 1, allow
-# --admin for those five PRs"; wider scope read from comment 8019777559 by Platform Ops and the program manager (PgM)). A
-# pull_request-mode bypass window lets the PM merge only with `--admin`, which skips the ruleset's required checks, so
-# it is allowed only here: on a ubicloud_pr, with the not-green-ok marker, when a billing-failed check was actually
-# waived, and while the one ruleset that applies to the base has its bypass open right now. 1.11.0 reads that ruleset
-# id live (it was pinned per PR in 1.10.0); the open window, which Platform Ops opens per repo, is the authority.
-# Retire with the waiver: delete admin_refusal and the `--admin` branch in check().
-NO_CLASSIC_PROTECTION = "404 Branch not protected"
-
-
-def admin_refusal(h, view, sha, waived):
-    """'' when `--admin` may merge this PR now, else why not. Runs after not_green passed with a waiver (waived is the
-    billing-failed checks it waived, so an all-green PR never gets --admin). Reads GitHub live and fails closed: exactly
-    one ruleset may apply to the base branch (--admin skips every ruleset the token can bypass), no classic branch
-    protection may exist (--admin would skip it too), and that ruleset must say the PM's token can bypass it for pull
-    requests only (the window Platform Ops holds). An unread, cut-short or unrecognised answer refuses."""
-    if not (waived and waiver_applies(view, sha)):
-        return ("--admin is allowed only on a PR the billing waiver covers, with its `# not-green-ok` marker, and only "
-                "when a billing-failed check was waived")
-    h.deadline = min(h.deadline + 3 * PER_RUN_EXTRA_S, HOOK_END)
-    base = quote(view["baseRefName"], safe="")
-    ids = _api_lines(view, f"rules/branches/{base}?per_page=100", ".[].ruleset_id", h.cwd, h.deadline)
-    if not ids or any(type(i) is not int or i <= 0 for i in ids) or len(set(ids)) != 1:
-        return (f"--admin needs exactly one ruleset to apply to {view['baseRefName']} "
-                "(could not confirm it)")
-    rid = ids[0]
-    if _api(view, f"branches/{base}/protection", ".url", h.cwd, h.deadline)[1] != NO_CLASSIC_PROTECTION:
-        return f"--admin would also skip classic branch protection on {view['baseRefName']} (or it could not be read)"
-    if _api_lines(view, f"rulesets/{rid}", ".current_user_can_bypass", h.cwd, h.deadline) != ["pull_requests_only"]:
-        return f"the bypass window on ruleset {rid} is not open (or could not be read)"
-    return ""
-
-
-def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None, admin=False, doctor=None):
+def not_green(ref, repo="", cwd=None, notes=None, seen=None):
     """Return '' when the PR's checks allow a merge, else a description of why not. seen, when given, gets the
     PR view and its Head, for the checks that run after this one on the same merge (stale_guard).
-    waive is the pinned head sha from a `# not-green-ok` comment: it waives billing_failure checks, and only on a
-    ubicloud_pr whose live head is waive (waiver_applies).
-    doctor is the pinned head sha from a `# not-green-ok: doctor-only` comment: it waives a billing-failed `doctor`
-    job and nothing else, on a PR of DOCTOR_WAIVER_PRS whose live head is doctor (doctor_applies, doctor_waived).
-    admin is True for a `--admin` merge: GitHub stops enforcing the base branch's required checks for it, so the
-    guard enforces them itself, with or without a policy file, and no advisory check may be red.
 
     Without .github/required-checks.json on the default branch, every check must be green. With it,
     required checks (policy file, rulesets, classic protection) must be present, pinned and SUCCESS, and
@@ -1344,19 +1140,14 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None, admin=F
         newest = max(run_start[k] for k in runs)
         latest += [e for k, es in runs.items() if run_start[k] == newest for e in es]
     bad = [e for e in latest if not green(e)]
-    waived = [e for e in bad if billing_failure(h, e)] if waive and waiver_applies(view, waive) else []
-    bad = [e for e in bad if not any(e is w for w in waived)]
     required, why = read_policy(h)
-    doc_waived, base_req = doctor_waived(h, view, bad, required, why) if doctor and doctor_applies(view, doctor) else ([], None)
-    bad = [e for e in bad if not any(e is w for w in doc_waived)]
     req_lines, advisory = [], []
-    forced = admin  # --admin always reads the rulesets and takes no advisory exemption, whatever the policy file says
-    if required is not None or why or forced:  # opted in (or the file is unreadable): requirements and advisory list
+    if required is not None or why:  # opted in (or the file is unreadable): requirements and advisory list
         if why:
             h.failed.append((POLICY_FILE, why))
         req = set(required or ())
         if view.get("baseRefName"):
-            req |= base_req if base_req is not None else branch_required(h, view["baseRefName"])
+            req |= branch_required(h, view["baseRefName"])
         else:
             h.failed.append(("rules", "no base branch"))
         for name, pin in sorted(req, key=repr):
@@ -1364,26 +1155,19 @@ def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None, admin=F
             if not matches:
                 req_lines.append(f"required check {name} is MISSING on {h.sha}")
             req_lines += [f"required check {name} is {check_state(e)} on {h.sha}" for e in matches
-                          if not required_ok(e) and not any(e is w for w in waived)]
+                          if not required_ok(e)]
         names = {n for n, _ in req}
-        advisory = [] if forced else [(e, p) for e in bad if (p := advisory_path(h, e, names))]
+        advisory = [(e, p) for e in bad if (p := advisory_path(h, e, names))]
         if h.failed:  # any lookup that did not resolve turns the exemption off (never "none required")
             advisory = []
-            if forced:  # and an --admin merge cannot go on with any lookup unresolved (it skips what they would enforce)
-                req_lines.append("required-check lookup unavailable under --admin")
         bad = [e for e in bad if not any(e is a for a, _ in advisory)]
     adv_lines = [f"advisory check {check_label(e)} is {check_state(e)} (pinned advisory: {p}); not blocking"
                  for e, p in advisory]
     if CUT_SHORT:  # a lookup a time limit cut short: never "all green", whatever that lookup was
         return OUT_OF_TIME
     if not bad and not req_lines:
-        if seen is not None:
-            seen["waived"] = waived
         if notes is not None:
-            notes += adv_lines + [f"WAIVED billing-failed check {check_label(e)} (run {RUN_ID.search(e['detailsUrl']).group(1)}, "
-                                  f"head {h.sha}) under not-green-ok {NOT_GREEN_REASON}: log it on the waiver's tracking issue" for e in waived]
-            notes += [f"WAIVED doctor check (run {RUN_ID.search(e['detailsUrl']).group(1)}, head {h.sha}) under "
-                      f"not-green-ok {DOCTOR_WAIVER_REASON}: log it on the waiver's tracking issue" for e in doc_waived]
+            notes += adv_lines
         return ""
     return "; ".join(filter(None, [", ".join(f"{check_label(e)}: {check_state(e)}" for e in bad), *req_lines,
                                    *adv_lines, *(f"required-check lookup unavailable: {s} {w}; using the all-green rule"
@@ -1737,11 +1521,7 @@ def _check(cmd, cwd, notes=None):
         if repo is None:
             return ("Blocked: can't parse this merge (a short-flag cluster such as `-dR x` or `-st 5`). "
                     "Spell each flag separately and pass the repo as a standalone `-R owner/repo`.")
-        if doctor_sha(cmd) and (flag_on(toks, ("--admin",)) or waiver_sha(cmd)):
-            return ("Blocked: the doctor-only not-green-ok waiver never takes --admin and is never combined with the "
-                    "billing-waiver marker: use one marker, without --admin.")
-        # The --admin exception (admin_refusal) is vetted after the lookups; a `--disable-auto` call skips those, so it gets none.
-        if flag_on(toks, ("--admin",)) and (not waiver_sha(cmd) or flag_on(toks, ("--disable-auto",))):
+        if flag_on(toks, ("--admin",)):
             return "Blocked: never bypass required checks with --admin; fix the red check or ask the repo owner."
 
         if flag_on(toks, ("--auto",)):
@@ -1766,24 +1546,7 @@ def _check(cmd, cwd, notes=None):
             continue
         heads = [t.partition("=")[2] for t in toks if t.partition("=")[0] == "--match-head-commit"]
         seen, kept = {}, []
-        marker = waiver_sha(cmd)
-        if marker and waiver_expired():
-            return (f"Blocked: the not-green-ok waiver and --admin exception expired after {NOT_GREEN_UNTIL} (UTC). "
-                    "Its retirement is owned by the waiver's owner, the claude-skills project manager (PM): drop the marker and merge the "
-                    "plain way, or ask the claude-skills PM to extend it in a new pr-merge-flow release.")
-        doc_marker = doctor_sha(cmd)
-        if doc_marker and waiver_expired():
-            return (f"Blocked: the doctor-only not-green-ok waiver expired after {NOT_GREEN_UNTIL} (UTC). Its retirement "
-                    "is owned by the waiver's owner, the claude-skills project manager (PM): drop the marker and merge the plain way, or "
-                    "ask the claude-skills PM to extend it in a new pr-merge-flow release.")
-        why = not_green(ref, repo, d, kept, seen, marker if heads[-1] == marker else None,
-                        admin=flag_on(toks, ("--admin",)), doctor=doc_marker if heads[-1] == doc_marker else None)
-        if not why and flag_on(toks, ("--admin",)):
-            denied = admin_refusal(seen["head"], seen["view"], marker if heads[-1] == marker else None, seen.get("waived"))
-            if denied:
-                return f"Blocked: never bypass required checks with --admin ({denied}); fix the red check or ask the repo owner."
-            kept.append(f"ADMIN merge (--admin) of {ref or 'this branch'} on head {heads[-1]} under not-green-ok "
-                        f"{NOT_GREEN_REASON}: log it on the waiver's tracking issue")
+        why = not_green(ref, repo, d, kept, seen)
         if notes is not None and not why:
             notes += kept
         if why:

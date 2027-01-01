@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2026-12-31T20:57:37.212853+00:00",
+  "generatedAt": "2027-01-01T02:07:45.794415+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.1.4",
@@ -20,9 +20,9 @@
       "contentDigest": "sha256:5d87445cb1ea3f0172ae93d3bb3b4291642a909684434845e82c0ebeb7312a38"
     },
     "api-verification-writer": {
-      "version": "1.4.1",
+      "version": "1.4.2",
       "description": "Writes verification docs for REST endpoints and MCP tools, one operation per doc, under docs/verification/api/ and docs/verification/mcp/. Inventories surfaces from OpenAPI, an MCP tools/list dump and framework route scans, flags spec/code drift, missing auth declarations and thin MCP tool metadata, and records who may call each operation in access frontmatter. Use when an API route, OpenAPI spec or MCP server changes, when documenting API/MCP behavior for customers or agents, or when the access manifest needs API/MCP entries. Companion to verification-writer (UI) and api-verification (runs the access matrix).",
-      "contentDigest": "sha256:0438bcc9b995ac6291f935f20596646f03bacabd6cc5d226e286e0c629a1cdbe"
+      "contentDigest": "sha256:1d28cb1d69584dffdb32d7babd29ade824fe95febcf070a8c4ecc2be155ea0ff"
     },
     "archviz-toolkit": {
       "version": "1.0.0",
@@ -46,7 +46,7 @@
       "version": "2.6.0",
       "description": "Use when performing manual QA verification of web application features in a browser, running verification checklists, or testing a feature and its tangential features after code changes",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:28375c21bae7babebde024c4e52617749a63a9dde7c817e353571c610d55e3f3"
+      "contentDigest": "sha256:0dfc9e1ad75c190575bae34c443c56211986e0f7513f362f1e35bcade880c82b"
     },
     "bug-echo": {
       "version": "1.8.1",
@@ -126,9 +126,9 @@
       "contentDigest": "sha256:3498303807acf336ec14dd82c2a59bc13427d99743a192b14fbee2ccfefe7ca9"
     },
     "gh-api-write-guard": {
-      "version": "1.0.1",
-      "description": "Use when installing or changing the PreToolUse hook that stops an agent from changing GitHub objects an administrator owns (repository and organization rulesets, branch protection, environments, the default branch) through gh api, gh repo edit, curl or wget, when switching on its one allowed write (creating a branch ruleset under a verified ask), or when a command was just refused with a gh-api-write-guard message. Ships the hook, the installation-file writer and its tests.",
-      "contentDigest": "sha256:5d3c2a70bc13477b2bad62232dcbedfcb0ea65d52aee33443dd7a80b52019953"
+      "version": "1.1.0",
+      "description": "Use when installing or changing the PreToolUse hook aimed at an agent's honest or accidental changes to GitHub objects an administrator owns (repository rulesets, branch protection, environments, the default branch, and anything under an orgs/, organizations/ or enterprises/ path) through gh api, gh repo edit, curl or wget (it refuses the forms it can read; some get past), when switching on its one allowed write (creating a branch ruleset under a verified ask), or when a command was just refused with a gh-api-write-guard message. Ships the hook, the installation-file writer and its tests.",
+      "contentDigest": "sha256:2fcdd54a89ea3237a6b0c53da93ba360e928aa006bf493c4b73c1b7eb184c57a"
     },
     "git-conventions": {
       "version": "1.1.0",
@@ -201,18 +201,24 @@
     "playwright-test-generator": {
       "version": "4.3.0",
       "description": "Convert verification docs to Playwright tests incrementally. Read verification checklists from docs/verification/, diff against a manifest, and produce or patch Playwright .spec.ts files. Support incremental updates, test pinning, missing data-testid tracking, hook-driven automation, auth-aware test generation, version-tracked derivative metadata, interaction classification, and completeness enforcement. Use when setting up automated regression testing from verification docs, when verification docs change, or when manifest items are flagged pending_generation.",
-      "contentDigest": "sha256:356f01452246817b8a6c7bbe0754f50a744a14c298e72d458d8ef09449ccf2a6"
+      "contentDigest": "sha256:bc8035428ffc0a85ba85d66667ff972d321ba4bf9c26d50ea6f3b558b2c90098"
     },
     "playwright-test-runner": {
       "version": "1.5.0",
       "description": "Autonomous Playwright test execution, environment management, profiling, and bug-fixing loop. Spins up isolated test environments (database, server), executes test suites, profiles performance, diagnoses failures, implements fixes, cleans up all test artifacts, and tears down the environment. Companion to playwright-test-generator. Use when running Playwright test suites, when tests are failing and need diagnosis/fixing, when validating a feature branch before merge, or when the test suite needs a full pass with autonomous repair. Triggered by test failures, CI red builds, pre-merge validation, or explicit user request to run and fix tests.",
       "contentDigest": "sha256:879ae3b28761477e42c74d672af0072b2aa6a2fa8fc0d41c5b284eb97cde9417"
     },
+    "post-merge-todo": {
+      "version": "1.0.0",
+      "description": "Use to install or understand the PostToolUse hook that, after `gh pr merge` really merges a pull request from a Bash command in the agent's session, hands the agent a short post-merge todo list (services page, tracker and activity log, post-deploy tester, cleanup) and logs one line per merge. Never blocks or fails a merge. The list is specific to the Nevar process.",
+      "author": "Bernier LLC",
+      "contentDigest": "sha256:48f1490ba3eb36428fe082e90d0fb56fa9539b9ef3a558dacdaa5eb878f65458"
+    },
     "pr-merge-flow": {
-      "version": "1.11.17",
+      "version": "1.12.0",
       "description": "Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's project manager (PM) (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:ed2af389e779ce1db91dc0016cd294ee3f98bf69711d5c828390329da3521cec"
+      "contentDigest": "sha256:1a3dbee4f4fc4c7f51dbcbebc0ef97e270a97791d7fe65b6d8424713402a8c86"
     },
     "prompter": {
       "version": "1.6.0",
