@@ -7,7 +7,7 @@
 # installed copies drifted), starts a fresh gate run that fails with the Fix line. The merge guard already refuses
 # such a merge live; this closes the gap for a merge from the GitHub UI.
 #
-# Cost: one ~1 min job a day (billed on private repos), plus one ~8 s gate run per green open PR that a release
+# Cost: one job a day, ~1 min plus a 0-5 min spread wait (billed on private repos), plus one ~8 s gate run per green open PR that a release
 # puts behind. Upstream is read once per green PR per day.
 #
 # Trust: schedule only, so this file and the scripts come from the default branch, loaded through the Contents API

@@ -1,6 +1,6 @@
 {
   "manifestVersion": 1,
-  "generatedAt": "2027-01-01T05:21:11.703482+00:00",
+  "generatedAt": "2027-01-01T05:44:01.358844+00:00",
   "skills": {
     "adversarial-review": {
       "version": "3.1.4",
@@ -218,7 +218,7 @@
       "version": "1.12.1",
       "description": "Use after opening or pushing to a pull request, while waiting on CI, or before merging the base branch (staging/main) into a feature branch. Keeps parallel PRs from restarting each other's CI and review — hand the merge to the repo's project manager (PM) (`gh pr merge <n> --squash --match-head-commit <sha>`, never `--auto`), wait on checks in the background, and sync the base only on a real conflict. Ships a PreToolUse guard that enforces it.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:49892f4dec2a88b9b3fd649a3c95ce0ff2174eb269fa469037a65a0d303e8e81"
+      "contentDigest": "sha256:4e79fd718a6b95a857cab4f37f68c682498dca02982047f6394b8beaede776f1"
     },
     "prompter": {
       "version": "1.6.0",
@@ -242,7 +242,7 @@
       "version": "5.4.3",
       "description": "Enforce adversarial review before merge via a trusted pull_request_target gate and PreToolUse merge guard. Use when installing review gates on a repo, when merge must wait for unresolved threads or unanswered P2s, or when doctoring whether a repo's ruleset and review-gate.yml are configured. Companion to adversarial-review and pr-merge-flow.",
       "author": "Bernier LLC",
-      "contentDigest": "sha256:fdeea6a0c0c031bdf663977d5231f5a3856b4bfc9e19e1a45a007b1d9724a7ee"
+      "contentDigest": "sha256:f2c6237866d73b8eaabe2ddc611a5bc6b8ab802c99c8294bc8c8afd80ad18315"
     },
     "seed-data": {
       "version": "1.1.0",
