@@ -141,7 +141,7 @@ ACTIONS_APP = 15368
 def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(), owners=None, titles=None,
         branches=None, host="github.com", calls=None, check_runs=None, cr=None, policy=NOT_FOUND, rules=(),
         protection=NOT_PROTECTED, base="main", pulls=None, fresh=_R(0, "guard check fresh"),
-        steps=None, head_ref="feat", extra_jobs=None, head_repo="o/r"):
+        head_ref="feat"):
     """`gh pr view` returns the rollup for PR o/r#5 (head branch feat); `gh api .../actions/runs` resolves
     each run id to its workflow file. By default a run's path follows its workflowName; `paths` overrides
     it per run id (None = the API does not list that run), `events` the event, `owners` its pull_requests
@@ -216,10 +216,9 @@ def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(),
         if args[:2] == ["gh", "api"] and "/jobs?" in path:
             run_id = re.search(r"/runs/(\d+)/jobs", path).group(1)
             jobs = [{"id": int(m.group(2)), "name": e.get("name"), "conclusion": e.get("conclusion") or None,
-                     "steps": [{"name": "s"}] * (steps or {}).get(m.group(2), 0)}
+                     "steps": []}
                     for e in rollup or [] if id(e) not in {id(f) for f in forged}
                     and (m := g.RUN_ID.search(e.get("detailsUrl") or "")) and m.group(1) == run_id]
-            jobs += (extra_jobs or {}).get(run_id, [])  # earlier attempts of a job: {"id","name","conclusion","steps"}
             return _jq(args, {"jobs": jobs}, api_rc)
         if args[:2] == ["gh", "api"]:
             assert f"head_sha={HEAD_SHA}" in path, args
@@ -236,7 +235,7 @@ def _gh(rc=0, rollup=None, err="", paths=None, api_rc=0, events=None, forged=(),
             return _jq(args, {"workflow_runs": out}, api_rc)
         return _R(rc, json.dumps({"statusCheckRollup": rollup, "headRefOid": HEAD_SHA, "number": 5,
                                   "url": f"https://{host}/o/r/pull/5", "headRefName": head_ref,
-                                  "headRepository": {"nameWithOwner": head_repo}, "baseRefName": base}), err)
+                                  "headRepository": {"nameWithOwner": "o/r"}, "baseRefName": base}), err)
     return run
 
 _run = g.subprocess.run

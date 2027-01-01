@@ -1,8 +1,7 @@
 """Run: python3 pr-merge-flow/tests/test_no_tracker_refs_in_prose.py  (exits non-zero on a stray tracker reference).
 
 Grep closure (1.11.15, tightened 1.11.16, simplified 1.11.17, waiver data removed 1.12.0): this skill is shared, so its prose and block messages name
-roles ("the billing waiver", "the waiver's tracking issue", "the claude-skills project manager"), never one maintainer's
-issue numbers.
+roles ("the claude-skills project manager"), never one maintainer's issue numbers.
 
 Every line of SKILL.md, scripts/*.py and *.json is scanned, with no exceptions: a reference wrapped across a line break
 is caught too.
