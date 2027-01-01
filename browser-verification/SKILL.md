@@ -62,6 +62,7 @@ These rules replace their interactive counterparts:
 - Staging and production stay **log only, never fix**. On localhost, anything that would need "Ask the user" is logged as systemic instead.
 - The state is one identity. Run public sections and that role's sections; record other roles BLOCKED. Do not clear cookies or sign out, which can revoke the saved session.
 - Skip the log-management questions and leave `.gitignore` alone.
+- Do not invoke verification-writer, which asks questions and rewrites docs. List stale or missing items in the log. If there are no checklist docs, stop and report that.
 
 ## When to Use
 
@@ -307,6 +308,8 @@ Do not attempt to add frontmatter yourself — that is verification-writer's job
 **For each section:**
 
 ### 4a. Login
+
+Non-interactive Mode skips this step, including "To switch roles".
 
 **Local:** Automate the magic link flow:
 1. Navigate to login page

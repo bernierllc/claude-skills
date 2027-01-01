@@ -2,6 +2,10 @@
 # Runs after merge and keeps each test's Playwright trace as the evidence.
 # If your deploy finishes after the merge, trigger on the deploy workflow
 # (workflow_run) instead of push, or the run tests the previous build.
+# Assumes npm with a lockfile at the repository root: for pnpm, yarn or a
+# subdirectory, change the install step and the two paths below.
+# A run in which no test runs leaves no trace, and the upload step fails it.
+# Per-role state variables need one secret and one restore step per role.
 name: verification-proof
 
 on:

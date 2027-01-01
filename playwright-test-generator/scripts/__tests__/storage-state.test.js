@@ -20,7 +20,7 @@ describe('storage-state generated code', () => {
   });
 
   it('never reads, logs or attaches the state file', () => {
-    expect(generated).not.toMatch(/console\.|process\.std(out|err)|readFile|createReadStream|require\(|node:fs|from 'fs'|\.attach\(/);
+    expect(generated).not.toMatch(/console\.|process\.std(out|err)|readFile|createReadStream|require\(|['"](node:)?fs(\/promises)?['"]|\.json['"]|\.attach\(/);
   });
 });
 

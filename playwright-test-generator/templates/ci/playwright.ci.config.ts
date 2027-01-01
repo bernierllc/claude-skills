@@ -1,5 +1,7 @@
 // Copy to tests/verification-playwright/playwright.ci.config.ts
 // Proof run against an already-deployed app: every test keeps its trace.
+// It does not import playwright.config.ts, which starts a local server. Copy over
+// the settings your specs depend on (testIdAttribute, timeouts, headers).
 // A trace records request cookies and headers, so treat it like the sign-in state itself.
 import { defineConfig, devices } from '@playwright/test';
 
