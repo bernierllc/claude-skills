@@ -527,13 +527,6 @@ def test_next_export_scan_is_linear_and_pins_known_limits():
     assert nm('"use strict";const s="don\'t";export async function GET(){}\n') == ["GET"]
 
 
-if __name__ == "__main__":
-    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-    for t in tests:
-        t()
-    print(f"ok — {len(tests)} tests passed")
-
-
 def test_same_file_const_path_is_resolved_and_unsafe_ones_are_reported():
     def run(src):
         findings: list[dict] = []
@@ -546,3 +539,19 @@ def test_same_file_const_path_is_resolved_and_unsafe_ones_are_reported():
     assert run("const H = '/a';\nfunction f() { const H = '/b'; }\napp.get(H, h)\n") == ([], ["unparsed-route-call"])
     assert run("const H = '/a' + id;\napp.get(H, h)\n") == ([], ["unparsed-route-call"])
     assert run("import { H } from './p';\napp.get(H, h)\n") == ([], ["unparsed-route-call"])
+    # a parameter, let, var or destructured name can shadow the constant at the call: no route, a finding
+    assert run("const P = '/a';\nfunction f(P) { app.get(P, h) }\n") == ([], ["unparsed-route-call"])
+    assert run("const P = '/a';\nconst g = (P) => { app.get(P, h) }\n") == ([], ["unparsed-route-call"])
+    assert run("const P = '/a';\nlet Q = 1;\nfunction f() { var P = x; app.get(P, h) }\n") == ([], ["unparsed-route-call"])
+    assert run("const P = '/a';\nfunction f(o) { const { P } = o; app.get(P, h) }\n") == ([], ["unparsed-route-call"])
+    # a settings read is not a route: the constant must be a path
+    assert run("const K = 'userId';\nrouter.get(K)\n") == ([], ["unparsed-route-call"])
+    # an unrelated parameter elsewhere does not hide a top-level constant
+    assert run("const P = '/a';\nconst f = (x) => x;\napp.get(P, h)\n") == ([("get", "/a")], [])
+
+
+if __name__ == "__main__":
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    for t in tests:
+        t()
+    print(f"ok — {len(tests)} tests passed")
