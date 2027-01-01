@@ -1,23 +1,22 @@
 #!/usr/bin/env python3
-"""A guard's gh call is retried once, on a primary rate limit only, and every other outcome is returned unchanged."""
+"""The gate's and merge guard's gh call is retried once, on a primary rate limit only, and every other outcome is returned unchanged."""
 import importlib.util
 import subprocess
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+SKILL = Path(__file__).resolve().parents[1]
 
 
 def load(name, rel):
-    spec = importlib.util.spec_from_file_location(name, ROOT / rel)
+    spec = importlib.util.spec_from_file_location(name, SKILL / rel)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-gate = load("gate", "review-gate/scripts/check-review-gate.py")
-guard = load("guard", "pr-merge-flow/scripts/pr-guard.py")
-gate.RATE_LIMIT_BACKOFF_S = guard.RATE_LIMIT_BACKOFF_S = 0.01
+gate = load("gate", "scripts/check-review-gate.py")
+gate.RATE_LIMIT_BACKOFF_S = 0.01
 
 OK = (0, "")
 LIMITED = (1, "GraphQL: API rate limit already exceeded for user ID 1.")
@@ -33,10 +32,6 @@ def via_gate(left):
         return gate.run_by_deadline(["gh", "api", "x"])
     finally:
         gate._GH_DEADLINE.reset(token)
-
-
-def via_guard(left):
-    return guard._gh(["gh", "api", "x"], time.monotonic() + left, 8, ".")
 
 
 def check(call, outcomes, left, want_rc, want_calls):
@@ -57,7 +52,7 @@ def check(call, outcomes, left, want_rc, want_calls):
         assert out.stderr == outcomes[min(want_calls, len(outcomes)) - 1][1]  # same blocking message as before
 
 
-merge = load("merge", "review-gate/scripts/merge-guard.py")
+merge = load("merge", "scripts/merge-guard.py")
 merge.gate.RATE_LIMIT_BACKOFF_S = 0.01
 
 
@@ -75,18 +70,17 @@ def via_script(left):
 
 check(via_script, [LIMITED, OK], 10, 1, 1)  # a check script is never re-run
 
-for call in (via_gate, via_guard, via_budgeted):
+for call in (via_gate, via_budgeted):
     check(call, [LIMITED, OK], 10, 0, 2)
     check(call, [SECONDARY, OK], 10, 1, 1)
     check(call, [LIMITED, LIMITED, OK], 10, 1, 2)
     check(call, [OTHER, OK], 10, 1, 1)
     check(call, [LIMITED, OK], 1.005, 1, 1)  # no room for the backoff and a second call
 
-for call, spent in ((via_gate, subprocess.TimeoutExpired), (via_guard, guard.OutOfTime)):
-    try:
-        check(call, [OK], -1, 0, 0)
-    except spent:
-        subprocess.run = real_run
-    else:
-        raise AssertionError(f"{call.__name__}: a spent budget must raise")
+try:
+    check(via_gate, [OK], -1, 0, 0)
+except subprocess.TimeoutExpired:
+    subprocess.run = real_run
+else:
+    raise AssertionError("via_gate: a spent budget must raise")
 print("OK")
