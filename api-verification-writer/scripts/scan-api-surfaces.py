@@ -178,66 +178,52 @@ def _skip_generic(toks: list[tuple[str, str]], j: int) -> int | None:
     return None
 
 
-_NOT_PARAMS = {"if", "while", "for", "switch", "with", "catch"}
-
-
-def _rebound_names(toks: list[tuple[str, str]]) -> set[str]:
-    """Names a scope-blind lookup cannot trust: declared by let/var/function/class, destructured, or bound as a
-    parameter (`(a, b) =>`, `f(a) {`, `a =>`). A constant sharing such a name may be shadowed at the route call."""
-    names: set[str] = set()
-    for i, (kind, val) in enumerate(toks):
-        nxt = toks[i + 1] if i + 1 < len(toks) else ("", "")
-        if kind == "id" and val in ("let", "var", "function", "class", "const") and nxt[0] == "id":
-            if val != "const":
-                names.add(nxt[1])
-        elif kind == "id" and val in ("let", "var", "const") and nxt[0] == "p" and nxt[1] in "{[":
-            depth = 0
-            for k in range(i + 1, len(toks)):
-                if toks[k][0] == "p":
-                    depth += (toks[k][1] in "{[") - (toks[k][1] in "}]")
-                    if depth == 0:
-                        break
-                elif toks[k][0] == "id":
-                    names.add(toks[k][1])
-        elif kind == "id" and nxt[0] == "arrow":
-            names.add(val)
-        elif kind == "p" and val == "(":
-            depth = 0
-            for k in range(i, len(toks)):
-                if toks[k][0] == "p":
-                    depth += (toks[k][1] in "([{") - (toks[k][1] in ")]}")
-                    if depth == 0:
-                        break
-            after = toks[k + 1] if k + 1 < len(toks) else ("", "")
-            before = toks[i - 1] if i else ("", "")
-            if (after[0] == "arrow" or _is(after, "{")) and not (before[0] == "id" and before[1] in _NOT_PARAMS):
-                names.update(t[1] for t in toks[i + 1:k] if t[0] == "id")
-    return names
+_CONTINUES = {"as", "satisfies", "in", "instanceof"}
 
 
 def _string_consts(toks: list[tuple[str, str]]) -> dict[str, str]:
-    """Top-level `const NAME = '/path'` in this file, for a route path written as NAME. A name declared twice,
-    nested, rebound (`_rebound_names`) or whose value continues (`'/a' + b`, `'/a'.x`) is dropped, and only a
-    value starting with "/" counts, so `router.get(KEY)` settings reads are not routes.
+    """`const NAME = '/path'` at the top level of this file, for a route path written as NAME. A name is
+    resolved only when EVERY occurrence of it is that one declaration or a route-path use (`x.get(NAME,` or
+    `url: NAME,`). Any other occurrence (parameter, let/var, destructuring, import, a second declaration, a
+    call argument) drops it, so no scope analysis is needed and a shadowed name is never guessed. A value that
+    continues (`'/a' + b`, `'/a'.x`, `'/a' as string + b`) and a value not starting with "/" are dropped too.
     shortcut: same file only, so an imported constant stays an `unparsed-route-call`; upgrade: real parser plan."""
+    count: dict[str, int] = {}
+    for kind, val in toks:
+        if kind == "id":
+            count[val] = count.get(val, 0) + 1
     found: dict[str, str] = {}
-    dropped: set[str] = set(_rebound_names(toks))
     depth = 0
-    for i in range(len(toks) - 4):
+    for i in range(len(toks) - 3):
         if _is(toks[i], "{"):
             depth += 1
         elif _is(toks[i], "}"):
             depth -= 1
         if toks[i] != ("id", "const") or toks[i + 1][0] != "id" or not _is(toks[i + 2], "=") or toks[i + 3][0] != "str":
             continue
-        name, after = toks[i + 1][1], toks[i + 4]
-        whole = _is(after, ";") or _is(after, ",") or _is(after, ")") or after == ("id", "as") or after[0] == "id"
-        if name in found or name in dropped or not whole or depth or not toks[i + 3][1].startswith("/"):
-            found.pop(name, None)
-            dropped.add(name)
+        k = i + 4
+        if k + 1 < len(toks) and toks[k] == ("id", "as") and toks[k + 1] == ("id", "const"):
+            k += 2  # `'/a' as const` keeps the literal
+        after = toks[k] if k < len(toks) else None
+        whole = after is None or _is(after, ";") or _is(after, ",") or _is(after, ")") or (
+            after[0] == "id" and after[1] not in _CONTINUES)
+        name, value = toks[i + 1][1], toks[i + 3][1]
+        if whole and not depth and value.startswith("/") and name not in found:
+            found[name] = value
         else:
-            found[name] = toks[i + 3][1]
-    return found
+            found[name] = ""  # declared again or unusable: never resolvable
+    uses: dict[str, int] = {}
+    for k, (kind, val) in enumerate(toks):
+        if kind != "id" or found.get(val) in (None, ""):
+            continue
+        prev, nxt = toks[k - 1] if k else ("", ""), toks[k + 1] if k + 1 < len(toks) else ("", "")
+        before = toks[k - 2] if k > 1 else ("", "")
+        route_arg = _is(prev, "(") and _is(nxt, ",") and (
+            (before[0] == "id" and before[1] in METHODS) or _is(before, ">"))
+        route_url = _is(prev, ":") and before[1] == "url" and (_is(nxt, ",") or _is(nxt, "}"))
+        if route_arg or route_url:
+            uses[val] = uses.get(val, 0) + 1
+    return {n: v for n, v in found.items() if v and count[n] == 1 + uses.get(n, 0)}
 
 
 def _route_object(toks: list[tuple[str, str]], k: int, consts: dict[str, str] | None = None) -> list[tuple[str, str]]:
@@ -325,8 +311,7 @@ def js_routes(text: str, parsed: set[int] | None = None, ignored: set[int] | Non
         elif toks[j + 1][0] == "str" and j + 2 < len(toks) and (
                 _is(toks[j + 2], ",") or _is(toks[j + 2], ")") or toks[j + 2] in _CASTS):
             found = [(name, toks[j + 1][1])]
-        elif toks[j + 1][0] == "id" and toks[j + 1][1] in consts and j + 2 < len(toks) and (
-                _is(toks[j + 2], ",") or _is(toks[j + 2], ")")):
+        elif toks[j + 1][0] == "id" and toks[j + 1][1] in consts and j + 2 < len(toks) and _is(toks[j + 2], ","):
             found = [(name, consts[toks[j + 1][1]])]
         if _line_of(text, starts[i]) in ignored:
             continue

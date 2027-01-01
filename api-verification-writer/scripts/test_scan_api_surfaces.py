@@ -548,6 +548,13 @@ def test_same_file_const_path_is_resolved_and_unsafe_ones_are_reported():
     assert run("const K = 'userId';\nrouter.get(K)\n") == ([], ["unparsed-route-call"])
     # an unrelated parameter elsewhere does not hide a top-level constant
     assert run("const P = '/a';\nconst f = (x) => x;\napp.get(P, h)\n") == ([("get", "/a")], [])
+    # every occurrence must be the declaration or a route use: typed, template, call, let, loop, second declarator, EOF
+    assert run("const P = '/a';\nfunction f(P) { app.get(P, h) }\n") == ([], ["unparsed-route-call"])
+    assert run("const P: string = '/a';\napp.get(P, h)\n") == ([], ["unparsed-route-call"])
+    assert run("const P = '/a';\nconst Q = 1, P2 = 2;\nfor (const x of y) { foo(P); }\napp.get(P, h)\n") == ([], ["unparsed-route-call"])
+    assert run("const P = '/a' as string + id;\napp.get(P, h)\n") == ([], ["unparsed-route-call"])
+    assert run("app.get(P, h)\nconst P = '/a'") == ([("get", "/a")], [])
+    assert run("const P = '/a';\napp.get<{ Params: X }>(P, h)\n") == ([("get", "/a")], [])
 
 
 if __name__ == "__main__":
