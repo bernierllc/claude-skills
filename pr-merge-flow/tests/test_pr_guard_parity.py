@@ -68,6 +68,8 @@ def load(name, path):
 
 def stubbed(name, path, cfg):
     m = load(name, path)
+    if hasattr(m, "waiver_expired"):  # parity must not depend on today's date: the baseline's waiver expires 2027-01-01
+        m.waiver_expired = lambda today=None: False
     m.pr_state = lambda d, b=cfg["base"]: (b, "CLEAN")
     def not_green(ref, repo="", cwd=None, notes=None, seen=None, *_baseline_waiver_args, **_baseline_waiver_kw):  # the baseline still passes waive/admin/doctor
         if seen is not None:  # as the real one: the view and head that stale_guard reads next
