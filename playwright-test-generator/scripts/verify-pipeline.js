@@ -184,8 +184,8 @@ const STATE_LEAK = /readFile|createReadStream|(require|import)\([^)'"]*STORAGE_S
 
 function leaksState(content) {
   return content.split('\n').some(line => {
-    const code = line.replace(/STORAGE_STATE\w*SKIP\w*/g, '');
-    return !/^\s*(\/\/|\*(?!\/)|\/\*(?!.*\*\/))/.test(code) && code.includes('STORAGE_STATE') && STATE_LEAK.test(code);
+    const code = line.replace(/\/\*.*?\*\/|STORAGE_STATE\w*SKIP\w*/g, '');
+    return !/^\s*(\/\/|\*(?!\/)|\/\*)/.test(code) && code.includes('STORAGE_STATE') && STATE_LEAK.test(code);
   });
 }
 
@@ -209,7 +209,9 @@ export async function checkSpecArtifacts(manifest, projectDir) {
       results.push({ file, status: 'fail', message: 'Reads, logs or attaches the saved sign-in state' });
       continue;
     }
-    const found = ARTIFACT_TOKENS.filter(tok => content.includes(tok));
+    // Other helpers are the project's own code: only the leak check applies to them.
+    const generated = specFiles.includes(file) || file === `${helperDir}/auth.ts`;
+    const found = generated ? ARTIFACT_TOKENS.filter(tok => content.includes(tok)) : [];
     if (found.length > 0) {
       results.push({ file, status: 'fail', message: `Tool-call artifact token(s) in spec: ${found.join(', ')}` });
     } else {

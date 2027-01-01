@@ -135,6 +135,7 @@ describe('generated spec gate', () => {
     ['rejects a resolved require', 'require(path.resolve(STORAGE_STATE));', 'fail'],
     ['rejects code after a comment', '/* x */ console.log(STORAGE_STATE);', 'fail'],
     ['accepts a logged role skip reason', 'console.log(STORAGE_STATE_ADMIN_SKIP);', 'pass'],
+    ['accepts a one-line block comment', '/** Path only: never readFile STORAGE_STATE. */', 'pass'],
     ['accepts a warning comment', '// never console.log STORAGE_STATE', 'pass'],
     ['accepts a logged skip reason', 'console.warn(STORAGE_STATE_SKIP);', 'pass'],
     ['accepts a required helper', "const { STORAGE_STATE } = require('../helpers/auth');", 'pass'],
