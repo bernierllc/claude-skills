@@ -21,6 +21,8 @@ Where sources disagree the disagreement is a finding, not something to hide:
   undocumented-route    route in code, absent from the spec
   spec-without-route    spec operation with no matching route in code
   no-security-declared  spec operation with no security at all (confirm it is public)
+  unparsed-route-call   JS/TS route-looking call the code scan could not read
+                        (acknowledge one with an `api-scan-ignore` comment on its line)
   mcp-no-description / mcp-no-annotations / mcp-no-output-schema
 
 Output: JSON on stdout {operations, mcp_tools, findings}. Exit 0 always unless a
@@ -30,6 +32,9 @@ source file is unreadable (exit 1); --fail-on-findings exits 2 on any finding.
 from __future__ import annotations
 
 import argparse
+import bisect
+import collections
+import functools
 import ipaddress
 import json
 import os
@@ -50,6 +55,297 @@ SPEC_NAMES = ("openapi.json", "openapi.yaml", "openapi.yml", "swagger.json",
 
 EXPRESS_RE = re.compile(
     r"""\b(?:app|router|server|fastify)\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"`]([^'"`]+)['"`]""")
+
+# Typed shorthand and app.route({...}) are read from tokens, in addition to EXPRESS_RE: comments and strings
+# are real tokens there, so a commented-out key, a "}" inside a string or a "<" comparison cannot fake a route.
+# shortcut: the lexer is not a parser (division, `/[/*]/`, JSX), so it can miss a route. CALL_RE finds call
+# sites without it, and any site that neither reader understood is reported as `unparsed-route-call`.
+# Upgrade: plans/2026-12-28-scan-api-surfaces-real-parser.md.
+_TOKEN_RE = re.compile(r"""
+    (?P<ws>\s+) | (?P<lc>//[^\n]*) | (?P<bc>/\*.*?\*/)
+  | (?P<str>'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*")
+  | (?P<id>[A-Za-z_$][\w$]*) | (?P<arrow>=>) | (?P<p>.)""", re.X | re.S)
+ROUTE_OWNERS = ("app", "router", "server", "fastify")
+GENERIC_MAX_TOKENS = 2000
+CALL_RE = re.compile(r"\b(?:%s)\s*\.\s*(?:%s|route)\s*[<(]" % ("|".join(ROUTE_OWNERS), "|".join(METHODS)))
+_LITERAL_END_RE = re.compile(r"\s*(?:[,)]|(?:as|satisfies)\s+[\w$]+\s*[,)])")  # what may follow a whole-literal URL argument
+_CASTS = (("id", "as"), ("id", "satisfies"))
+# searched in comment tokens only, so a string cannot carry it; "-next-line" and prose mentions do not count
+IGNORE_RE = re.compile(r"(?://|/\*+)[ \t]*api-scan-ignore(?![\w-])")
+_REGEX_AFTER_ID = {"return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "else", "do"}
+_GENERIC_BAD = set("+-*/%!~^=")  # operators that mean "comparison", not a type-argument list
+
+
+def _skip_template(text: str, i: int) -> tuple[int, bool]:
+    """(index after the template starting at text[i] == '`', whether it holds ${}); nested templates allowed."""
+    dyn, n = False, len(text)
+    i += 1
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            i += 2
+        elif c == "`":
+            return i + 1, dyn
+        elif c == "$" and text[i + 1:i + 2] == "{":
+            dyn, depth, i = True, 1, i + 2
+            while i < n and depth:
+                c = text[i]
+                if c == "`":
+                    i, _ = _skip_template(text, i)
+                    continue
+                if c in "'\"":
+                    m = _TOKEN_RE.match(text, i)
+                    i = m.end() if m and m.lastgroup == "str" else i + 1
+                    continue
+                depth += (c == "{") - (c == "}")
+                i += 1
+        else:
+            i += 1
+    return n, dyn
+
+
+def _regex_end(text: str, i: int) -> int | None:
+    """Index after the regex literal starting at text[i] == '/', or None if it does not close on its line."""
+    in_class, n = False, len(text)
+    i += 1
+    while i < n and text[i] != "\n":
+        c = text[i]
+        if c == "\\":
+            i += 1
+        elif c == "[":
+            in_class = True
+        elif c == "]":
+            in_class = False
+        elif c == "/" and not in_class:
+            return i + 1
+        i += 1
+    return None
+
+
+def js_tokens(text: str, starts: list[int] | None = None,
+              comments: list[tuple[int, str]] | None = None) -> list[tuple[str, str]]:
+    """(kind, value): kind is id, str (literal text), dyn (template with ${}), arrow or p (punctuation)."""
+    toks, pos, n = [], 0, len(text)
+    starts = [] if starts is None else starts  # source offset of each token
+    while pos < n:
+        if text[pos] == "`":
+            end, dyn = _skip_template(text, pos)
+            toks.append(("dyn", "") if dyn else ("str", text[pos + 1:end - 1]))
+            starts.append(pos)
+            pos = end
+            continue
+        m = _TOKEN_RE.match(text, pos)
+        kind, pos = m.lastgroup, m.end()
+        if comments is not None and kind in ("lc", "bc"):
+            comments.append((m.start(), m.group()))
+        if kind in ("ws", "lc", "bc"):
+            continue
+        if kind == "p" and m.group() == "/":
+            prev = toks[-1] if toks else None
+            if prev is None or (prev[0] == "p" and prev[1] not in ")]}") or (prev[0] == "id" and prev[1] in _REGEX_AFTER_ID):
+                end = _regex_end(text, pos - 1)
+                if end:
+                    toks.append(("dyn", ""))  # a regex literal is an opaque value
+                    starts.append(pos - 1)
+                    pos = end
+                    continue
+        toks.append((kind, m.group()[1:-1] if kind == "str" else m.group()))
+        starts.append(m.start())
+    return toks
+
+
+def _is(tok: tuple[str, str], value: str) -> bool:
+    return tok[0] == "p" and tok[1] == value
+
+
+def _skip_generic(toks: list[tuple[str, str]], j: int) -> int | None:
+    """Index after an optional <...> type-argument list (balanced, string-aware); None if it is not one."""
+    if j >= len(toks) or not _is(toks[j], "<"):
+        return j
+    angle = brace = paren = 0
+    for k in range(j, min(len(toks), j + GENERIC_MAX_TOKENS)):
+        if toks[k][0] != "p":
+            continue
+        c = toks[k][1]
+        if c in _GENERIC_BAD:
+            return None
+        angle += (c == "<") - (c == ">")
+        brace += (c == "{") - (c == "}")
+        paren += (c == "(") - (c == ")")
+        if (c == ";" and brace == 0) or brace < 0 or paren < 0:  # ";" separates members inside a { } type literal
+            return None
+        if angle == 0:
+            return k + 1
+    return None
+
+
+_CONTINUES = {"as", "satisfies", "in", "instanceof"}
+
+
+def _ends(toks: list[tuple[str, str]], k: int) -> bool:
+    """True when a whole literal ends at toks[k]: `,` `)` `}` or `]`, after at most one `as T` / `satisfies T` with a one-word T.
+    A longer type, or an operator after the cast (`'/a' as string + id`), means the literal is only part of the value."""
+    if k + 2 < len(toks) and toks[k] in _CASTS and toks[k + 1][0] == "id":
+        k += 2
+    return k < len(toks) and any(_is(toks[k], c) for c in ",)}]")
+
+
+def _string_consts(toks: list[tuple[str, str]], text: str) -> tuple[dict[str, str], dict[str, int]]:
+    """Candidates for `const NAME = '/path'` at the top level of this file, and how often each name occurs.
+    A candidate counts only when every occurrence is that declaration or a route use the readers consume
+    (`x.get(NAME,` or a depth-1 `url: NAME` in `x.route({`); `js_routes` checks that, so no neighbouring-token
+    guess decides a use. A value that continues (`'/a' + b`, `'/a'.x`, `'/a' as string + b`), one not starting
+    with "/", a nested or repeated declaration is never a candidate.
+    shortcut: same file only, so an imported constant stays an `unparsed-route-call`; upgrade: real parser plan."""
+    # Counted in the raw text, not the tokens: a lexer misread cannot hide a second binding, and a mention in a comment, string or
+    # template drops the name too (safe: the call is reported, never resolved wrongly).
+    words = collections.Counter(re.findall(r"[\w$]+", text))  # one pass: a per-name scan is quadratic on a big file
+    count = {n: words[n] for k, n in toks if k == "id"}
+    found: dict[str, str] = {}
+    depth = 0  # every bracket, so a `for (const P = '/a'; ;)` header is not top level
+    for i in range(len(toks) - 3):
+        if toks[i][0] == "p" and toks[i][1] in "{[(":
+            depth += 1
+        elif toks[i][0] == "p" and toks[i][1] in "}])":
+            depth -= 1
+        if toks[i] != ("id", "const") or toks[i + 1][0] != "id" or not _is(toks[i + 2], "=") or toks[i + 3][0] != "str":
+            continue
+        k = i + 4
+        if k + 1 < len(toks) and toks[k] == ("id", "as") and toks[k + 1] == ("id", "const"):
+            k += 2  # `'/a' as const` keeps the literal
+        after = toks[k] if k < len(toks) else None
+        whole = after is None or _is(after, ";") or _is(after, ",") or _is(after, ")") or (
+            after[0] == "id" and after[1] not in _CONTINUES)
+        name, value = toks[i + 1][1], toks[i + 3][1]
+        if whole and not depth and value.startswith("/") and name not in found:
+            found[name] = value
+        else:
+            found[name] = ""  # declared again or unusable: never resolvable
+    return {n: v for n, v in found.items() if v}, count
+
+
+def _route_object(toks: list[tuple[str, str]], k: int, consts: dict[str, str] | None = None,
+                  used: list[str] | None = None) -> list[tuple[str, str]]:
+    """(method, url) pairs from the object literal opening at toks[k]; only its own literal keys count."""
+    if k >= len(toks) or not _is(toks[k], "{"):
+        return []
+    depth, methods, url = 0, [], None
+    for i in range(k, len(toks) - 1):
+        kind, val = toks[i]
+        if kind == "p":
+            depth += (val in "{[(") - (val in "}])")
+            if depth == 0:
+                break
+            if depth == 1 and val == "." and i + 2 < len(toks) and _is(toks[i + 1], ".") and _is(toks[i + 2], "."):
+                return []  # a spread can override method or url; the literal keys no longer decide the route
+            if depth == 2 and val == "[" and (_is(toks[i - 1], "{") or _is(toks[i - 1], ",")):
+                return []  # so can a computed key
+            continue
+        if depth != 1 or kind not in ("id", "str") or val not in ("method", "url"):
+            continue
+        if toks[i - 1] == ("id", "get") and _is(toks[i + 1], "("):
+            return []  # a getter decides the value at run time
+        if not (_is(toks[i - 1], "{") or _is(toks[i - 1], ",")):
+            continue
+        if _is(toks[i + 1], ",") or _is(toks[i + 1], "}") or _is(toks[i + 1], "("):
+            return []  # and a shorthand {url} or {method}, or a url() method
+        if not _is(toks[i + 1], ":"):
+            continue
+        if i + 3 >= len(toks):
+            return []
+        first, after = toks[i + 2], toks[i + 3]
+        ends = _ends(toks, i + 3)
+        if val == "url":
+            if first[0] == "id" and ends and consts and first[1] in consts:
+                if used is not None:
+                    used.append(first[1])
+                first = ("str", consts[first[1]])
+            url = first[1] if first[0] == "str" and ends else None
+        elif first[0] == "str" and ends:
+            methods = [first[1]]
+        elif _is(first, "["):
+            found, j = [], i + 3
+            while j < len(toks) and toks[j][0] == "str":
+                found.append(toks[j][1])
+                j += 1
+                if j < len(toks) and _is(toks[j], ","):
+                    j += 1
+            closes = j + 1 < len(toks) and _is(toks[j], "]") and _ends(toks, j + 1)
+            methods = found if closes else []
+        else:
+            methods = []
+    return [(m, url) for m in methods] if url else []
+
+
+def _line_of(text: str, offset: int) -> int:
+    return bisect.bisect_left(_newlines(text), offset) + 1
+
+
+@functools.lru_cache(maxsize=1)
+def _newlines(text: str) -> list[int]:
+    return [i for i, c in enumerate(text) if c == "\n"]
+
+
+def js_routes(text: str, parsed: set[int] | None = None, ignored: set[int] | None = None) -> list[tuple[str, str]]:
+    """(method, path) for app.get<T>('/x', h) shorthand and app.route({ method, url }) calls.
+    `parsed` collects the source offset of every call that yielded a route; `ignored` collects the lines
+    carrying an api-scan-ignore comment, whose calls yield nothing."""
+    starts: list[int] = []
+    comments: list[tuple[int, str]] = []
+    toks, out = js_tokens(text, starts, comments), []
+    consts, count = _string_consts(toks, text)
+    uses: dict[str, int] = {}
+    pending: list[tuple[int, list[tuple[str, str]], list[str]]] = []
+    ignored = set() if ignored is None else ignored
+    ignored.update(_line_of(text, pos + m.start()) for pos, c in comments for m in IGNORE_RE.finditer(c))
+    for i in range(len(toks) - 3):
+        if toks[i][0] != "id" or toks[i][1] not in ROUTE_OWNERS or not _is(toks[i + 1], ".") or toks[i + 2][0] != "id":
+            continue
+        name = toks[i + 2][1]
+        if name != "route" and name not in METHODS:
+            continue
+        j = _skip_generic(toks, i + 3)
+        if j is None or j + 1 >= len(toks) or not _is(toks[j], "("):
+            continue
+        found, used = [], []
+        if name == "route":
+            found = _route_object(toks, j + 1, consts, used)
+        elif toks[j + 1][0] == "str" and j + 2 < len(toks) and _ends(toks, j + 2):
+            found = [(name, toks[j + 1][1])]
+        elif toks[j + 1][0] == "id" and toks[j + 1][1] in consts and j + 2 < len(toks) and _is(toks[j + 2], ","):
+            found = [(name, consts[toks[j + 1][1]])]
+            used.append(toks[j + 1][1])
+        for n in used:  # an ignored call still uses the name, so its other routes resolve
+            uses[n] = uses.get(n, 0) + 1
+        if _line_of(text, starts[i]) in ignored:
+            continue
+        pending.append((starts[i], found, used))
+    for start, found, used in pending:
+        if found and all(count[n] == 1 + uses[n] for n in used):
+            out += found
+            if parsed is not None:
+                parsed.add(start)
+    return out
+
+
+def express_routes(text: str, findings: list[dict], rel: str) -> list[tuple[str, str]]:
+    """Routes from both readers. A call site neither one read in full becomes a finding, never a silent drop
+    and never a truncated route. A line with an api-scan-ignore comment yields neither."""
+    parsed: set[int] = set()
+    ignored: set[int] = set()
+    routes = js_routes(text, parsed, ignored)
+    for m in EXPRESS_RE.finditer(text):
+        whole = _LITERAL_END_RE.match(text, m.end()) and not (m.group().endswith("`") and "${" in m.group(2))
+        if whole and _line_of(text, m.start()) not in ignored:  # not whole: '/a/' + id would inventory /a
+            routes.append(m.groups())
+            parsed.add(m.start())
+    for m in CALL_RE.finditer(text):
+        line = _line_of(text, m.start())
+        if m.start() not in parsed and line not in ignored:
+            findings.append({"kind": "unparsed-route-call", "id": f"{rel}:{line}", "file": rel, "line": line,
+                             "detail": "looks like a route registration the scan could not read; check it by hand, "
+                                       "then add an `// api-scan-ignore` comment on that line"})
+    return routes
 PY_RE = re.compile(r"""@\s*\w+\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"]([^'"]+)['"]""")
 FLASK_RE = re.compile(r"""@\s*\w+\s*\.route\s*\(\s*['"]([^'"]+)['"](?:[^)]*methods\s*=\s*\[([^\]]*)\])?""")
 # Both anchor at a line start or right after a `;`, a `}` or a closed `*/` on the same line, so a `//` line
@@ -262,8 +558,9 @@ def iter_code_files(root: Path, nested_repos: list[str]):
                 yield p
 
 
-def scan_code(root: Path, nested_repos: list[str]) -> list[dict]:
+def scan_code(root: Path, nested_repos: list[str], findings: list[dict] | None = None) -> list[dict]:
     routes: list[dict] = []
+    findings = [] if findings is None else findings
     for p in iter_code_files(root, nested_repos):
         rel = p.relative_to(root).as_posix()
         try:
@@ -277,7 +574,9 @@ def scan_code(root: Path, nested_repos: list[str]) -> list[dict]:
             for meth in methods:
                 routes.append({"method": meth, "path": path, "file": rel, "framework": "next"})
             continue
-        for meth, path in EXPRESS_RE.findall(text) if p.suffix != ".py" else []:
+        for meth, path in (express_routes(text, findings, rel) if p.suffix != ".py" else []):
+            if meth.lower() not in METHODS:
+                continue
             routes.append({"method": meth.upper(), "path": normalize(path), "file": rel, "framework": "express-style"})
         if p.suffix == ".py":
             for meth, path in PY_RE.findall(text):
@@ -361,7 +660,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     nested: list[str] = []
-    code_routes = [] if args.no_code_scan else scan_code(root, nested)
+    code_routes = [] if args.no_code_scan else scan_code(root, nested, findings)
     excluded = lambda path: any(path == e.rstrip("/") or path.startswith(e.rstrip("/") + "/") for e in args.exclude)
     code_routes = [r for r in code_routes if not excluded(r["path"])]
     if args.prefix:

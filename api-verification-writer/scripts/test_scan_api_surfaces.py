@@ -155,6 +155,152 @@ def test_test_named_dir_is_scanned_nested_checkout_skipped_dupes_and_options_dro
         assert res["findings"] == [], res["findings"]
 
 
+def test_fastify_typed_shorthand_and_route_object_are_scanned():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "src").mkdir()
+        (root / "src/plugin.ts").write_text(
+            "export default async (app) => {\n"
+            "  app.get<{ Params: { id: string } }>('/items/:id', h)\n"
+            "  app.post<{\n    Body: { name: string }\n    Reply: { ok: boolean }\n  }>('/items', h)\n"
+            "  app.route({ method: 'PUT', url: '/items/:id', schema: { url: '/not-a-route', method: 'GET' }, handler })\n"
+            "  app.route<{ Body: B }>({ url: '/multi', method: ['GET', 'DELETE'], handler })\n"
+            "}\n")
+        got = {(r["method"], r["path"]) for r in sas.scan_code(root, [])}
+        assert got == {("GET", "/items/{id}"), ("POST", "/items"), ("PUT", "/items/{id}"),
+                       ("GET", "/multi"), ("DELETE", "/multi")}, got
+
+
+def test_fastify_scanner_ignores_fakes_and_keeps_real_routes():
+    def routes(src):
+        return sorted(sas.js_routes(src))
+
+    # spaced and typed shorthand, HEAD like the route-object form
+    assert routes("app.get<{ Params: P; Reply: R }>('/typed', h)\napp.get<P> ('/spaced', h)\napp.head<P>('/head', h)") \
+        == [("get", "/spaced"), ("get", "/typed"), ("head", "/head")]
+    # a comparison or JSX text is not a generic call
+    assert routes("x = app.get < limit; y = a > ('/ghost')\n<div>{app.get < limit}<span>('/jsx')</span></div>") == []
+    # commented-out keys, "}" inside strings and a long object before the keys must not fake or hide the route
+    assert routes("app.route({ /* method: 'POST', url: '/decoy' */ method: 'GET', url: '/real', handler })") \
+        == [("GET", "/real")]
+    assert routes("app.route({ handler: () => '}', method: 'GET', url: '/after-brace' })") == [("GET", "/after-brace")]
+    assert routes("app.route({ config: { note: '" + "x" * 5000 + "' }, method: 'GET', url: '/late' })") == [("GET", "/late")]
+    assert routes("app.route({ method: ['GET', /* 'POST', */ 'PUT'], url: '/arr' })") == [("GET", "/arr"), ("PUT", "/arr")]
+    # an interpolated or computed URL is unknown, so no route is invented
+    assert routes("app.route({ method: 'GET', url: `/v1/${name}` })\napp.route({ method: 'GET', url: base + '/x' })") == []
+    assert routes("app.get(`/v1/${name}`, h)\napp.get('/a' + b, h)") == []
+    # round 2: arithmetic comparison, computed method arrays, spreads, regex literals, nested templates, `as const`
+    assert routes("const x = app.get < limit + 1 > ('/ghost');") == []
+    assert routes("fastify.route({ method: ['GET'].map(() => 'POST'), url: '/real', handler })") == []
+    assert routes("fastify.route({ method: 'GET', url: '/real', ...overrides })") == []
+    assert routes("const quote = /'/; router.get('/real', h);") == [("get", "/real")]
+    assert routes("const c = /[/*]/;\nrouter.get('/a', h);\nconst d = 1; /* x */ router.get('/b', h)") \
+        == [("get", "/a"), ("get", "/b")]
+    assert routes("const t = `a ${`b ${c} app.get('/ghost', h)`}`; app.get('/real', h)") == [("get", "/real")]
+    assert routes("router.get('/asserted' as const, h)") == [("get", "/asserted")]
+    assert routes("app.get<{ Body: { " + "".join(f"p{i}: string; " for i in range(110)) + "} }>('/big', h)") \
+        == [("get", "/big")]
+    assert routes("const a = b / c; app.get('/div', h); const e = f / g") == [("get", "/div")]
+
+
+def test_plain_shorthand_survives_text_the_lexer_misreads():
+    for src in ("const r = 10 / 2; app.get('/a', h) // x/\n",
+                "const x = n++ / 2; app.get('/a', h); y = 1/1\n",
+                "if (a) /[/*]/.test(s); app.get('/a', h) /* z */\n"):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "r.ts").write_text(src)
+            got = {(r["method"], r["path"]) for r in sas.scan_code(root, [])}
+            assert got == {("GET", "/a")}, (src, got)
+
+
+def test_unreadable_route_calls_are_reported_and_fail_the_run():
+    cases = [
+        'const r = 10 / 2; app.get<P>("/typed", h)',
+        'const r = 10 / 2; app.route({ method: "GET", url: "/typed" })',
+        'const r = 10 / 2; app.head<P>("/typed", h)',
+        'if (a) /[/*]/.test(s);\napp.get<P>("/typed", h)\n/* c */',
+        'const x = <div>hi</div>; app.get<P>("/typed", h)',
+        "app.route({ method: 'GET', url: '/x', ...overrides })",
+        "app.route({ method: ['GET'].map(f), url: '/x' })",
+        "app.route({ method: 'GET', url: `/v1/${name}` })",
+        "app.route({ method: 'GET', path: '/x' })",
+        "app.route({ method: 'GET', url: base + '/x' })",
+        "app.route({ method, url })",
+        "app.get(`/v1/${name}`, h)",
+        "app.get('/a' + b, h)",
+        "app.get(PATHS.users, h)",
+        "router.route('/x').get(h)",
+        "app.get<G<T = any>>('/x', h)",
+        "app.route({ method: 'GET', url: '/x', url })",
+        "app.route({ method: 'GET', url: '/x', method })",
+        "app.route({ method: 'GET', url: '/x', [key]: v })",
+        "app.route({ method: 'GET', url: '/x', url: base })",
+        "app.route({ method: 'GET', url: '/x', method: verb })",
+        "app.route({ method: 'GET', url: '/x', get url() { return u } })",
+        "app.route({..",
+        "app.post(path, h, 'https://docs/#api-scan-ignore')",
+        "app.get(name, '// api-scan-ignore')",
+        "app.get(name) // api-scan-ignore-next-line",
+        "app.get(name) // do NOT api-scan-ignore this",
+        "// api-scan-ignore\napp.get(name)",
+        "app.get(name, 'api-scan-ignore')",
+    ]
+    for src in cases:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "r.ts").write_text(src + "\n")
+            code, res = scan(root, "--fail-on-findings")  # no spec, often no route either
+            found = [f for f in res["findings"] if f["kind"] == "unparsed-route-call"]
+            assert code == 2 and len(found) == 1 and found[0]["file"] == "r.ts", (src, code, res["findings"])
+
+
+def test_readable_route_calls_are_not_reported():
+    for src in (
+        "app.get('/a', h)",
+        "app.get<{ Params: P; Reply: R }>('/a', h)",
+        "app.route<{ Params: P; Reply: R }>({ method: 'GET', url: '/a', handler })",
+        "app.route({schema: {description: 'a } character'}, method: 'GET', url: '/a', handler})",
+        "app.route({ method: 'GET' as const, url: '/a' as const, handler })",
+        "app.route({ method: ['GET'] as const, url: '/a' satisfies string })",
+        "app.get('/a' satisfies string, h)",
+        "const r = 10 / 2; app.get('/a', h) // x/",
+    ):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "r.ts").write_text(src + "\n")
+            findings: list = []
+            got = {(r["method"], r["path"]) for r in sas.scan_code(root, [], findings)}
+            assert got == {("GET", "/a")} and findings == [], (src, got, findings)
+
+
+def test_api_scan_ignore_comment_acknowledges_only_its_own_line():
+    src = ("app.route('/api', sub) // api-scan-ignore: sub-app mount\n"
+           "app.get(name) /* api-scan-ignore */\n"
+           "// app.get<P>('/old', h) // api-scan-ignore\n"
+           "app.route({ // api-scan-ignore\n  method: 'GET', url: base,\n})\n"
+           "app.get('/b', h) // api-scan-ignore\n"
+           "// app.get('/dead', h) // api-scan-ignore\n"
+           "app.get('/a/' + id, h) /* api-scan-ignore */\n"
+           "app.get('/a', h)\n")
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "r.ts").write_text(src)
+        findings: list = []
+        got = {(r["method"], r["path"]) for r in sas.scan_code(root, [], findings)}
+        assert got == {("GET", "/a")} and findings == [], (got, findings)
+
+
+def test_partial_url_is_not_inventoried_and_truncated_files_do_not_crash():
+    for src in ("app.get('/a/' + id, h)", "app.get(`/a/${id}`, h)"):
+        findings: list = []
+        assert sas.express_routes(src, findings, "r.ts") == [] and len(findings) == 1, (src, findings)
+    sample = "app.route<{ P: Q }>({ ...o, method: ['GET'], get url() {}, url: `/x` }) // api-scan-ignore\n/a[/]/"
+    for end in range(len(sample) + 1):
+        sas.express_routes(sample[:end], [], "r.ts")
+        sas.express_routes(sample[:end].replace("...o, ", ""), [], "r.ts")
+
+
 def test_param_names_next_groups_non_dict_spec_and_client_calls():
     assert sas.normalize("(api)/v1/users/[id]/@modal") == "/v1/users/{id}"
     assert sas.same_route("/v1/users/{userId}", "/v1/users/{id}")
@@ -379,6 +525,71 @@ def test_next_export_scan_is_linear_and_pins_known_limits():
     assert nm('const s = "don\'t"; export async function GET() {}\n') == ["GET"]
     assert nm("const t = `a${x + \"'\"}c`; export async function PUT() {}\n") == ["PUT"]
     assert nm('"use strict";const s="don\'t";export async function GET(){}\n') == ["GET"]
+
+
+def test_same_file_const_path_is_resolved_and_unsafe_ones_are_reported():
+    def run(src):
+        findings: list[dict] = []
+        return sas.express_routes(src, findings, "a.ts"), [f["kind"] for f in findings]
+
+    ok = "const H = '/v1/x/healthz';\napp.get(H, async () => 1);\napp.route({ method: 'GET', url: H, handler })\n"
+    assert run(ok) == ([("get", "/v1/x/healthz"), ("GET", "/v1/x/healthz")], [])
+    assert run("const H = '/a' as const;\napp.get(H, h)\n") == ([("get", "/a")], [])
+    # shadowed twice, extended by an operator, or declared elsewhere: never guess a path
+    assert run("const H = '/a';\nfunction f() { const H = '/b'; }\napp.get(H, h)\n") == ([], ["unparsed-route-call"])
+    assert run("const H = '/a' + id;\napp.get(H, h)\n") == ([], ["unparsed-route-call"])
+    assert run("import { H } from './p';\napp.get(H, h)\n") == ([], ["unparsed-route-call"])
+    # a parameter, let, var or destructured name can shadow the constant at the call: no route, a finding
+    assert run("const P = '/a';\nfunction f(P) { app.get(P, h) }\n") == ([], ["unparsed-route-call"])
+    assert run("const P = '/a';\nconst g = (P) => { app.get(P, h) }\n") == ([], ["unparsed-route-call"])
+    assert run("const P = '/a';\nlet Q = 1;\nfunction f() { var P = x; app.get(P, h) }\n") == ([], ["unparsed-route-call"])
+    assert run("const P = '/a';\nfunction f(o) { const { P } = o; app.get(P, h) }\n") == ([], ["unparsed-route-call"])
+    # a settings read is not a route: the constant must be a path
+    assert run("const K = 'userId';\nrouter.get(K)\n") == ([], ["unparsed-route-call"])
+    # an unrelated parameter elsewhere does not hide a top-level constant
+    assert run("const P = '/a';\nconst f = (x) => x;\napp.get(P, h)\n") == ([("get", "/a")], [])
+    # every occurrence must be the declaration or a route use: typed, template, call, let, loop, second declarator, EOF
+    assert run("const P = '/a';\nfunction f(P) { app.get(P, h) }\n") == ([], ["unparsed-route-call"])
+    assert run("const P: string = '/a';\napp.get(P, h)\n") == ([], ["unparsed-route-call"])
+    assert run("const P = '/a';\nconst Q = 1, P2 = 2;\nfor (const x of y) { foo(P); }\napp.get(P, h)\n") == ([], ["unparsed-route-call"])
+    assert run("const P = '/a' as string + id;\napp.get(P, h)\n") == ([], ["unparsed-route-call"])
+    assert run("app.get(P, h)\nconst P = '/a'") == ([("get", "/a")], [])
+    # a cast does not end the value when an operator follows it: the literal is only part of the path
+    assert run("const P = '/a';\napp.route({ method: 'GET', url: P as string + id })\n") == ([], ["unparsed-route-call"])
+    assert run("app.get('/a' as string + id, h)\n") == ([], ["unparsed-route-call"])
+    assert run("app.route({ method: 'GET', url: '/a' as string + id })\n") == ([], ["unparsed-route-call"])
+    assert run("app.route({ method: 'GET', url: '/a' satisfies string + id })\n") == ([], ["unparsed-route-call"])
+    # a lexer misread cannot hide a second binding: the name is counted in the raw text
+    assert run("const P = '/a';\nif (x) /`/.test(s);\nfunction reg(P) {\n // `\n app.get(P, h) }\n") == ([], ["unparsed-route-call"])
+    # a const in a for header is scoped to the loop, not top level
+    assert run("for (const P = '/a'; x;) {}\napp.get(P, h)\n") == ([], ["unparsed-route-call"])
+    # a mention in a template or comment drops the name (safe direction)
+    assert run("const P = '/a';\nlog(`${P}`);\napp.get(P, h)\n") == ([], ["unparsed-route-call"])
+    # an ignored call still uses the name: the other route resolves and the ignored line yields nothing
+    assert run("const P = '/a';\napp.get(P, h) // api-scan-ignore\napp.post(P, h)\n") == ([("post", "/a")], [])
+    assert run("const P = '/a';\napp.get<{ Params: X }>(P, h)\n") == ([("get", "/a")], [])
+    # a shape the neighbouring tokens look like a route use but is a binding: url rename, method-named function or class member
+    for src in (
+        "function f(req) { const { url: P } = req; app.get(P, h) }",
+        "const f = ({ url: P }) => { app.get(P, h) }",
+        "for (const { url: P } of list) { app.route({ method: 'GET', url: P, handler: h }) }",
+        "function get(P, h) { app.get(P, h) }",
+        "class R { delete(P, h) { router.delete(P, h) } }",
+        "function f<T>(P, h) { app.get(P, h) }",
+        "const f = <T,>(P, h) => { app.get(P, h) }",
+    ):
+        got = run("const P = '/a';\n" + src + "\n")
+        assert got[0] == [] and got[1] == ["unparsed-route-call"], (src, got)
+    # two real uses of one constant both resolve
+    assert run("const P = '/a';\napp.get(P, h)\napp.post(P, h)\n") == ([("get", "/a"), ("post", "/a")], [])
+    # one row per remaining shape: call-result, dynamic template, second declarator, loop var, cross-scope, block scope, EOF
+    assert run("const P = mk('/a');\napp.get(P, h)\n") == ([], ["unparsed-route-call"])
+    assert run("const P = `/a/${x}`;\napp.get(P, h)\n") == ([], ["unparsed-route-call"])
+    assert run("const A = 1, P = '/a';\napp.get(P, h)\n") == ([], ["unparsed-route-call"])
+    assert run("const P = '/a';\nfor (const P of xs) { app.get(P, h) }\n") == ([], ["unparsed-route-call"])
+    assert run("function f() { const P = '/a'; }\nfunction g() { app.get(P, h) }\n") == ([], ["unparsed-route-call"])
+    assert run("{ const P = '/a'; }\napp.get(P, h)\n") == ([], ["unparsed-route-call"])
+    assert run("const P = `/a`;\napp.get(P, h)\n") == ([("get", "/a")], [])
 
 
 if __name__ == "__main__":
