@@ -554,6 +554,19 @@ def test_same_file_const_path_is_resolved_and_unsafe_ones_are_reported():
     assert run("const P = '/a';\nconst Q = 1, P2 = 2;\nfor (const x of y) { foo(P); }\napp.get(P, h)\n") == ([], ["unparsed-route-call"])
     assert run("const P = '/a' as string + id;\napp.get(P, h)\n") == ([], ["unparsed-route-call"])
     assert run("app.get(P, h)\nconst P = '/a'") == ([("get", "/a")], [])
+    # a cast does not end the value when an operator follows it: the literal is only part of the path
+    assert run("const P = '/a';\napp.route({ method: 'GET', url: P as string + id })\n") == ([], ["unparsed-route-call"])
+    assert run("app.get('/a' as string + id, h)\n") == ([], ["unparsed-route-call"])
+    assert run("app.route({ method: 'GET', url: '/a' as string + id })\n") == ([], ["unparsed-route-call"])
+    assert run("app.route({ method: 'GET', url: '/a' satisfies string + id })\n") == ([], ["unparsed-route-call"])
+    # a lexer misread cannot hide a second binding: the name is counted in the raw text
+    assert run("const P = '/a';\nif (x) /`/.test(s);\nfunction reg(P) {\n // `\n app.get(P, h) }\n") == ([], ["unparsed-route-call"])
+    # a const in a for header is scoped to the loop, not top level
+    assert run("for (const P = '/a'; x;) {}\napp.get(P, h)\n") == ([], ["unparsed-route-call"])
+    # a mention in a template or comment drops the name (safe direction)
+    assert run("const P = '/a';\nlog(`${P}`);\napp.get(P, h)\n") == ([], ["unparsed-route-call"])
+    # an ignored call still uses the name: the other route resolves and the ignored line yields nothing
+    assert run("const P = '/a';\napp.get(P, h) // api-scan-ignore\napp.post(P, h)\n") == ([("post", "/a")], [])
     assert run("const P = '/a';\napp.get<{ Params: X }>(P, h)\n") == ([("get", "/a")], [])
     # a shape the neighbouring tokens look like a route use but is a binding: url rename, method-named function or class member
     for src in (

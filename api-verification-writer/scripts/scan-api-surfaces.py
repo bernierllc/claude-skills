@@ -67,7 +67,7 @@ _TOKEN_RE = re.compile(r"""
 ROUTE_OWNERS = ("app", "router", "server", "fastify")
 GENERIC_MAX_TOKENS = 2000
 CALL_RE = re.compile(r"\b(?:%s)\s*\.\s*(?:%s|route)\s*[<(]" % ("|".join(ROUTE_OWNERS), "|".join(METHODS)))
-_LITERAL_END_RE = re.compile(r"\s*(?:[,)]|(?:as|satisfies)\b)")  # what may follow a whole-literal URL argument
+_LITERAL_END_RE = re.compile(r"\s*(?:[,)]|(?:as|satisfies)\s+[\w$]+\s*[,)])")  # what may follow a whole-literal URL argument
 _CASTS = (("id", "as"), ("id", "satisfies"))
 # searched in comment tokens only, so a string cannot carry it; "-next-line" and prose mentions do not count
 IGNORE_RE = re.compile(r"(?://|/\*+)[ \t]*api-scan-ignore(?![\w-])")
@@ -181,23 +181,31 @@ def _skip_generic(toks: list[tuple[str, str]], j: int) -> int | None:
 _CONTINUES = {"as", "satisfies", "in", "instanceof"}
 
 
-def _string_consts(toks: list[tuple[str, str]]) -> tuple[dict[str, str], dict[str, int]]:
+def _ends(toks: list[tuple[str, str]], k: int) -> bool:
+    """True when a whole literal ends at toks[k]: `,` `)` `}` or `]`, after at most one `as T` / `satisfies T` with a one-word T.
+    A longer type, or an operator after the cast (`'/a' as string + id`), means the literal is only part of the value."""
+    if k + 2 < len(toks) and toks[k] in _CASTS and toks[k + 1][0] == "id":
+        k += 2
+    return k < len(toks) and any(_is(toks[k], c) for c in ",)}]")
+
+
+def _string_consts(toks: list[tuple[str, str]], text: str) -> tuple[dict[str, str], dict[str, int]]:
     """Candidates for `const NAME = '/path'` at the top level of this file, and how often each name occurs.
     A candidate counts only when every occurrence is that declaration or a route use the readers consume
     (`x.get(NAME,` or a depth-1 `url: NAME` in `x.route({`); `js_routes` checks that, so no neighbouring-token
     guess decides a use. A value that continues (`'/a' + b`, `'/a'.x`, `'/a' as string + b`), one not starting
     with "/", a nested or repeated declaration is never a candidate.
     shortcut: same file only, so an imported constant stays an `unparsed-route-call`; upgrade: real parser plan."""
-    count: dict[str, int] = {}
-    for kind, val in toks:
-        if kind == "id":
-            count[val] = count.get(val, 0) + 1
+    # Counted in the raw text, not the tokens: a lexer misread cannot hide a second binding, and a mention in a comment, string or
+    # template drops the name too (safe: the call is reported, never resolved wrongly).
+    count = {n: len(re.findall(r"(?<![\w$])%s(?![\w$])" % re.escape(n), text))
+             for n in {v for k, v in toks if k == "id"}}
     found: dict[str, str] = {}
-    depth = 0
+    depth = 0  # every bracket, so a `for (const P = '/a'; ;)` header is not top level
     for i in range(len(toks) - 3):
-        if _is(toks[i], "{"):
+        if toks[i][0] == "p" and toks[i][1] in "{[(":
             depth += 1
-        elif _is(toks[i], "}"):
+        elif toks[i][0] == "p" and toks[i][1] in "}])":
             depth -= 1
         if toks[i] != ("id", "const") or toks[i + 1][0] != "id" or not _is(toks[i + 2], "=") or toks[i + 3][0] != "str":
             continue
@@ -245,7 +253,7 @@ def _route_object(toks: list[tuple[str, str]], k: int, consts: dict[str, str] | 
         if i + 3 >= len(toks):
             return []
         first, after = toks[i + 2], toks[i + 3]
-        ends = _is(after, ",") or _is(after, "}") or after in _CASTS
+        ends = _ends(toks, i + 3)
         if val == "url":
             if first[0] == "id" and ends and consts and first[1] in consts:
                 if used is not None:
@@ -261,8 +269,7 @@ def _route_object(toks: list[tuple[str, str]], k: int, consts: dict[str, str] | 
                 j += 1
                 if j < len(toks) and _is(toks[j], ","):
                     j += 1
-            closes = j + 1 < len(toks) and _is(toks[j], "]") and (
-                _is(toks[j + 1], ",") or _is(toks[j + 1], "}") or toks[j + 1] in _CASTS)
+            closes = j + 1 < len(toks) and _is(toks[j], "]") and _ends(toks, j + 1)
             methods = found if closes else []
         else:
             methods = []
@@ -285,7 +292,7 @@ def js_routes(text: str, parsed: set[int] | None = None, ignored: set[int] | Non
     starts: list[int] = []
     comments: list[tuple[int, str]] = []
     toks, out = js_tokens(text, starts, comments), []
-    consts, count = _string_consts(toks)
+    consts, count = _string_consts(toks, text)
     uses: dict[str, int] = {}
     pending: list[tuple[int, list[tuple[str, str]], list[str]]] = []
     ignored = set() if ignored is None else ignored
@@ -302,16 +309,15 @@ def js_routes(text: str, parsed: set[int] | None = None, ignored: set[int] | Non
         found, used = [], []
         if name == "route":
             found = _route_object(toks, j + 1, consts, used)
-        elif toks[j + 1][0] == "str" and j + 2 < len(toks) and (
-                _is(toks[j + 2], ",") or _is(toks[j + 2], ")") or toks[j + 2] in _CASTS):
+        elif toks[j + 1][0] == "str" and j + 2 < len(toks) and _ends(toks, j + 2):
             found = [(name, toks[j + 1][1])]
         elif toks[j + 1][0] == "id" and toks[j + 1][1] in consts and j + 2 < len(toks) and _is(toks[j + 2], ","):
             found = [(name, consts[toks[j + 1][1]])]
             used.append(toks[j + 1][1])
+        for n in used:  # an ignored call still uses the name, so its other routes resolve
+            uses[n] = uses.get(n, 0) + 1
         if _line_of(text, starts[i]) in ignored:
             continue
-        for n in used:
-            uses[n] = uses.get(n, 0) + 1
         pending.append((starts[i], found, used))
     for start, found, used in pending:
         if found and all(count[n] == 1 + uses[n] for n in used):
