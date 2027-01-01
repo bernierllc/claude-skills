@@ -1793,7 +1793,8 @@ for _gone in ("NOT_GREEN_UNTIL", "NOT_GREEN_ORG", "NOT_GREEN_BRANCH", "NOT_GREEN
               "billing_failure", "ubicloud_pr", "doctor_sha", "doctor_applies", "doctor_waived", "admin_refusal"):
     assert not hasattr(g, _gone), _gone
 _src = Path(g.__file__).read_text()
-_doc = (Path(g.__file__).parent.parent / "SKILL.md").read_text()
+_md = Path(g.__file__).parent.parent / "SKILL.md"
+_doc = _md.read_text() if _md.exists() else ""  # the parity replay runs a baseline copy of this file with no SKILL.md beside it
 for _text in (_src, _doc):  # nothing org-, repo- or incident-specific ships in the skill
     for _word in ("bernierllc", "not-green-ok", "NOT_GREEN", "ubicloud", "nevar-", "ask#463"):
         assert _word not in _text, _word

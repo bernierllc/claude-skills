@@ -23,6 +23,8 @@ REPO = SKILL.parent
 TMP = os.path.realpath(tempfile.gettempdir())
 M = "@" + "codex"
 
+# Delete this entry, the waiver_expired stub in stubbed() and the *_baseline_waiver_args catch-all in its not_green stub
+# in the first pr-merge-flow release after 1.12.0: that release's baseline is 1.12.0, which has none of them.
 # (cmd, cwd) pairs whose block the head may drop, cwd "<tmp>" for a test's temp dir. Each: reason, approval.
 ALLOWED_FLIPS = {
     ("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n# not-green-ok: doctor-only aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n# not-green-ok: ask#463 8013193245 8016600761 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/r"):
