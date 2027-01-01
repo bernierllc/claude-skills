@@ -1822,3 +1822,26 @@ _m = guard([gate, doctor_red], cmd=f"{PIN} # not-green-ok: doctor-only {HEAD_SHA
 assert _m and "doctor: FAILURE" in _m, _m
 
 print("ok")
+
+# A rate-limited merge view is retried once inside the hook budget; anything else blocks with gh's own message.
+g.RATE_LIMIT_BACKOFF_S = 0.01
+LIMIT = "GraphQL: API rate limit already exceeded for user ID 1."
+
+def limited_merge(failures, err=LIMIT):
+    inner, views = _gh(rollup=ok), []
+    def run(args, **kw):
+        if args[:3] == ["gh", "pr", "view"]:
+            views.append(args)
+            if len(views) <= failures:
+                return _R(1, "", err)
+        return inner(args, **kw)
+    g.subprocess.run = run
+    try:
+        return g.check("gh pr merge 5 --squash --match-head-commit " + HEAD_SHA, "/r"), len(views)
+    finally:
+        g.subprocess.run = _run
+
+assert limited_merge(1) == (None, 2), limited_merge(1)
+for failures, err, calls in ((2, LIMIT, 2), (1, "GraphQL: Could not resolve to a PullRequest", 1)):
+    msg, n = limited_merge(failures, err)
+    assert n == calls and f"gh failed: {err}" in msg, (msg, n)

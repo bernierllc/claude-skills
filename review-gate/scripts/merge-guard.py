@@ -3856,11 +3856,16 @@ def _budgeted_run():
     """subprocess.run with a timeout of whatever is left of check_one's budget (or a fresh one)."""
     deadline = gate._GH_DEADLINE.get() or _deadline()
 
-    def run(args, **kw):
+    def attempt(args, **kw):
         left = deadline - time.monotonic()
         if left <= 0:
             raise subprocess.TimeoutExpired(args, 0)
         return subprocess.run(args, capture_output=True, text=True, timeout=left, **kw)
+
+    def run(args, **kw):
+        if args[0] != "gh":  # only a gh call is retried on a rate limit
+            return attempt(args, **kw)
+        return gate.retry_rate_limit(lambda: attempt(args, **kw), deadline)
     return run
 
 
