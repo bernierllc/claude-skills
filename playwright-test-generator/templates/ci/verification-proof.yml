@@ -1,0 +1,71 @@
+# Copy to .github/workflows/verification-proof.yml
+# Runs after merge and keeps each test's Playwright trace as the evidence.
+# It runs every spec, including ones that create, submit or delete data, so point
+# VERIFICATION_BASE_URL at a staging or disposable environment.
+# Private repositories only: a trace can hold the session, so any other fails.
+# If your deploy finishes after the merge, trigger on the deploy workflow
+# (workflow_run) instead of push, or the run tests the previous build.
+# Assumes npm with a lockfile at the repository root: for pnpm, yarn or a
+# subdirectory, change the install step and the two paths below.
+# A run in which no test runs leaves no trace, and the upload step fails it.
+# Per-role state variables need one secret and one restore step per role, each
+# writing its own file name.
+name: verification-proof
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VERIFICATION_BASE_URL: ${{ vars.VERIFICATION_BASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Restore saved sign-in state
+        env:
+          STATE_JSON: ${{ secrets.VERIFICATION_STORAGE_STATE_JSON }}
+          REPO_VISIBILITY: ${{ github.event.repository.visibility }}
+        run: |
+          if [ "$REPO_VISIBILITY" != "private" ]; then
+            echo "::error::Not a private repository: traces cannot be kept safely, so there is no proof run."
+            exit 1
+          elif [ -z "$STATE_JSON" ]; then
+            if grep -rqswF VERIFICATION_STORAGE_STATE tests/verification-playwright/helpers; then
+              echo "::error::Specs use a saved sign-in state but VERIFICATION_STORAGE_STATE_JSON is not set."
+              exit 1
+            fi
+            echo "::warning::VERIFICATION_STORAGE_STATE_JSON is not set, so no sign-in state is restored."
+          else
+            umask 077
+            printf '%s' "$STATE_JSON" > "$RUNNER_TEMP/storage-state.json"
+            # Playwright's parse error quotes the file, so reject bad JSON here, silently.
+            if ! node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$RUNNER_TEMP/storage-state.json" >/dev/null 2>&1; then
+              echo "::error::VERIFICATION_STORAGE_STATE_JSON is not valid JSON."
+              exit 1
+            fi
+            echo "VERIFICATION_STORAGE_STATE=$RUNNER_TEMP/storage-state.json" >> "$GITHUB_ENV"
+          fi
+      - run: npx playwright test -c tests/verification-playwright/playwright.ci.config.ts
+      - name: Upload traces
+        # Traces can hold credentials and page data, so only a private repository keeps them.
+        if: ${{ !cancelled() && github.event.repository.visibility == 'private' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-traces
+          path: tests/verification-playwright/test-results/**/trace.zip
+          if-no-files-found: error
+          retention-days: 7

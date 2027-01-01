@@ -1,6 +1,6 @@
 ---
 name: playwright-test-generator
-version: 4.2.1
+version: 4.3.0
 dependencies:
   skills:
     - name: verification-writer
@@ -152,7 +152,7 @@ Complete these in order:
 4. **Handle blocked items** — for `frontmatter-missing` and `stamp-missing`, report to user that verification-writer needs to run before tests can be generated
 5. **Create/update metadata docs** — for each page needing metadata, read verification doc frontmatter, evaluate auth requirements, create derivative metadata doc (see "Derivative Metadata Docs" below). Record the source doc's `generated_by` value as `source_generated_by` in the metadata frontmatter
 6. **Evaluate auth readiness** — for each metadata doc, check if `helpers/auth.ts` (or equivalent) has a working auth flow for the required user types. Set `ready: true/false` accordingly
-7. **Generate tests** — for each ready page, generate Playwright test code with proper auth `beforeEach` blocks. For not-ready pages, generate `.skip()` stubs with clear skip reasons
+7. **Generate tests** — for each ready page, generate Playwright test code with proper auth `beforeEach` blocks (`storage-state` uses `test.use` instead, see "Storage-state strategy"). For not-ready pages, generate `.skip()` stubs with clear skip reasons
    - **7a. Before writing each test:** classify the verification item by interaction type (see `references/test-generation-patterns.md`), confirm the planned test will contain all must-have elements for that type, then write the test (Checkpoint A — see Test Completeness Standards)
    - **7b. Pre-flight ID validation (before writing each spec file):** After generating the full text of a spec file, before writing to disk, extract every `@begin:ID` from the generated text and cross-check against the ID set from `parseVerificationItems()`. If any `@begin:ID` is not in that set, refuse to write and report the specific invalid IDs. This is a hard stop — do not write the file.
    - **7b.1. Artifact-token guard (before writing each spec file):** In the same pre-write pass, scan the generated text for leaked tool-call artifact tokens (stray opening/closing `invoke`, `parameter`, or `function_calls` tags). If any are present the generation is malformed — refuse to write and regenerate. This is a hard stop: a single corrupted spec makes Playwright fail at *collection*, aborting the entire suite before any test runs. `verify-pipeline.js`'s `checkSpecArtifacts` re-checks this on disk as a defense-in-depth gate, but the file must never be written in the first place.
@@ -189,6 +189,7 @@ tests/verification-playwright/
 │   ├── event-detail.md
 │   └── ...
 ├── playwright.config.ts        # Extends root config, verification-specific
+├── playwright.ci.config.ts     # Only with a CI proof run (see "CI proof run")
 ├── testid-gaps.md              # Missing data-testid work list
 ├── helpers/
 │   ├── auth.ts                 # Login flows per user type
@@ -220,10 +221,11 @@ generated_by: "playwright-test-generator@3.2.0"     # this skill's version when 
 # Auth — how THIS test infrastructure satisfies the page's access requirements
 auth:
   actor: playwright           # who performs the auth action
-  strategy: null              # session-seed | login-flow | api-bypass | token-injection | none | null
+  strategy: null              # session-seed | login-flow | api-bypass | token-injection | storage-state | none | null
   helpers: {}                 # map of user_type → helper function reference
   #   admin: helpers/auth.ts#loginAsAdmin
   #   promoter: helpers/auth.ts#loginAsPromoter
+  #   storage-state names the exported path constant: helpers/auth.ts#STORAGE_STATE
   ready: false                # false = tests generated as .skip()
   skip_reason: "no auth helpers implemented"
 
@@ -323,7 +325,7 @@ This tells you WHAT the page needs. The metadata doc's `auth` block tells you HO
 1. Read verification doc frontmatter → access.public?
    ├── true → no auth needed, generate tests normally
    └── false → read metadata doc → auth.ready?
-       ├── true → generate tests with beforeEach auth from helpers
+       ├── true → generate tests with beforeEach auth from helpers (storage-state: test.use + test.skip)
        └── false → generate tests as .skip() with skip_reason
 ```
 
@@ -373,9 +375,64 @@ The `auth.strategy` field in metadata docs is decided once per project, not per 
 | `login-flow` | Automate the actual login UI flow | When session seeding isn't possible or login itself needs testing |
 | `api-bypass` | Call an auth API endpoint that returns a session | When the app has a test/dev auth bypass |
 | `token-injection` | Set a JWT/token directly in storage | For token-based auth (OAuth, API keys) |
+| `storage-state` | Reuse a saved sign-in state file ([details](#storage-state-strategy)) | Tests cannot sign in themselves: deployed targets behind email links, SSO or MFA |
 | `none` | No auth needed | Public pages |
 
 The chosen strategy should be documented in `helpers/auth.ts` and referenced in all metadata docs. When a new project is initialized, ask the user which strategy fits their auth system.
+
+### Storage-state strategy
+
+Something outside the test run signs in once and saves a Playwright `storageState` JSON file. Tests receive only its path, in the `VERIFICATION_STORAGE_STATE` environment variable.
+
+**The file is a credential.** Generated code hands the path to Playwright and does nothing else with it: never `readFile`, `require` or `import` it, never log, print or attach it, never commit it.
+
+```typescript
+// helpers/auth.ts
+export const STORAGE_STATE = process.env.VERIFICATION_STORAGE_STATE;
+export const STORAGE_STATE_SKIP =
+  'auth not ready: VERIFICATION_STORAGE_STATE (path to a saved sign-in state) is not set';
+```
+
+```typescript
+// pages/event-detail.spec.ts
+import { test, expect } from '@playwright/test';
+import { STORAGE_STATE, STORAGE_STATE_SKIP } from '../helpers/auth';
+
+test.describe('Event Detail - Admin', () => {
+  test.skip(!STORAGE_STATE, STORAGE_STATE_SKIP);
+  test.use({ storageState: STORAGE_STATE });
+
+  // @begin:EVT-DTL-ADM-01
+  test('@EVT-DTL-ADM-01 @standard @event-detail edit button is visible', async ({ page }) => {
+    await page.goto('/events/example');
+    await expect(page.getByTestId('edit-event')).toBeVisible();
+  });
+  // @end:EVT-DTL-ADM-01
+});
+```
+
+- Set `auth.ready: true` once the helper exists. The unset-variable skip happens at run time (skip reason 1), so no `.skip()` is written into the marked blocks.
+- One file is one identity. For several roles, export one constant per role, each from its own variable (`VERIFICATION_STORAGE_STATE_ADMIN`), and its own skip message naming that variable. Give the CI workflow one secret and restore step per variable, each writing its own file and naming its variable in the `grep`, or every role signs in as the last one restored.
+- A state file that is not valid JSON makes Playwright's error quote its first characters. Check for that before sharing local logs.
+- These tests must not sign out: that can revoke the saved session for every later test.
+- `verify-pipeline.js` catches the obvious cases, one line in a spec or a `helpers/` file that reads, logs or attaches the state. Passing it does not prove the rule above was followed.
+
+### CI proof run (trace as evidence)
+
+`templates/ci/` holds a run-after-merge setup that keeps a Playwright trace for every test. Install it only when the user asks for a CI proof run.
+
+**The proof run runs every spec**, including ones that create, submit or delete data. Point it at a staging or disposable environment, never at production data. If the deploy finishes after the merge, trigger on the deploy workflow, or the run tests the previous build.
+
+| Template | Copy to |
+|---|---|
+| `templates/ci/playwright.ci.config.ts` | `tests/verification-playwright/playwright.ci.config.ts` |
+| `templates/ci/verification-proof.yml` | `.github/workflows/verification-proof.yml` |
+
+When installing, also append `test-results/` to `tests/verification-playwright/.gitignore`: a local run of the CI config writes traces too.
+
+The templates assume npm at the repository root, and a run in which no test runs fails on purpose, because there is no trace to keep. Set the repository variable `VERIFICATION_BASE_URL` and, for signed-in tests, the secret `VERIFICATION_STORAGE_STATE_JSON` (the contents of the state file). `npx playwright codegen --save-storage=<file> <url>` opens a browser where a person signs in, and saves the state on close. Write that file outside the repository, delete it once the secret is set, and replace the secret when the session expires (GitHub caps a secret at 48 KB). In a private repository the run fails if `helpers/` uses the variable and the secret is unset.
+
+**A trace contains the session.** `trace.zip` records request cookies, `Authorization` headers, typed values, response bodies, screenshots and page snapshots, so anyone who can download the artifact can use that session. Use a least-privilege test account and keep retention short. The workflow fails in a public or internal repository, where traces cannot be kept safely.
 
 ## Test Completeness Standards
 
@@ -387,7 +444,7 @@ A complete test executes the full interaction described in the verification item
 
 Only these four reasons justify a `.skip()` stub:
 
-1. **`auth.ready = false`** in the metadata doc — the auth helper for the required user type is not implemented
+1. **`auth.ready = false`** in the metadata doc — the auth helper for the required user type is not implemented (for `storage-state` this also covers its variable being unset at run time)
 2. **`data_setup.ready = false`** in the metadata doc — the seed/fixture infrastructure to create required test data is not implemented. "Requires test data setup" is never a skip reason on its own — only the metadata flag is.
 3. **Testid genuinely missing AND no stable alternative selector exists** — see stable alternative priority order below. **Not applicable to `api-response` or `auth-boundary` types**, which use `page.request` or navigation assertions and require no DOM selector. Claiming missing testid as a skip reason for these types is a misclassification.
 4. **Item explicitly marked `manual-only`** in the verification doc
@@ -812,6 +869,11 @@ Browser-verification findings feed back to verification-writer, which updates do
 - Multiple parallel agents were used to generate tests and their work has been merged — run `verify-pipeline.js` before declaring done; parallel worktree merges silently discard all-but-last for shared files
 
 ## Changelog
+
+### 4.3.0
+- **`storage-state` auth strategy.** Specs take the path of a saved sign-in state from `VERIFICATION_STORAGE_STATE`, never read or log the file, and skip with a reason when it is unset.
+- **CI proof run.** `templates/ci/` adds a Playwright config with `trace: 'on'` and a run-after-merge workflow that uploads the traces. Private repositories only.
+- `verify-pipeline.js` flags the obvious same-line cases of a spec or helper reading, logging or attaching the sign-in state.
 
 ### 4.0.3
 

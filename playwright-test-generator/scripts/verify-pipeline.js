@@ -178,17 +178,40 @@ export async function checkItemConsistency(manifest, projectDir) {
   return results;
 }
 
-/** Check that no spec file contains leaked tool-call artifact tokens.
+// The saved sign-in state is a credential: specs may hand its path to Playwright, nothing else.
+// Same-line matches only: a tripwire for the obvious cases, not a proof.
+const STATE_LEAK = /readFile|createReadStream|(require|import)\([^)'"]*STORAGE_STATE|console\.|process\.std(out|err)|\.attach\(/;
+
+function leaksState(content) {
+  return content.split('\n').some(line => {
+    const code = line.replace(/\/\*.*?\*\/|STORAGE_STATE\w*SKIP\w*/g, '');
+    return !/^\s*(\/\/|\*(?!\/)|\/\*)/.test(code) && code.includes('STORAGE_STATE') && STATE_LEAK.test(code);
+  });
+}
+
+/** Check that no spec file contains leaked tool-call artifact tokens or reads/logs the sign-in state.
  * A single corrupted spec aborts the whole Playwright run at collection time,
  * so reject artifacts deterministically rather than waiting for a SyntaxError. */
 export async function checkSpecArtifacts(manifest, projectDir) {
   const specFiles = [...new Set(Object.values(manifest.items).map(i => i.spec_file).filter(Boolean))];
   const results = [];
-  for (const file of specFiles) {
+  const helperDir = 'tests/verification-playwright/helpers';
+  const helpers = existsSync(join(projectDir, helperDir))
+    ? readdirSync(join(projectDir, helperDir)).filter(f => /\.[cm]?[jt]s$/.test(f)).map(f => `${helperDir}/${f}`)
+    : [];
+  const helperSource = helpers.map(f => readFileSync(join(projectDir, f), 'utf8')).join('\n');
+  for (const file of [...specFiles, ...helpers]) {
     const fullPath = join(projectDir, file);
     if (!existsSync(fullPath)) continue; // missing-spec is reported by checkSpecFiles
     const content = readFileSync(fullPath, 'utf8');
-    const found = ARTIFACT_TOKENS.filter(tok => content.includes(tok));
+    // Only projects on the storage-state strategy: others may use the name for their own files.
+    if (`${helperSource}${content}`.includes('VERIFICATION_STORAGE_STATE') && leaksState(content)) {
+      results.push({ file, status: 'fail', message: 'Reads, logs or attaches the saved sign-in state' });
+      continue;
+    }
+    // Token check: specs and auth.ts only. The leak check above covers every helper.
+    const generated = specFiles.includes(file) || file === `${helperDir}/auth.ts`;
+    const found = generated ? ARTIFACT_TOKENS.filter(tok => content.includes(tok)) : [];
     if (found.length > 0) {
       results.push({ file, status: 'fail', message: `Tool-call artifact token(s) in spec: ${found.join(', ')}` });
     } else {
