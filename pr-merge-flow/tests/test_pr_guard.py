@@ -1854,13 +1854,14 @@ def limited_call(err, left):
         return _R(1, "", err)
     g.subprocess.run = run
     try:
-        return g._gh(["gh", "api", "x"], g.time.monotonic() + left, 8, ".").stderr, len(calls)
+        out = g._gh(["gh", "api", "x"], g.time.monotonic() + left, 8, ".")
+        return out.returncode, out.stderr, len(calls)
     except g.OutOfTime:
-        return None, len(calls)
+        return "spent", len(calls)
     finally:
         g.subprocess.run = _run
 
-for err, left, want in (("gh: You have exceeded a secondary rate limit (HTTP 403)", 10, (1, True)),
-                        (LIMIT, 1.005, (1, True)), (LIMIT, -1, (0, False))):
-    got, n = limited_call(err, left)
-    assert (n, got == err) == want, (err, left, got, n)
+SECONDARY = "gh: You have exceeded a secondary rate limit (HTTP 403)"
+for err, left, want in ((SECONDARY, 10, (1, SECONDARY, 1)), (LIMIT, 1.005, (1, LIMIT, 1)),
+                        (LIMIT, -1, ("spent", 0))):
+    assert limited_call(err, left) == want, (err, left, limited_call(err, left))
