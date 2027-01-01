@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import collections
 import functools
 import ipaddress
 import json
@@ -198,8 +199,8 @@ def _string_consts(toks: list[tuple[str, str]], text: str) -> tuple[dict[str, st
     shortcut: same file only, so an imported constant stays an `unparsed-route-call`; upgrade: real parser plan."""
     # Counted in the raw text, not the tokens: a lexer misread cannot hide a second binding, and a mention in a comment, string or
     # template drops the name too (safe: the call is reported, never resolved wrongly).
-    count = {n: len(re.findall(r"(?<![\w$])%s(?![\w$])" % re.escape(n), text))
-             for n in {v for k, v in toks if k == "id"}}
+    words = collections.Counter(re.findall(r"[\w$]+", text))  # one pass: a per-name scan is quadratic on a big file
+    count = {n: words[n] for k, n in toks if k == "id"}
     found: dict[str, str] = {}
     depth = 0  # every bracket, so a `for (const P = '/a'; ;)` header is not top level
     for i in range(len(toks) - 3):
