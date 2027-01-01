@@ -179,7 +179,15 @@ export async function checkItemConsistency(manifest, projectDir) {
 }
 
 // The saved sign-in state is a credential: specs may hand its path to Playwright, nothing else.
-const STATE_LEAK = /readFile|createReadStream|require\(|import\(|console\.|process\.std(out|err)|\.attach\(/;
+// Same-line matches only: a tripwire for the obvious cases, not a proof.
+const STATE_LEAK = /readFile|createReadStream|(require|import)\(\s*(process\.env\.)?\w*STORAGE_STATE|console\.|process\.std(out|err)|\.attach\(/;
+
+function leaksState(content) {
+  return content.split('\n').some(line => {
+    const code = line.replace(/STORAGE_STATE_SKIP\w*/g, '');
+    return !/^\s*(\/\/|\/?\*)/.test(code) && code.includes('STORAGE_STATE') && STATE_LEAK.test(code);
+  });
+}
 
 /** Check that no spec file contains leaked tool-call artifact tokens or reads/logs the sign-in state.
  * A single corrupted spec aborts the whole Playwright run at collection time,
@@ -187,11 +195,15 @@ const STATE_LEAK = /readFile|createReadStream|require\(|import\(|console\.|proce
 export async function checkSpecArtifacts(manifest, projectDir) {
   const specFiles = [...new Set(Object.values(manifest.items).map(i => i.spec_file).filter(Boolean))];
   const results = [];
-  for (const file of [...specFiles, 'tests/verification-playwright/helpers/auth.ts']) {
+  const helper = 'tests/verification-playwright/helpers/auth.ts';
+  const helperPath = join(projectDir, helper);
+  const helperSource = existsSync(helperPath) ? readFileSync(helperPath, 'utf8') : '';
+  for (const file of [...specFiles, helper]) {
     const fullPath = join(projectDir, file);
     if (!existsSync(fullPath)) continue; // missing-spec is reported by checkSpecFiles
     const content = readFileSync(fullPath, 'utf8');
-    if (content.split('\n').some(line => line.includes('STORAGE_STATE') && STATE_LEAK.test(line))) {
+    // Only projects on the storage-state strategy: others may use the name for their own files.
+    if (`${helperSource}${content}`.includes('VERIFICATION_STORAGE_STATE') && leaksState(content)) {
       results.push({ file, status: 'fail', message: 'Reads, logs or attaches the saved sign-in state' });
       continue;
     }

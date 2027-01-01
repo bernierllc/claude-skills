@@ -61,15 +61,20 @@ describe('CI proof templates', () => {
     expect(readFileSync(envFile, 'utf8')).toBe(`VERIFICATION_STORAGE_STATE=${file}\n`);
   });
 
+  it.each(['public', 'internal', ''])('fails and restores nothing when visibility is "%s"', async (visibility) => {
+    const error = await restore({ STATE_JSON: canary, REPO_VISIBILITY: visibility }).catch((e) => e);
+    expect(error.stdout).toContain('::error::');
+    expect(`${error.stdout}${error.stderr}`).not.toContain('canary');
+    expect(existsSync(join(dir, 'storage-state.json'))).toBe(false);
+    expect(existsSync(join(dir, 'env'))).toBe(false);
+  });
+
   it.each([
-    ['the repository is public', { STATE_JSON: canary, REPO_VISIBILITY: 'public' }],
-    ['the repository is internal', { STATE_JSON: canary, REPO_VISIBILITY: 'internal' }],
-    ['the visibility is unknown', { STATE_JSON: canary, REPO_VISIBILITY: '' }],
-    ['the secret is unset', { STATE_JSON: '', REPO_VISIBILITY: 'private' }],
-  ])('restores nothing and warns when %s', async (_, env) => {
-    const { output, file, envFile } = await restore(env);
+    ['there are no helpers', undefined],
+    ['only per-role variables are read', 'process.env.VERIFICATION_STORAGE_STATE_ADMIN'],
+  ])('warns and restores nothing when the secret is unset and %s', async (_, helper) => {
+    const { output, file, envFile } = await restore({ STATE_JSON: '', REPO_VISIBILITY: 'private' }, helper);
     expect(output).toContain('::warning::');
-    expect(output).not.toContain('canary');
     expect(existsSync(file)).toBe(false);
     expect(existsSync(envFile)).toBe(false);
   });
@@ -107,8 +112,15 @@ describe('generated spec gate', () => {
     ['rejects a logged path', 'console.log(STORAGE_STATE);', 'fail'],
     ['rejects a read file', 'const s = readFileSync(process.env.VERIFICATION_STORAGE_STATE);', 'fail'],
     ['rejects an attached file', "await test.info().attach('s', { path: STORAGE_STATE });", 'fail'],
-  ])('%s', async (_, code, status) => {
+    ['rejects a required file', 'const s = require(STORAGE_STATE);', 'fail'],
+    ['accepts a warning comment', '// never console.log STORAGE_STATE', 'pass'],
+    ['accepts a logged skip reason', 'console.warn(STORAGE_STATE_SKIP);', 'pass'],
+    ['accepts a required helper', "const { STORAGE_STATE } = require('../helpers/auth');", 'pass'],
+    ['ignores projects on another strategy', 'console.log(STORAGE_STATE);', 'pass', ''],
+  ])('%s', async (_, code, status, helper = 'process.env.VERIFICATION_STORAGE_STATE') => {
     dir = await mkdtemp(join(tmpdir(), 'gate-'));
+    await mkdir(join(dir, 'tests/verification-playwright/helpers'), { recursive: true });
+    await writeFile(join(dir, 'tests/verification-playwright/helpers/auth.ts'), helper);
     await writeFile(join(dir, 'a.spec.ts'), code);
     const [result] = await checkSpecArtifacts({ items: { A: { spec_file: 'a.spec.ts' } } }, dir);
     expect(result.status).toBe(status);
