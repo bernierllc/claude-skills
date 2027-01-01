@@ -18,7 +18,7 @@ KNOWN = {
     ("test_check_review_gate.py", "adversarial-review"): (1, 'if (_repo_root / "skills-manifest.json").is_file():'),
     ("test_doctor_gate_producer.py", "nevar-security-review"): (1, "@unittest.skipUnless(SCAN_TEMPLATE.is_file()"),
     ("test_forged_gate.py", "pr-merge-flow"): (1, "if reason:\n            self.skipTest(reason)"),
-    ("test_install_workflow.py", "nevar-security-review"): (1, "if not scan_template.is_file():"),
+    ("test_install_workflow.py", "nevar-security-review"): (1, 'self.skipTest("nevar-security-review is not installed'),
     ("test_security_lane.py", "adversarial-review"): (1, '(root / d).rglob("*")'),  # an absent dir yields nothing
     ("test_security_lane.py", "nevar-security-review"): (2, "if SCAN_PY.is_file():"),
 }
