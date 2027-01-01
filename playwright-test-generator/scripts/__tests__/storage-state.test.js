@@ -117,6 +117,16 @@ describe('generated spec gate, other helpers', () => {
     const results = await checkSpecArtifacts({ items: {} }, dir);
     expect(results.map((r) => r.status)).toEqual(['fail']);
   });
+
+  it('checks tool-call tokens in auth.ts but not in other helpers', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'gate-'));
+    await mkdir(join(dir, 'tests/verification-playwright/helpers'), { recursive: true });
+    for (const name of ['auth.ts', 'soap.ts']) {
+      await writeFile(join(dir, 'tests/verification-playwright/helpers', name), '<parameter name="a">');
+    }
+    const results = await checkSpecArtifacts({ items: {} }, dir);
+    expect(results.map((r) => [r.file.split('/').pop(), r.status]).sort()).toEqual([['auth.ts', 'fail'], ['soap.ts', 'pass']]);
+  });
 });
 
 describe('generated spec gate', () => {

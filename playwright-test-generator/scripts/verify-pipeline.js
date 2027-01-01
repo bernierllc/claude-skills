@@ -209,7 +209,7 @@ export async function checkSpecArtifacts(manifest, projectDir) {
       results.push({ file, status: 'fail', message: 'Reads, logs or attaches the saved sign-in state' });
       continue;
     }
-    // Other helpers are the project's own code: only the leak check applies to them.
+    // Token check: specs and auth.ts only. The leak check above covers every helper.
     const generated = specFiles.includes(file) || file === `${helperDir}/auth.ts`;
     const found = generated ? ARTIFACT_TOKENS.filter(tok => content.includes(tok)) : [];
     if (found.length > 0) {
