@@ -189,6 +189,7 @@ tests/verification-playwright/
 │   ├── event-detail.md
 │   └── ...
 ├── playwright.config.ts        # Extends root config, verification-specific
+├── playwright.ci.config.ts     # Only with a CI proof run (see "CI proof run")
 ├── testid-gaps.md              # Missing data-testid work list
 ├── helpers/
 │   ├── auth.ts                 # Login flows per user type
@@ -414,19 +415,23 @@ test.describe('Event Detail - Admin', () => {
 - One file is one identity. For several roles, export one constant per role, each from its own variable (`VERIFICATION_STORAGE_STATE_ADMIN`), and its own skip message naming that variable. Give the CI workflow one secret and restore step per variable, each writing its own file, or every role signs in as the last one restored.
 - A state file that is not valid JSON makes Playwright's error quote its first characters. Check for that before sharing local logs.
 - These tests must not sign out: that can revoke the saved session for every later test.
+- `verify-pipeline.js` fails a spec or `helpers/auth.ts` line that reads, logs or attaches the state.
 
 ### CI proof run (trace as evidence)
 
-`templates/ci/` holds a run-after-merge setup that keeps a Playwright trace for every test.
+`templates/ci/` holds a run-after-merge setup that keeps a Playwright trace for every test. Install it only when the user asks for a CI proof run.
+
+**The proof run runs every spec**, including ones that create, submit or delete data. Point it at a staging or disposable environment, never at production data. If the deploy finishes after the merge, trigger on the deploy workflow, or the run tests the previous build.
 
 | Template | Copy to |
 |---|---|
 | `templates/ci/playwright.ci.config.ts` | `tests/verification-playwright/playwright.ci.config.ts` |
 | `templates/ci/verification-proof.yml` | `.github/workflows/verification-proof.yml` |
+| `templates/ci/.gitignore` | `tests/verification-playwright/.gitignore` |
 
-The templates assume npm at the repository root, and a run in which no test runs fails on purpose, because there is no trace to keep. Set the repository variable `VERIFICATION_BASE_URL` and, for signed-in tests, the secret `VERIFICATION_STORAGE_STATE_JSON` (the contents of the state file).
+The templates assume npm at the repository root, and a run in which no test runs fails on purpose, because there is no trace to keep. Set the repository variable `VERIFICATION_BASE_URL` and, for signed-in tests, the secret `VERIFICATION_STORAGE_STATE_JSON` (the contents of the state file). `npx playwright codegen --save-storage=<file> <url>` signs in and saves one; replace the secret when the session expires (GitHub caps a secret at 48 KB). In a private repository the run fails if `helpers/` uses the variable and the secret is unset.
 
-**A trace contains the session.** `trace.zip` records request cookies and `Authorization` headers, so anyone who can download the artifact can use that session. Use a least-privilege test account and keep retention short. The workflow restores sign-in state only in a private repository (not public or internal). A local run of the CI config writes traces too: add `tests/verification-playwright/test-results/` to `.gitignore`.
+**A trace contains the session.** `trace.zip` records request cookies, `Authorization` headers, typed values, response bodies, screenshots and page snapshots, so anyone who can download the artifact can use that session. Use a least-privilege test account and keep retention short. The workflow restores sign-in state and uploads traces only in a private repository (not public or internal). The copied `.gitignore` keeps traces from a local run out of git.
 
 ## Test Completeness Standards
 
@@ -866,7 +871,8 @@ Browser-verification findings feed back to verification-writer, which updates do
 
 ### 4.3.0
 - **`storage-state` auth strategy.** Specs take the path of a saved sign-in state from `VERIFICATION_STORAGE_STATE`, never read or log the file, and skip with a reason when it is unset.
-- **CI proof run.** `templates/ci/` adds a Playwright config with `trace: 'on'` and a run-after-merge workflow that uploads the traces.
+- **CI proof run.** `templates/ci/` adds a Playwright config with `trace: 'on'` and a run-after-merge workflow that uploads the traces, from private repositories only.
+- `verify-pipeline.js` fails a spec or auth helper that reads, logs or attaches the sign-in state.
 
 ### 4.0.3
 

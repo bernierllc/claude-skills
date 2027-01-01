@@ -1,5 +1,7 @@
 # Copy to .github/workflows/verification-proof.yml
 # Runs after merge and keeps each test's Playwright trace as the evidence.
+# It runs every spec, including ones that create, submit or delete data, so point
+# VERIFICATION_BASE_URL at a staging or disposable environment.
 # If your deploy finishes after the merge, trigger on the deploy workflow
 # (workflow_run) instead of push, or the run tests the previous build.
 # Assumes npm with a lockfile at the repository root: for pnpm, yarn or a
@@ -38,9 +40,13 @@ jobs:
           REPO_VISIBILITY: ${{ github.event.repository.visibility }}
         run: |
           if [ "$REPO_VISIBILITY" != "private" ]; then
-            echo "::warning::Not a private repository, so no sign-in state is restored and signed-in tests skip."
+            echo "::warning::Not a private repository, so no sign-in state is restored, signed-in tests skip and no traces are uploaded."
           elif [ -z "$STATE_JSON" ]; then
-            echo "::warning::VERIFICATION_STORAGE_STATE_JSON is not set, so signed-in tests skip."
+            if grep -rqs VERIFICATION_STORAGE_STATE tests/verification-playwright/helpers; then
+              echo "::error::Specs use a saved sign-in state but VERIFICATION_STORAGE_STATE_JSON is not set."
+              exit 1
+            fi
+            echo "::warning::VERIFICATION_STORAGE_STATE_JSON is not set, so no sign-in state is restored."
           else
             umask 077
             printf '%s' "$STATE_JSON" > "$RUNNER_TEMP/storage-state.json"
@@ -53,7 +59,8 @@ jobs:
           fi
       - run: npx playwright test -c tests/verification-playwright/playwright.ci.config.ts
       - name: Upload traces
-        if: ${{ !cancelled() }}
+        # Traces can hold credentials and page data, so only a private repository keeps them.
+        if: ${{ !cancelled() && github.event.repository.visibility == 'private' }}
         uses: actions/upload-artifact@v7
         with:
           name: playwright-traces

@@ -178,16 +178,23 @@ export async function checkItemConsistency(manifest, projectDir) {
   return results;
 }
 
-/** Check that no spec file contains leaked tool-call artifact tokens.
+// The saved sign-in state is a credential: specs may hand its path to Playwright, nothing else.
+const STATE_LEAK = /readFile|createReadStream|require\(|import\(|console\.|process\.std(out|err)|\.attach\(/;
+
+/** Check that no spec file contains leaked tool-call artifact tokens or reads/logs the sign-in state.
  * A single corrupted spec aborts the whole Playwright run at collection time,
  * so reject artifacts deterministically rather than waiting for a SyntaxError. */
 export async function checkSpecArtifacts(manifest, projectDir) {
   const specFiles = [...new Set(Object.values(manifest.items).map(i => i.spec_file).filter(Boolean))];
   const results = [];
-  for (const file of specFiles) {
+  for (const file of [...specFiles, 'tests/verification-playwright/helpers/auth.ts']) {
     const fullPath = join(projectDir, file);
     if (!existsSync(fullPath)) continue; // missing-spec is reported by checkSpecFiles
     const content = readFileSync(fullPath, 'utf8');
+    if (content.split('\n').some(line => line.includes('STORAGE_STATE') && STATE_LEAK.test(line))) {
+      results.push({ file, status: 'fail', message: 'Reads, logs or attaches the saved sign-in state' });
+      continue;
+    }
     const found = ARTIFACT_TOKENS.filter(tok => content.includes(tok));
     if (found.length > 0) {
       results.push({ file, status: 'fail', message: `Tool-call artifact token(s) in spec: ${found.join(', ')}` });

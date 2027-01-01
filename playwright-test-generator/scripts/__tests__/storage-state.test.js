@@ -1,10 +1,11 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, existsSync, statSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { checkSpecArtifacts } from '../verify-pipeline.js';
 
 const read = (p) => readFileSync(fileURLToPath(new URL(`../../${p}`, import.meta.url)), 'utf8');
 
@@ -37,11 +38,16 @@ describe('CI proof templates', () => {
     if (dir) await rm(dir, { recursive: true, force: true });
   });
 
-  const restore = async (env) => {
+  const restore = async (env, helper) => {
     dir = await mkdtemp(join(tmpdir(), 'state-'));
+    if (helper) {
+      await mkdir(join(dir, 'tests/verification-playwright/helpers'), { recursive: true });
+      await writeFile(join(dir, 'tests/verification-playwright/helpers/auth.ts'), helper);
+    }
     const output = execFileSync('bash', ['-eo', 'pipefail', '-c', script], {
       encoding: 'utf8',
       stdio: 'pipe',
+      cwd: dir,
       env: { PATH: process.env.PATH, RUNNER_TEMP: dir, GITHUB_ENV: join(dir, 'env'), ...env },
     });
     return { output, file: join(dir, 'storage-state.json'), envFile: join(dir, 'env') };
@@ -76,9 +82,35 @@ describe('CI proof templates', () => {
     expect(existsSync(join(dir, 'env'))).toBe(false);
   });
 
-  it('traces every test and uploads only the traces', () => {
+  it('fails a private run whose specs need a state that no secret supplies', async () => {
+    const error = await restore({ STATE_JSON: '', REPO_VISIBILITY: 'private' }, generated).catch((e) => e);
+    expect(error.stdout).toContain('::error::');
+  });
+
+  it('traces every test and uploads only the traces, from private repositories', () => {
+    expect(workflow).toContain("if: ${{ !cancelled() && github.event.repository.visibility == 'private' }}");
     expect(read('templates/ci/playwright.ci.config.ts')).toContain("trace: 'on'");
     expect(workflow).toContain('runs-on: ubuntu-latest');
     expect(workflow.match(/^\s+path: (.*)$/m)[1]).toBe('tests/verification-playwright/test-results/**/trace.zip');
+  });
+});
+
+describe('generated spec gate', () => {
+  let dir;
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['accepts the documented code', generated, 'pass'],
+    ['rejects a logged path', 'console.log(STORAGE_STATE);', 'fail'],
+    ['rejects a read file', 'const s = readFileSync(process.env.VERIFICATION_STORAGE_STATE);', 'fail'],
+    ['rejects an attached file', "await test.info().attach('s', { path: STORAGE_STATE });", 'fail'],
+  ])('%s', async (_, code, status) => {
+    dir = await mkdtemp(join(tmpdir(), 'gate-'));
+    await writeFile(join(dir, 'a.spec.ts'), code);
+    const [result] = await checkSpecArtifacts({ items: { A: { spec_file: 'a.spec.ts' } } }, dir);
+    expect(result.status).toBe(status);
   });
 });
