@@ -5,8 +5,8 @@ usage: python3 scripts/sweep-review-gate.py (--owner ORG | OWNER/NAME ...) [--ap
 
 The re-vendor itself is review-gate/scripts/install-workflow.py --force, run from THIS checkout in a fresh clone; this
 script only finds the repos and opens the PRs. It never merges, never force-pushes, and is safe to re-run: a repo is
-left alone when it is current, has an open PR touching the vendored skill (reported as needing a person when that PR
-would not pass), or had this release's PR closed.
+left alone when it is current, has an open vendor PR (by branch, title or files; reported as needing a person when that
+PR would not pass), or had this release's PR closed. Current and open PRs are checked again just before the push.
 
 Lives here and not in review-gate/ on purpose: any file added to the skill changes its digest and puts every vendoring
 repo behind again.
@@ -74,31 +74,57 @@ def discover(owner: str) -> list[str]:
 
 
 def covering_prs(repo: str):
-    """(number, head sha) of each open same-repo PR that already changes the vendored skill."""
+    """(number, head sha) of each open same-repo vendor PR: named or titled as one, or changing the vendored skill."""
     for pr in lines(f"repos/{repo}/pulls?state=open&per_page=100",
-                    ".[] | {number, sha: .head.sha, head: .head.repo.full_name}"):
+                    ".[] | {number, title, ref: .head.ref, sha: .head.sha, head: .head.repo.full_name}"):
         if pr["head"] != repo:
             continue  # a fork's PR must not be able to switch the sweep off
+        title = pr["title"].lower()
+        if pr["ref"].startswith("chore/review-gate") or ("review-gate" in title and "vendor" in title):
+            yield pr["number"], pr["sha"]
+            continue
         touched = lines(f"repos/{repo}/pulls/{pr['number']}/files?per_page=100", ".[].filename | @json")
         # `.claude/skills` itself is the submodule form
         if any(f == ".claude/skills" or f.startswith(vendored.VENDORED_SKILL + "/") for f in touched):
             yield pr["number"], pr["sha"]
 
 
-def revendor(repo: str, base: str, branch: str, version: str, want: str) -> None:
-    """Clone `repo`, run the installer in it, and push one commit on a new `branch`."""
+def handled(repo: str, base: str) -> tuple[str, str] | None:
+    """Why `repo` needs no new PR right now (read live), else None."""
+    problems = vendored.check_head(repo, base)
+    if not problems:
+        return "current", ""
+    if any(p.startswith("UNVERIFIED") for p in problems):
+        return "error", problems[0]
+    covering = list(covering_prs(repo))
+    for number, sha in covering:
+        if not vendored.check_head(repo, sha):
+            return "open-pr", f"#{number} is current; it needs a merge"
+    if covering:
+        numbers = ", ".join(f"#{number}" for number, _ in covering)
+        return "manual", f"open vendor PR {numbers} would not pass; update or close it"
+    return None
+
+
+def revendor(repo: str, base: str, branch: str, version: str, want: str) -> tuple[str, str] | None:
+    """Clone `repo`, run the installer in it, and push one commit on a new `branch`.
+
+    Returns handled()'s answer, with nothing pushed, when someone else dealt with the repo in the meantime."""
     with tempfile.TemporaryDirectory() as tmp:
         clone = Path(tmp) / "repo"
         run(["gh", "repo", "clone", repo, str(clone), "--", "--depth", "1", "--branch", base])
         run(["git", "checkout", "-b", branch], clone)
         written = run([sys.executable, "-I", str(SKILL_ROOT / "scripts" / "install-workflow.py"), "--force",
                        "--print-written"], clone).split()
+        if late := handled(repo, base):
+            return late
         # -f: a repo that ignores .claude/ would silently drop a file new in this release
         run(["git", "add", "-A", "-f", "--", vendored.VENDORED_SKILL, *written], clone)
         if vendored.tracked_digest(clone / vendored.VENDORED_SKILL) != want:
             raise Failed("the installer left the vendored skill different from upstream; re-vendor by hand")
         run(["git", "commit", "-m", f"chore(review-gate): update vendored skill to {version}"], clone)
         run(["git", "push", "origin", f"HEAD:refs/heads/{branch}"], clone)  # no force: an existing branch rejects
+    return None
 
 
 def open_pr(repo: str, base: str, branch: str, version: str) -> str:
@@ -127,20 +153,10 @@ def sweep(repo: str, version: str, want: str, apply: bool) -> tuple[str, str] | 
     skill, _, gitlink = vendored.head_ids(repo, base)
     if skill is None:
         return "not-vendored", "no committed copy; a first install is not this sweep's job"
-    problems = vendored.check_head(repo, base)
-    if not problems:
-        return "current", ""
-    if any(p.startswith("UNVERIFIED") for p in problems):
-        return "error", problems[0]
-    covering = list(covering_prs(repo))
-    for number, sha in covering:
-        if not vendored.check_head(repo, sha):
-            return "open-pr", f"#{number} is current; it needs a merge"
-    if covering:
-        numbers = ", ".join(f"#{number}" for number, _ in covering)
-        return "manual", f"open {numbers} changes the vendored skill but would not pass; update or close it"
+    if done := handled(repo, base):
+        return done
     if gitlink:
-        return "manual", f"submodule {gitlink}; moving it changes other skills too. {problems[0]}"
+        return "manual", f"submodule {gitlink}; moving it changes other skills too"
     branch = f"chore/review-gate-{version}"
     owner = repo.split("/")[0]
     if lines(f"repos/{repo}/pulls?state=closed&head={owner}:{branch}&per_page=100", ".[].number"):
@@ -152,7 +168,8 @@ def sweep(repo: str, version: str, want: str, apply: bool) -> tuple[str, str] | 
     if not apply:
         return "would-open", f"{base} <- {branch}"
     if not pushed:  # a pushed, current branch with no PR is an earlier run that stopped before opening it
-        revendor(repo, base, branch, version, want)
+        if late := revendor(repo, base, branch, version, want):
+            return late
     return "opened", open_pr(repo, base, branch, version)
 
 

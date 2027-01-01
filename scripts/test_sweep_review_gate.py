@@ -70,7 +70,7 @@ class Sweep(unittest.TestCase):
         if path == f"repos/{REPO}":
             return json.dumps({"default_branch": "main"})
         if "state=open" in path:
-            items = self.open
+            items = [{"ref": "feat/x", "title": "feat: x", **pr} for pr in self.open]
         elif "/files" in path:
             items = self.files
         elif "state=closed" in path:
@@ -114,6 +114,32 @@ class Sweep(unittest.TestCase):
         self.assertEqual(self.run_sweep()[0], "open-pr")
         self.problems["pr7"] = ["FAIL old release"]
         self.assertEqual(self.run_sweep()[0], "manual")
+        self.assertEqual((self.branches(), self.created), (["main"], []))
+
+    def test_open_vendor_pr_is_matched_by_branch_or_title(self):
+        for pr in ({"ref": "chore/review-gate-9-9-9"}, {"title": "chore(review-gate): update vendored skill to 9.9.9"}):
+            self.open = [{"number": 7, "head": REPO, "sha": "pr7", **pr}]
+            self.assertEqual(self.run_sweep()[0], "open-pr", pr)
+        self.assertEqual((self.branches(), self.created), (["main"], []))
+
+    def test_a_pr_opened_or_merged_while_the_sweep_works_stops_the_push(self):
+        for now, status in (({"open": [{"number": 7, "head": REPO, "sha": "pr7", "ref": "chore/review-gate-x"}]},
+                             "open-pr"), ({"problems": {}}, "current")):
+            self.open, self.problems = [], {"main": ["FAIL behind"]}
+
+            def during_install(args, cwd=None):
+                if "--print-written" in args:
+                    vars(self).update(now)
+                return self.fake_run(args, cwd)
+
+            with mock.patch.object(sweep, "run", during_install):
+                self.assertEqual(self.run_sweep()[0], status)
+            self.assertEqual((self.branches(), self.created), (["main"], []))
+
+    def test_rerun_after_the_owner_merged_their_own_pr_does_nothing(self):
+        self.assertEqual(self.run_sweep(apply=False)[0], "would-open")
+        self.problems, self.closed = {}, [3]  # merged from the same branch name: closed, and main is current
+        self.assertEqual(self.run_sweep()[0], "current")
         self.assertEqual((self.branches(), self.created), (["main"], []))
 
     def test_fork_pr_and_unrelated_pr_do_not_count(self):
