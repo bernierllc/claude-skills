@@ -6,8 +6,9 @@ usage: python3 scripts/sweep-review-gate.py (--owner ORG | OWNER/NAME ...) [--ap
 The re-vendor itself is review-gate/scripts/install-workflow.py --force, run from THIS checkout in a fresh clone; this
 script only finds the repos and opens the PRs. It never merges, never force-pushes, and is safe to re-run: a repo is
 left alone when it is current, has an open vendor PR (by branch, title or files; reported as needing a person when that
-PR would not pass), had this release's PR closed, or already has this release's branch (its content is unknown, so no PR
-is opened from it). Current and open PRs are checked again just before the push.
+PR would not pass), or had this release's PR closed. Only a PR into the target branch counts. This release's branch with
+no PR gets one only when it is one commit holding exactly what a fresh re-vendor of its parent gives; otherwise it needs
+a person. Current and open PRs are checked again just before the push.
 
 A repo with a `staging` branch promotes through it: staging is what is checked and what the PR targets, not main.
 
@@ -85,11 +86,11 @@ def discover(owner: str) -> list[str]:
 
 
 def covering_prs(repo: str, base: str):
-    """(number, head sha) of each open same-repo vendor PR: named or titled as one, or changing the vendored skill."""
+    """(number, head sha) of each open same-repo vendor PR into `base`: named or titled as one, or changing the vendored skill."""
     for pr in lines(f"repos/{repo}/pulls?state=open&per_page=100",
-                    ".[] | {number, title, ref: .head.ref, sha: .head.sha, head: .head.repo.full_name}"):
-        if pr["head"] != repo or pr["ref"] == base:
-            continue  # a fork's PR must not switch the sweep off; a staging -> main promotion is not a vendor PR
+                    ".[] | {number, title, base: .base.ref, ref: .head.ref, sha: .head.sha, head: .head.repo.full_name}"):
+        if pr["head"] != repo or pr["base"] != base:
+            continue  # a fork's PR must not switch the sweep off; a PR into another branch leaves `base` behind
         title = pr["title"].lower()
         if pr["ref"].startswith("chore/review-gate") or ("review-gate" in title and "vendor" in title):
             yield pr["number"], pr["sha"]
@@ -122,14 +123,20 @@ def handled(repo: str, base: str) -> tuple[str, str] | None:
     return None
 
 
-def revendor(repo: str, base: str, branch: str, version: str, want: str) -> tuple[str, str] | None:
+def revendor(repo: str, base: str, branch: str, version: str, want: str, pushed: bool) -> tuple[str, str] | None:
     """Clone `repo`, run the installer in it, and push one commit on a new `branch`.
 
-    Returns handled()'s answer, with nothing pushed, when someone else dealt with the repo in the meantime."""
+    With `pushed`, the branch is already there: nothing is pushed, and its tip must equal the installer's result on the
+    tip's parent. Returns why no PR should be opened (someone else dealt with the repo, or the branch differs), else
+    None."""
     with tempfile.TemporaryDirectory() as tmp:
         clone = Path(tmp) / "repo"
         run(["gh", "repo", "clone", repo, str(clone), "--", "--depth", "1", "--branch", base])
-        run(["git", "checkout", "-b", branch], clone)
+        if pushed:
+            run(["git", "fetch", "--depth", "2", "origin", f"refs/heads/{branch}"], clone)
+            run(["git", "checkout", "--detach", "FETCH_HEAD^"], clone)
+        else:
+            run(["git", "checkout", "-b", branch], clone)
         written = run([sys.executable, "-I", str(SKILL_ROOT / "scripts" / "install-workflow.py"), "--force",
                        "--print-written"], clone).split()
         if late := handled(repo, base):
@@ -138,6 +145,10 @@ def revendor(repo: str, base: str, branch: str, version: str, want: str) -> tupl
         run(["git", "add", "-A", "-f", "--", vendored.VENDORED_SKILL, *written], clone)
         if vendored.tracked_digest(clone / vendored.VENDORED_SKILL) != want:
             raise Failed("the installer left the vendored skill different from upstream; re-vendor by hand")
+        if pushed:
+            if run(["git", "write-tree"], clone) != run(["git", "rev-parse", "FETCH_HEAD^{tree}"], clone):
+                return "manual", f"branch {branch} differs from a fresh re-vendor; read it, then delete it and re-run"
+            return None
         run(["git", "commit", "-m", f"chore(review-gate): update vendored skill to {version}"], clone)
         run(["git", "push", "origin", f"HEAD:refs/heads/{branch}"], clone)  # no force: an existing branch rejects
     return None
@@ -184,11 +195,15 @@ def sweep(repo: str, version: str, want: str, apply: bool, public: set[str]) -> 
     owner = repo.split("/")[0]
     if lines(f"repos/{repo}/pulls?state=closed&head={owner}:{branch}&per_page=100", ".[].number"):
         return "manual", f"a PR from {branch} was already closed and {base} is still behind"
-    if f"refs/heads/{branch}" in lines(f"repos/{repo}/git/matching-refs/heads/{branch}", ".[].ref | @json"):
-        return "manual", f"branch {branch} already exists; read it and open its PR by hand, or delete it"
+    pushed = f"refs/heads/{branch}" in lines(f"repos/{repo}/git/matching-refs/heads/{branch}", ".[].ref | @json")
+    if pushed:  # an earlier run pushed and then could not open the PR, or it is someone else's
+        if lines(f"repos/{repo}/compare/{base}...{branch}", ".ahead_by") != [1]:
+            return "manual", f"branch {branch} is not one commit ahead of {base}; read it, then delete it and re-run"
+        if stop := revendor(repo, base, branch, version, want, pushed):
+            return stop
     if not apply:
         return "would-open", f"{base} <- {branch}"
-    if late := revendor(repo, base, branch, version, want):
+    if not pushed and (late := revendor(repo, base, branch, version, want, pushed)):
         return late
     return "opened", open_pr(repo, base, branch, version)
 
@@ -219,6 +234,8 @@ def main(argv: list[str]) -> int:
             result = sweep(repo, version, want, args.apply, public)
         except vendored.Unverified as e:
             result = "unverified", str(e)
+        except (UnicodeError, TypeError) as e:  # the message can quote repo content: the type only
+            result = "error", type(e).__name__
         except ERRORS as e:
             result = "error", f"{type(e).__name__}: {e}"
         if result is None:

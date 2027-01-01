@@ -51,7 +51,7 @@ class Sweep(unittest.TestCase):
         self.open, self.files, self.closed, self.refs, self.created = [], [], [], [], []
         self.problems = {"main": ["FAIL behind"], "staging": ["FAIL behind"]}
         self.private, self.staging, self.repos = True, False, []
-        self.gitlink = None
+        self.gitlink, self.pr_fails = None, False
         self.skill = {"SKILL.md": "x"}
         for target, name, value in (
                 (sweep, "run", self.fake_run),
@@ -76,6 +76,7 @@ class Sweep(unittest.TestCase):
             data = self.repos
         elif "state=open" in path:
             data = [{"number": p["number"], "title": p.get("title", "feat: x"),
+                     "base": {"ref": p.get("base", "main")},
                      "head": {"ref": p.get("ref", "feat/x"), "sha": p["sha"], "repo": {"full_name": p["head"]}}}
                     for p in self.open]
         elif "/files" in path:
@@ -84,9 +85,14 @@ class Sweep(unittest.TestCase):
             data = [{"number": n} for n in self.closed]
         elif path.endswith("matching-refs/heads/staging"):
             data = [{"ref": "refs/heads/staging"}] if self.staging else []
+        elif "/compare/" in path:
+            data = {"ahead_by": int(git("rev-list", "--count", path.split("/compare/")[1].replace("...", ".."),
+                                        cwd=self.origin))}
         elif "matching-refs" in path:
             data = [{"ref": r} for r in self.refs]
         elif path == f"repos/{REPO}/pulls":
+            if self.pr_fails:
+                raise sweep.Failed("gh api: API rate limit exceeded")
             self.created.append(args)
             data = {"html_url": "https://example.com/pull/1"}
         else:
@@ -161,11 +167,37 @@ class Sweep(unittest.TestCase):
     def test_closed_pr_submodule_and_stale_branch_need_a_person(self):
         self.closed = [3]
         self.assertEqual(self.run_sweep()[0], "manual")
-        self.closed, self.refs = [], [f"refs/heads/{BRANCH}"]
-        self.assertEqual(self.run_sweep()[0], "manual")
-        self.refs, self.gitlink = [], ".claude/skills@abc"
+        self.closed, self.gitlink = [], ".claude/skills@abc"
         self.assertEqual(self.run_sweep()[0], "manual")
         self.assertEqual((self.branches(), self.created), (["main"], []))
+
+    def test_a_rerun_opens_the_pr_for_the_branch_it_already_pushed(self):
+        self.pr_fails = True
+        with self.assertRaises(sweep.Failed):
+            self.run_sweep()
+        tip = git("rev-parse", BRANCH, cwd=self.origin)
+        self.pr_fails, self.refs = False, [f"refs/heads/{BRANCH}"]
+        self.assertEqual(self.run_sweep(apply=False)[0], "would-open")
+        self.assertEqual(self.created, [])
+        self.assertEqual(self.run_sweep()[0], "opened")
+        self.assertEqual((git("rev-parse", BRANCH, cwd=self.origin), len(self.created)), (tip, 1))
+
+    def test_a_release_branch_with_other_content_gets_no_pr(self):
+        self.refs = [f"refs/heads/{BRANCH}"]
+        theirs = git("commit-tree", "main^{tree}", "-p", "main", "-m", "someone else's work", cwd=self.origin).strip()
+        git("branch", BRANCH, theirs, cwd=self.origin)
+        self.assertEqual(self.run_sweep()[0], "manual")  # one commit, wrong content
+        more = git("commit-tree", "main^{tree}", "-p", theirs, "-m", "more", cwd=self.origin).strip()
+        git("branch", "-f", BRANCH, more, cwd=self.origin)
+        self.assertEqual(self.run_sweep()[0], "manual")  # two commits
+        self.assertEqual(self.created, [])
+
+    def test_a_vendor_pr_into_another_branch_does_not_cover_staging(self):
+        git("branch", "staging", "main", cwd=self.origin)
+        self.staging = True
+        self.open = [{"number": 7, "head": REPO, "sha": "pr7", "ref": "chore/review-gate-x", "base": "main"}]
+        self.assertEqual(self.run_sweep()[0], "opened")
+        self.assertIn("base=staging", self.created[0])
 
     def test_existing_remote_branch_is_never_overwritten(self):
         theirs = git("commit-tree", "main^{tree}", "-p", "main", "-m", "someone else's work", cwd=self.origin).strip()
@@ -247,6 +279,14 @@ class Sweep(unittest.TestCase):
                     sweep.vendored.Unverified("u")):
             code, out = self.main_over({"o/a": (bad, False), "o/z": fine})
             self.assertEqual(code, 1, bad)
+            self.assertIn("o/z", out)
+
+    def test_undecodable_or_mistyped_data_in_one_repo_reports_the_type_and_goes_on(self):
+        for bad in (UnicodeDecodeError("utf-8", b"\xff", 0, 1, "private-bytes"), TypeError("private-value")):
+            code, out = self.main_over({"o/a": (bad, False), "o/z": (("current", ""), False)})
+            self.assertEqual(code, 1)
+            self.assertIn(f"o/a {type(bad).__name__}\n", out)
+            self.assertNotIn("private", out)
             self.assertIn("o/z", out)
 
     def test_actions_log_names_only_confirmed_public_repos(self):
