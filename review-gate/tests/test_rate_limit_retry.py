@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A guard's gh call is retried once, on a rate limit only, and every other outcome is returned unchanged."""
+"""A guard's gh call is retried once, on a primary rate limit only, and every other outcome is returned unchanged."""
 import importlib.util
 import subprocess
 import time
@@ -77,7 +77,7 @@ check(via_script, [LIMITED, OK], 10, 1, 1)  # a check script is never re-run
 
 for call in (via_gate, via_guard, via_budgeted):
     check(call, [LIMITED, OK], 10, 0, 2)
-    check(call, [SECONDARY, OK], 10, 0, 2)
+    check(call, [SECONDARY, OK], 10, 1, 1)
     check(call, [LIMITED, LIMITED, OK], 10, 1, 2)
     check(call, [OTHER, OK], 10, 1, 1)
     check(call, [LIMITED, OK], 1.005, 1, 1)  # no room for the backoff and a second call

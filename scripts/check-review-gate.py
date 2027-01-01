@@ -97,8 +97,10 @@ def gh_deadline(deadline: float | None) -> Iterator[None]:
         _GH_DEADLINE.reset(token)
 
 
-# GitHub's wording for primary and secondary limits, on gh's stderr.
-RATE_LIMITED = re.compile(r"rate limit (already )?exceeded|secondary rate limit|submitted too quickly|HTTP 429", re.I)
+# GitHub's wording for the primary limit, on gh's stderr. A secondary limit is left to block at once: GitHub asks
+# for a wait of 60 s or more, which no hook budget holds. The primary one is retried although its reset can be far
+# off, because the GraphQL endpoint has been seen to refuse one call and serve the next a few seconds later.
+RATE_LIMITED = re.compile(r"API rate limit (already )?exceeded", re.I)
 RATE_LIMIT_BACKOFF_S = 2.0
 
 
