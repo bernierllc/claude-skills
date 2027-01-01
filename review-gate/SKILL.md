@@ -29,10 +29,10 @@ aec install skill review-gate
 # copies workflow + trusted checker into the repo (run from the repo root; commit both to the default branch):
 aec run-script skill:review-gate install-workflow.py
 # or manually:
-#   cp …/templates/review-gate.yml .github/workflows/review-gate.yml
+#   cp …/templates/review-gate.yml …/templates/review-gate-refresh.yml .github/workflows/
 #   cp …/scripts/check-review-gate.py …/scripts/check-forged-gate-names.py \
 #      …/scripts/check-forged-review-gate.py …/scripts/check-security-scan.py …/scripts/check-vendored-skill.py \
-#      …/scripts/lint-review-body.py scripts/
+#      …/scripts/refresh-review-gate.py …/scripts/lint-review-body.py scripts/
 ```
 
 A PR body the gate accepts (rule 2): under `## Review`, only the attestation line and plain sentences; links, lists, code, tables and the generated footer go under a later `## ` heading. Replace the sample SHA with the full 40-hex head OID that was reviewed.

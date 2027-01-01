@@ -57,7 +57,25 @@ def check(call, outcomes, left, want_rc, want_calls):
         assert out.stderr == outcomes[min(want_calls, len(outcomes)) - 1][1]  # same blocking message as before
 
 
-for call in (via_gate, via_guard):
+merge = load("merge", "review-gate/scripts/merge-guard.py")
+merge.gate.RATE_LIMIT_BACKOFF_S = 0.01
+
+
+def via_budgeted(left, argv=("gh", "api", "x")):
+    token = merge.gate._GH_DEADLINE.set(time.monotonic() + left)
+    try:
+        return merge._budgeted_run()(list(argv))
+    finally:
+        merge.gate._GH_DEADLINE.reset(token)
+
+
+def via_script(left):
+    return via_budgeted(left, ("python3", "check.py"))
+
+
+check(via_script, [LIMITED, OK], 10, 1, 1)  # a check script is never re-run
+
+for call in (via_gate, via_guard, via_budgeted):
     check(call, [LIMITED, OK], 10, 0, 2)
     check(call, [SECONDARY, OK], 10, 0, 2)
     check(call, [LIMITED, LIMITED, OK], 10, 1, 2)
