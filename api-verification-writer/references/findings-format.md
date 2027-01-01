@@ -6,6 +6,7 @@ Scanner kinds (from `scan-api-surfaces.py`):
 |---|---|---|
 | `undocumented-route` | in code, not in spec | add to spec or confirm internal |
 | `spec-without-route` | in spec, scan found no route (scan is heuristic) | verify, then fix spec or code |
+| `unparsed-route-call` | a route-looking call the scan could not read (`id` is `file:line`) | open the line; document the route by hand, or confirm it is not one; then add an `// api-scan-ignore` comment on that line (the scan then takes no route from it) |
 | `spec-missing` | code routes exist but no spec operations were found | export or point at the spec |
 | `spec-code-mismatch` | no code route matches any spec operation | fix the spec, the `--prefix`, or the code |
 | `no-security-declared` | no operation or global `security` | a human states public or protected |
