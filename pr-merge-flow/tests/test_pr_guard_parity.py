@@ -23,8 +23,13 @@ REPO = SKILL.parent
 TMP = os.path.realpath(tempfile.gettempdir())
 M = "@" + "codex"
 
+# Delete this entry, the waiver_expired stub in stubbed() and the *_baseline_waiver_args catch-all in its not_green stub
+# in the first pr-merge-flow release after 1.12.0: that release's baseline is 1.12.0, which has none of them.
 # (cmd, cwd) pairs whose block the head may drop, cwd "<tmp>" for a test's temp dir. Each: reason, approval.
-ALLOWED_FLIPS = {}
+ALLOWED_FLIPS = {
+    ("gh pr merge 5 --squash --match-head-commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n# not-green-ok: doctor-only aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n# not-green-ok: ask#463 8013193245 8016600761 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "/r"):
+        ("1.12.0 retires the override markers: two conflicting markers were ambiguous, now both are plain comments and an all-green merge passes (red checks still block)", "claude-skills#270"),
+}
 
 GUARD_FUNCS = ("check", "sync_calls", "merge_calls", "draft_violation", "comment_posts", "codex_mention_post",
                "body_file_block", "polls", "runs_async", "segments", "pr_create_dirs", "walk", "shell_comments",
@@ -65,8 +70,10 @@ def load(name, path):
 
 def stubbed(name, path, cfg):
     m = load(name, path)
+    if hasattr(m, "waiver_expired"):  # parity must not depend on today's date: the baseline's waiver expires 2027-01-01
+        m.waiver_expired = lambda today=None: False
     m.pr_state = lambda d, b=cfg["base"]: (b, "CLEAN")
-    def not_green(ref, repo="", cwd=None, notes=None, seen=None, waive=None, admin=False, doctor=None):
+    def not_green(ref, repo="", cwd=None, notes=None, seen=None, *_baseline_waiver_args, **_baseline_waiver_kw):  # the baseline still passes waive/admin/doctor
         if seen is not None:  # as the real one: the view and head that stale_guard reads next
             seen.update(view={"baseRefName": cfg["base"], "number": 5}, head=None)
         return "" if cfg["green"] else "red"

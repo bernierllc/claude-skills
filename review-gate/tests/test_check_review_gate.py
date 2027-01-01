@@ -2345,7 +2345,7 @@ if "node(id" in q:
     print(json.dumps({"data": {"node": {"comments": page(pages, i)}}})); sys.exit(0)
 m = re.search(r"pullRequest\(number:\$number\) \{\s*(\w+)\(first", q)
 if not m:  # the combined query: the PR's scalars and page 1 of every connection it names
-    for needle in ("labels(first: 50)", "reviews(first: 50)", "comments(first: 50)", "reviewThreads(first: 50)",
+    for needle in ("labels(first: 50)", "reviews(first: 50)", "\n      comments(first: 50)", "reviewThreads(first: 50)",
                    "commit { oid }", "authorAssociation", "headRefOid"):
         assert needle in q, "combined query lost " + needle
     out = dict(fx["pr"])

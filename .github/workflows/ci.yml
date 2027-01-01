@@ -112,6 +112,9 @@ jobs:
       - name: pr-merge-flow vendored freshness helper runs
         run: python3 pr-merge-flow/tests/test_vendored_freshness.py
 
+      - name: pr-merge-flow guard test runs without SKILL.md beside it
+        run: python3 pr-merge-flow/tests/test_runs_without_skill_md.py
+
       - name: pr-merge-flow guard parity with the previous release
         # Fails when a command the last released guard blocked is now allowed (plans/pr-guard-shell-parsing-design.md).
         run: python3 pr-merge-flow/tests/test_pr_guard_parity.py

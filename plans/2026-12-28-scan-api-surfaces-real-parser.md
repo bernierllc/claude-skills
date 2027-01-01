@@ -36,6 +36,9 @@ Not reported as a finding:
 - If the lexer is misled on a line, an `api-scan-ignore` comment there may not be read, so the finding stays.
 - The lexer is quadratic on repeated `/[/*]/` lines (measured in review: 0.2 s at 46 KB, 3.3 s at 184 KB).
 - It is also quadratic on unclosed objects, such as repeated `app.route({` lines (measured in review: 0.7 s at 36 KB, 11.4 s at 144 KB).
+- The two figures above are from earlier rounds and are superseded as worst cases: the project manager's third review round on c4f5cc2 measured 13 s to 69 s on pathological inputs. The input shapes and sizes of that round are not recorded here, so re-measure before quoting them. Ordinary code is linear (0.71 s at 4,000 routes, 6.72 s at 64,000).
+- A mismatched-quote path is truncated (the express route pattern, already on main before PR 253). It happens only when a comma, a closing parenthesis or a type cast follows the stray quote; the route is then recorded with a shortened path.
+- A `with` block or a unicode-escaped parameter name (`function f(\u0050)`) can rebind the name of the path constant, so `app.get(P, h)` is recorded with the wrong path and no finding. A unicode escape in the receiver or method (`\u0061pp.get`, `app.g\u0065t`) is not decoded, so that route is missed.
 - The scanner tests are not run in CI (step 4 above).
 
 Patching stops here: after three review rounds on the token reader, a later finding that is not a crash or a silent drop on ordinary code is listed above and left to the parser.
