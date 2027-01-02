@@ -298,7 +298,7 @@ def test_the_review_repros_are_refused_by_a_full_install(tmp_path, cmd):
     assert _hook(_install(tmp_path), cmd).returncode == 2
 
 
-@pytest.mark.parametrize("damage", ["missing", "empty", "truncated", "unreadable"])
+@pytest.mark.parametrize("damage", ["missing", "empty", "truncated", "unreadable", "one byte changed"])
 @pytest.mark.parametrize("name", ["parable.py", "gh_api_write_guard_v110.py"])
 def test_a_broken_file_beside_the_hook_refuses_every_command(tmp_path, name, damage):
     copy, path = _install(tmp_path), tmp_path / name
@@ -310,10 +310,31 @@ def test_a_broken_file_beside_the_hook_refuses_every_command(tmp_path, name, dam
             pytest.skip("this user reads any file")
     else:
         data = path.read_bytes()
-        path.write_bytes(b"" if damage == "empty" else data[:data.rindex(b"\ndef ")])  # still valid Python
+        cut = data[:data.rindex(b"\ndef ")]  # still valid Python
+        path.write_bytes({"empty": b"", "truncated": cut, "one byte changed": data[:-1] + b" "}[damage])
     for cmd in (REPRO_A, REPRO_B, "g''h api -X DELETE repos/o/r/rulesets/1", "ls"):
         run = _hook(copy, cmd)
         assert run.returncode == 2 and "could not be loaded" in run.stderr, (cmd, run.stderr)
+
+
+TEXT_ONLY = "gh issue comment 1 --body 'gh repo edit --default-branch dev'"
+
+
+@pytest.mark.parametrize("cmd", [
+    f"((count++)); {TEXT_ONLY}", f"((i=0)) && {TEXT_ONLY}", f"for ((i=0;i<3;i++)); do :; done; {TEXT_ONLY}",
+    f"echo $((1+2)); {TEXT_ONLY}", "$((1+2))", "((i=0))", "for ((i=0;i<3;i++)); do :; done",
+])
+def test_arithmetic_is_not_a_function_definition(cmd):
+    run = _hook(HOOK, cmd)
+    assert run.returncode == 0, run.stderr
+
+
+@pytest.mark.parametrize("cmd", [
+    REPRO_A, REPRO_B, "g''h api -X DELETE repos/o/r/rulesets/1", "g''h repo edit --default-branch dev",
+])
+def test_arithmetic_around_a_write_does_not_hide_it(cmd):
+    for line in (f"((n++)); {cmd}", f"{cmd}\n((n++))", f"for ((i=0;i<1;i++)); do :; done; {cmd}"):
+        assert _hook(HOOK, line).returncode == 2, line
 
 
 @pytest.mark.parametrize("cmd", ["ls <#x", "echo a >#o", "[[ a <#b ]]"])

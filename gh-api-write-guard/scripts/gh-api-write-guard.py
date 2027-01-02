@@ -345,7 +345,7 @@ def _emit(node, out, subs):
         ops(")")
     elif kind == "arith-cmd":
         _arithmetic(node.raw_content)
-        ops("()")
+        ops(";")  # only a command boundary: `(` `)` side by side reads as a function definition
     elif kind not in ("empty", "comment"):
         raise Unparsed(f"unhandled shell construct {kind}")
     for r in getattr(node, "redirects", None) or []:
