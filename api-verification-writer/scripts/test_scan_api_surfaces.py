@@ -652,6 +652,46 @@ def test_exclude_does_not_flag_a_documented_pair_and_next_reexports_are_one_rout
         assert code == 2 and [sorted(f["files"]) for f in out["findings"]] == [["src/a.ts", "src/b.ts", "src/c.ts"]], out
 
 
+def test_exclude_pairs_one_router_per_excluded_operation_and_keeps_group_identity():
+    three = {n: "router.get('/items', h)\n" for n in ("a.ts", "b.ts", "c.ts")}
+    with tempfile.TemporaryDirectory() as d:  # the only operation is excluded: one finding naming all three routers, not two with one id
+        _mounted(Path(d), {"/v1/hello/b/items": {"get": {}}}, three)
+        code, out = scan(Path(d), "--exclude", "/v1/hello/b", "--fail-on-findings")
+        assert code == 2 and [(f["id"], sorted(f["files"])) for f in out["findings"]] == [("GET /items", ["src/a.ts", "src/b.ts", "src/c.ts"])], out
+    with tempfile.TemporaryDirectory() as d:  # one router and one excluded operation: the router belongs to it, nothing to report
+        _mounted(Path(d), {"/v1/hello/b/items": {"get": {}}}, {"a.ts": "router.get('/items', h)\n"})
+        code, out = scan(Path(d), "--exclude", "/v1/hello/b", "--fail-on-findings")
+        assert code == 0 and out["findings"] == [], out
+    with tempfile.TemporaryDirectory() as d:  # excluding the full operation path pairs one router with it; the other is still reported
+        _mounted(Path(d), {"/v1/hello/b/items": {"get": {}}, "/health": {"get": {}}},
+                 {"a.ts": "router.get('/items', h)\n", "z.ts": "router.get('/items', h)\n", "h.ts": "app.get('/health', h)\n"})
+        code, out = scan(Path(d), "--exclude", "/v1/hello/b/items", "--fail-on-findings")
+        assert code == 2 and [(f["kind"], f["id"]) for f in out["findings"]] == [("undocumented-route", "GET /items")] and len(out["code_routes"]) == 2, out
+    with tempfile.TemporaryDirectory() as d:  # an exact excluded handler owns its operation: the operation cannot also hide an unrelated router
+        _mounted(Path(d), {"/v1/private/items": {"get": {}}, "/health": {"get": {}}},
+                 {"p.ts": "app.get('/v1/private/items', h)\n", "r.ts": "router.get('/items', h)\n", "h.ts": "app.get('/health', h)\n"})
+        code, out = scan(Path(d), "--exclude", "/v1/private", "--fail-on-findings")
+        assert code == 2 and [(f["kind"], f["id"], f["file"]) for f in out["findings"]] == [("undocumented-route", "GET /items", "src/r.ts")], out
+    with tempfile.TemporaryDirectory() as d:  # the mismatch heuristic still wins when no route matches a kept operation (it suppresses per-route drift by design, and the scan still fails)
+        _mounted(Path(d), {"/v1/private/items": {"get": {}}, "/health": {"get": {}}},
+                 {"a.ts": "router.get('/items', h)\n", "b.ts": "router.get('/items', h)\n"})
+        code, out = scan(Path(d), "--exclude", "/v1/private", "--fail-on-findings")
+        assert code == 2 and [f["kind"] for f in out["findings"]] == ["spec-code-mismatch"], out
+    with tempfile.TemporaryDirectory() as d:  # the legacy mount filter still drops a router no operation reaches: /mcp for --exclude /api/v1/mcp
+        _mounted(Path(d), {"/ok": {"get": {}}}, {"m.ts": "router.post('/mcp', h)\n", "o.ts": "router.get('/ok', h)\n"})
+        code, out = scan(Path(d), "--exclude", "/api/v1/mcp", "--fail-on-findings")
+        assert code == 0 and [r["path"] for r in out["code_routes"]] == ["/ok"], out
+    src = {"a.ts": "router.get('/items/:slug', h)\n", "b.ts": "router.get('/items/:id', h)\n", "h.ts": "app.get('/health', h)\n"}
+    shape = lambda out: [(f["id"], f["files"]) for f in out["findings"]]
+    with tempfile.TemporaryDirectory() as d:  # exclusion must not change a group's id or file order
+        _mounted(Path(d), {"/v1/private/items/{id}": {"get": {}}, "/health": {"get": {}}}, src)
+        excluded_shape = shape(scan(Path(d), "--exclude", "/v1/private/items")[1])
+    with tempfile.TemporaryDirectory() as d:
+        _mounted(Path(d), {"/health": {"get": {}}}, src)
+        plain_shape = shape(scan(Path(d))[1])
+    assert excluded_shape == plain_shape and len(plain_shape) == 1 and plain_shape[0][1] == ["src/a.ts", "src/b.ts"], (excluded_shape, plain_shape)
+
+
 def test_shared_path_without_an_operation_is_one_finding_and_parameter_names_do_not_split_a_route():
     with tempfile.TemporaryDirectory() as d:  # two routers share /items, no operation ends with it: one finding, not two with one id
         res = _mounted(Path(d), {"/ok": {"get": {}}}, {"a.ts": "router.get('/items', h)\n", "b.ts": "router.get('/items', h)\n",

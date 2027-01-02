@@ -654,7 +654,14 @@ def drift(spec_ops: list[dict], code_routes: list[dict], findings: list[dict], h
                                    "Pass the real spec via --openapi <file|url> and/or scope with --prefix. Per-route drift suppressed."})
         return
     documented, _, unresolved = match_routes(spec_ops, code_routes)
-    reached = {i for idx, _ in unresolved for i in idx}  # routes whose path some operation ends with
+    report_undocumented(code_routes, documented, {i for idx, _ in unresolved for i in idx}, held, findings)  # reached: routes whose path some operation ends with
+    for o in spec_ops:
+        if not any(o["method"] == r["method"] and same_route(o["path"], r["path"]) for r in code_routes):
+            findings.append({"kind": "spec-without-route", "id": f"{o['method']} {o['path']}",
+                             "detail": "in the spec but no matching route found by the code scan (the scan is heuristic; verify)"})
+
+
+def report_undocumented(code_routes: list[dict], documented: set[int], reached: set[int], held: list[dict], findings: list[dict]) -> None:
     by_path: dict[tuple[str, str], list[int]] = {}
     for i, r in enumerate(code_routes):
         by_path.setdefault((r["method"], canon(r["path"])), []).append(i)
@@ -664,8 +671,9 @@ def drift(spec_ops: list[dict], code_routes: list[dict], findings: list[dict], h
         # routers sharing a path are one finding: the scan cannot say which of them lacks documentation. `held`
         # routes were paired with an excluded operation, so they are members of the group and count as covered.
         members = [code_routes[i] for i in idx] + [r for r in held if (r["method"], canon(r["path"])) == key]
-        files = [m["file"] for m in members]
-        first, covered = code_routes[idx[0]], len(members) - sum(1 for i in idx if i not in documented)
+        covered = len(members) - sum(1 for i in idx if i not in documented)
+        members.sort(key=lambda m: (m["file"], m["path"]))  # one order and one id however --exclude split the group
+        files, first = [m["file"] for m in members], members[0]
         if len(members) == 1 and idx[0] not in reached:
             findings.append({"kind": "undocumented-route", "id": f"{first['method']} {first['path']}", "file": first["file"],
                              "detail": "route exists in code but not in the OpenAPI spec"})
@@ -677,10 +685,6 @@ def drift(spec_ops: list[dict], code_routes: list[dict], findings: list[dict], h
                          "detail": f"{why}; mount prefixes are not resolved, so the scan cannot tell which router is undocumented. "
                                    "Document every mount path in the spec, or mark an internal router's route line with an "
                                    "`// api-scan-ignore` comment"})
-    for o in spec_ops:
-        if not any(o["method"] == r["method"] and same_route(o["path"], r["path"]) for r in code_routes):
-            findings.append({"kind": "spec-without-route", "id": f"{o['method']} {o['path']}",
-                             "detail": "in the spec but no matching route found by the code scan (the scan is heuristic; verify)"})
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -719,7 +723,6 @@ def main(argv: list[str] | None = None) -> int:
     nested: list[str] = []
     code_routes = [] if args.no_code_scan else scan_code(root, nested, findings)
     excluded = lambda path: any(path == e.rstrip("/") or path.startswith(e.rstrip("/") + "/") for e in args.exclude)
-    code_routes = [r for r in code_routes if not excluded(r["path"])]
     if args.prefix:
         under = lambda path: any(path == p.rstrip("/") or path.startswith(p.rstrip("/") + "/") for p in args.prefix)
         had_spec = bool(spec_ops)
@@ -734,16 +737,19 @@ def main(argv: list[str] | None = None) -> int:
     # a route paired with an excluded operation belongs to that operation: one route per excluded operation, so an
     # extra router that merely ends the same way stays and is reported. Drift and the exclusion read the same pairing.
     literal = lambda path: any(seg and not seg.startswith("{") for seg in path.split("/"))  # a bare /{id} suffix-matches nearly anything
+    # code routes whose own path is excluded take part in the pairing (an exact handler owns its operation, so the
+    # operation cannot also swallow an unrelated router that ends the same way) and are dropped after it
     _, owner, _ = match_routes(compared + excluded_ops, code_routes)
-    mount_of = lambda path: literal(path) and any(e.rstrip("/").endswith(path.rstrip("/")) for e in args.exclude)  # code mounts under a prefix the spec omits: /mcp for --exclude /api/v1/mcp
+    reaches = lambda ops, r: any(o["method"] == r["method"] and same_route(o["path"], r["path"]) for o in ops)
+    # code mounts under a prefix the spec omits (/mcp for --exclude /api/v1/mcp); only when no excluded operation
+    # reaches the route, because an operation that does has its own pairing above
+    mount_of = lambda r: literal(r["path"]) and any(e.rstrip("/").endswith(r["path"].rstrip("/")) for e in args.exclude) and not reaches(excluded_ops, r)
     paired = lambda i, r: owner.get(i, -1) >= len(compared) and literal(r["path"])
-    held = [r for i, r in enumerate(code_routes) if paired(i, r)]  # drift still lists them as members of a shared-path group
+    held = [r for i, r in enumerate(code_routes) if paired(i, r) and not excluded(r["path"])]  # drift still lists them as members of a shared-path group
     code_routes = [r for i, r in enumerate(code_routes)
-                   if not (paired(i, r)
-                           or mount_of(r["path"]) and not any(o["method"] == r["method"] and same_route(o["path"], r["path"]) for o in compared))]  # a route a kept op documents stays, even under an excluded mount
+                   if not (excluded(r["path"]) or paired(i, r) or mount_of(r) and not reaches(compared, r))]  # a route a kept op documents stays, even under an excluded mount
     if spec_ops and not compared:  # every spec operation is excluded: remaining code routes are undocumented, not "no spec"
-        findings += [{"kind": "undocumented-route", "id": f"{r['method']} {r['path']}", "file": r["file"],
-                      "detail": "route exists in code but not in the OpenAPI spec"} for r in code_routes]
+        report_undocumented(code_routes, set(), set(), held, findings)
     else:
         drift(compared, code_routes, findings, held)
     findings = [f for f in findings if f["kind"] not in ("spec-without-route", "no-security-declared") or not excluded(f["id"].split(" ", 1)[1])]
