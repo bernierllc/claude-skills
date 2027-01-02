@@ -46,6 +46,13 @@ BLOCKED = [
     f"grep '{D}' f > x.sh; sh x.sh",
     f"PATH=/tmp grep '{D}'",
     f"./grep '{D}'",
+    # round 9: `||` is a conditional list, not two pipes, so it gets no read-only exemption
+    f"grep '{D}' f || true",
+    f"grep '{D}' f || sh f",
+    # continuations inside a word
+    f"gh a\\\npi -X DELETE {R}",
+    f"gh api -X DEL\\\nETE {R}",
+    f"true |\\\n| {D}",
 ]
 
 
