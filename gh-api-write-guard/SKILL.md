@@ -6,7 +6,7 @@ version: 1.2.0
 
 # gh-api-write-guard
 
-A Claude Code `PreToolUse` hook on `Bash`, in `scripts/gh-api-write-guard.py`. Exit 2 blocks the call and stderr says why. The line is parsed by `scripts/parable.py` (the MIT-licensed [Parable](https://github.com/ldayton/Parable) shell parser, v0.1.0, unmodified apart from a licence header), which must sit beside the hook. A line the hook cannot finish judging within 7 seconds is refused, whatever it contains. `scripts/gh-api-write-guard.py --version` prints the hook version.
+A Claude Code `PreToolUse` hook on `Bash`, in `scripts/gh-api-write-guard.py`. Exit 2 blocks the call and stderr says why. The line is parsed by `scripts/parable.py` (the MIT-licensed [Parable](https://github.com/ldayton/Parable) shell parser, v0.1.0, unmodified apart from a licence header), which must sit beside the hook. `scripts/gh_api_write_guard_v110.py`, the released 1.1.0 hook byte for byte, also sits beside it: a line the new checks allow is judged again by 1.1.0, so the hook refuses whatever either refuses. That keeps 1.1.0's false positives. A line the hook cannot finish judging within 7 seconds is refused, whatever it contains. `scripts/gh-api-write-guard.py --version` prints the hook version.
 
 ## What it refuses
 
@@ -79,7 +79,7 @@ doppler run --only-secrets GH_TOKEN -p <project> -c <config> -- gh api -X POST r
 
 ## Wiring it
 
-Copy both `scripts/gh-api-write-guard.py` and `scripts/parable.py` into the same owner-only directory, such as `~/.claude/hooks/` (no group or other write on either file; the hook mode 0755), then wire it by hand into the user settings (upgrading from 1.1.0 or earlier: copy `parable.py` first and the hook second, because the new hook without the parser refuses every protected-looking command, including the `cp` that would add it), `~/.claude/settings.json`, as a user-scope hook:
+Copy all three of `scripts/gh-api-write-guard.py`, `scripts/parable.py` and `scripts/gh_api_write_guard_v110.py` into the same owner-only directory, such as `~/.claude/hooks/` (no group or other write on any of them; the hook mode 0755), then wire it by hand into the user settings (upgrading from 1.1.0 or earlier: copy `parable.py` and `gh_api_write_guard_v110.py` first and the hook last, because the new hook without them refuses every protected-looking command, including the `cp` that would add them), `~/.claude/settings.json`, as a user-scope hook:
 
 ```
 {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/gh-api-write-guard.py", "timeout": 10}]}]}}
@@ -87,7 +87,7 @@ Copy both `scripts/gh-api-write-guard.py` and `scripts/parable.py` into the same
 
 AEC users: the hand-installed user hooks guide in the AEC documentation (file `hand-installed-user-hooks.md`) describes hand-installing a user-scope hook. Then run the installer above if you want the one allowed create. The running version is what the hand-wired command itself reports: run the exact command the user settings call, with `--version`. A manifest or a skill directory is not evidence.
 
-To uninstall the hook, delete its `PreToolUse` entry from the user settings first, then delete `gh-api-write-guard.py` and `parable.py` from the hooks directory. That order matters: a settings entry pointing at a missing script makes `python3` exit 2, which blocks every Bash call. `install_config.py --remove` only turns ruleset creation off and leaves the hook running.
+To uninstall the hook, delete its `PreToolUse` entry from the user settings first, then delete `gh-api-write-guard.py`, `parable.py` and `gh_api_write_guard_v110.py` from the hooks directory. That order matters: a settings entry pointing at a missing script makes `python3` exit 2, which blocks every Bash call. `install_config.py --remove` only turns ruleset creation off and leaves the hook running.
 
 A machine counts as rolled out only when all hold: the settings' own command answers `--version` with the new hook version, the user settings call the installed copy, the installation file has all five values, and a create in the exact shape above, with a real open ask, is allowed.
 

@@ -123,14 +123,19 @@ class Unparsed(ValueError):
 _parable = None
 
 
+def _load(name, filename):
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _parser_module():
     """The vendored parser beside this file. A missing copy raises out of main(), which refuses protected-looking lines."""
     global _parable
     if _parable is None:
-        path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "parable.py")
-        spec = importlib.util.spec_from_file_location("gh_guard_parable", path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = _load("gh_guard_parable", "parable.py")
         _mark_closed_heredocs(module.Parser)
         _parable = module
     return _parable
@@ -912,7 +917,7 @@ def _only_create_args(args):
     return len(args) == 5 and args[0] == "-X" and args[1] == "POST" and not args[2].startswith("-") and args[3] == "--input"
 
 
-def create_refusal(words, i, method, path, body, uncertain, args, marker, depth, single):
+def _create_refusal(words, i, method, path, body, uncertain, args, marker, depth, single):
     """None when this is the one allowed create, else the reason it is refused."""
     if method != "POST":
         return "an existing ruleset cannot be changed or removed by an agent"
@@ -969,6 +974,22 @@ def create_refusal(words, i, method, path, body, uncertain, args, marker, depth,
     return None if ok else why
 
 
+_asked = {}
+
+
+def create_refusal(words, i, method, path, body, uncertain, args, marker, depth, single):
+    """_create_refusal, once per call: the 1.1.0 floor reads the same create, and the ask and authority checks
+    must run once. Its authority code is the same as 1.1.0's."""
+    def seen(ws):
+        return [(str(w), getattr(w, "dynamic", False), getattr(w, "split", False)) for w in ws]
+
+    key = repr((seen(words), i, method, path, [(f, str(v)) for f, v in body], uncertain, seen(args), str(marker),
+                depth, single))
+    if key not in _asked:
+        _asked[key] = _create_refusal(words, i, method, path, body, uncertain, args, marker, depth, single)
+    return _asked[key]
+
+
 # ---- the guard -----------------------------------------------------------------------------------------------------
 
 def _flat(s):
@@ -995,10 +1016,33 @@ def _only_readers(cmds, subs, cmd):
 def violations(cmd, depth=0, defined=False, env=None):
     if depth == 0:
         _capped.clear()
-    found = _violations(cmd, depth, defined, env)
+        _asked.clear()
+    try:
+        found = _violations(cmd, depth, defined, env)
+    except Exception:  # 1.1.0 may still refuse a line this version crashes on
+        found = _floor(cmd) if depth == 0 else []
+        if not found:
+            raise
     if depth == 0 and _capped and GH_HINT.search(cmd):
         found.append("this line's variables are too many or too long to expand in full; write the literal command")
+    if depth == 0 and not found:
+        found = _floor(cmd)
     return found
+
+
+_v110 = None
+
+
+def _floor(cmd):
+    """What 1.1.0 refuses stays refused. Its lexer and Parable misread different lines, and every attempt to
+    match one to the other left shapes that newly passed, so 1.1.0 (byte for byte, beside this file) also judges."""
+    global _v110
+    if _v110 is None:
+        _v110 = _load("gh_guard_v110", "gh_api_write_guard_v110.py")
+    _v110.CWD = CWD
+    _v110.create_refusal = create_refusal
+    _v110._used_markers, _v110._started = set(), _started  # one line, one time budget
+    return _v110.violations(cmd)
 
 
 def _violations(cmd, depth, defined, env):

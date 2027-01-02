@@ -34,6 +34,10 @@ All need only one command line.
 - A `curl` or `wget` URL the hook cannot see: `curl -X DELETE "$BASE/r"`, a computed last segment on a host that does not name `github`, a host only in `Host:`, `--resolve` or `--connect-to`, an Enterprise host without `github` in its name, `--url @file`, `wget -i`, `curl -K`.
 - GraphQL mutations outside branch protection, rulesets and environments (finding 12), and other clients or scripts.
 
+## 1.2.0 keeps 1.1.0's checks as a floor
+
+Reviews of the real-parser change kept finding lines 1.2.0 allowed, 1.1.0 refused and bash runs. 1.2.0 therefore ships the 1.1.0 hook as `scripts/gh_api_write_guard_v110.py` and refuses whatever either refuses. The hand-written lexer is not removed, and its false positives remain. Removing the floor loosens the guard, so it needs its own approval and evidence that the parser path alone refuses everything bash runs that 1.1.0 refused. Owner: claude-skills project manager.
+
 ## Also open in 1.2.0: unquoted heredoc bodies
 
 Both pass 1.1.0 and 1.2.0, and bash 3.2.57 and 5 both run the command (probed on 2027-01-01 with a stub `gh`).

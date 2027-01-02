@@ -197,6 +197,51 @@ def test_the_whole_vendored_parser_file_is_pinned():
     assert hashlib.sha256(data).hexdigest() == "cf768550f4e60afe94a5dd19cb7f2005ed22bf7fa071c58f4cfe5bb1ab85051e"
 
 
+# Review of 9b5238c: the real parser allowed lines 1.1.0 refused and bash runs. 1.1.0's checks are now a floor
+# under the parser; these generate the reported families so the class is pinned, not two lines.
+PAYLOADS = [
+    "gh repo edit --default-branch dev",
+    "gh alias set x 'repo edit'",
+    "bash -c 'gh repo edit --default-branch dev'",
+    f"curl -X DELETE https://ghes.example.com/api/v3/{R}",
+    f"wget --method=DELETE https://ghes.example.com/api/v3/{R}",
+]
+OPENERS = ["<<E", "<<-E", "<< E", "<<\\E", "<<'E'", '<<\\"E\\"', "<<E''", "<<-'E'"]
+MULTILINE = ["$(\n)", "$(\n:)", "$(:\n)", "$(echo\n)", "x$(\n)y"]
+WRAPPERS = ["x=`{}`", 'echo \\"`{}`\\"', "x=$(echo `{}`)", "x=`echo $({})`"]
+SPLIT_WRAPPERS = ["x=$({})", "! x=$({})", "cat >({})", "$({{ {}; }})", "$(if :; then {}\nfi)", "$(for i in 1; do {}\ndone)"]
+
+
+def _heredoc_families():
+    for wrapper in WRAPPERS:
+        for opener in OPENERS:
+            for h in MULTILINE:
+                for payload in PAYLOADS:
+                    yield wrapper.format(f"cat {opener} {h}\nE\n{payload}")
+    for wrapper in SPLIT_WRAPPERS:
+        yield wrapper.format("cat <<E\nE\\\n\n") + "\ncat <<E\n$(gh repo edit --default-branch dev)\nE"
+
+
+def test_no_generated_heredoc_shape_that_1_1_0_refuses_is_allowed():
+    import gh_guard_floor_oracle as old
+    lines = list(_heredoc_families())
+    refused = [c for c in lines if old.refuses(c)]
+    assert len(refused) > len(lines) // 2  # the generator must keep exercising refused shapes
+    assert [c for c in refused if not check(c)] == []
+
+
+def test_the_floor_is_the_released_1_1_0_script_unchanged():
+    data = (Path(HOOK).parent / "gh_api_write_guard_v110.py").read_bytes()
+    assert hashlib.sha256(data).hexdigest() == "2abbdb0fd22d0d51e3c535cd963051e49e31f87ecd8e34d0a74e486854328fac"
+
+
+def test_a_copy_without_the_floor_script_fails_closed(tmp_path):
+    copy = shutil.copy(HOOK, tmp_path)
+    shutil.copy(os.path.join(os.path.dirname(HOOK), "parable.py"), tmp_path)
+    assert _hook(copy, D).returncode == 2
+    assert _hook(copy, "gh api user").returncode == 2  # allowed by the parser, so the missing floor is what refuses
+
+
 @pytest.mark.parametrize("cmd", ALLOWED)
 def test_allowed(cmd):
     assert not check(cmd), cmd
@@ -220,7 +265,8 @@ def test_version_agrees_with_skill_and_manifest():
 
 def test_copy_installed_as_documented_behaves_like_the_source(tmp_path):
     copy = shutil.copy(HOOK, tmp_path)
-    shutil.copy(os.path.join(os.path.dirname(HOOK), "parable.py"), tmp_path)
+    for name in ("parable.py", "gh_api_write_guard_v110.py"):
+        shutil.copy(os.path.join(os.path.dirname(HOOK), name), tmp_path)
     run = _hook(copy, D)
     assert run.returncode == 2 and "ruleset" in run.stderr and _version(copy) == _version(HOOK)
     assert _hook(copy, "ls").returncode == 0
