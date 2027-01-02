@@ -4,7 +4,7 @@ Scanner kinds (from `scan-api-surfaces.py`):
 
 | kind | meaning | action |
 |---|---|---|
-| `undocumented-route` | in code, not in spec; or its router-relative path matches a spec operation another route already holds (two routers both say `/items`, one mount documented) | add to spec (use the route's own mount path) or confirm internal |
+| `undocumented-route` | in code, not in spec; or several routers share one router-relative path (`/items`) and the spec documents fewer mounts than there are routers. The finding lists every such file in `files`: the scan does not resolve mounts, so it cannot tell which router lacks documentation | add each router's own mount path to the spec, or mark an internal router with `// api-scan-ignore` |
 | `spec-without-route` | in spec, scan found no route (scan is heuristic) | verify, then fix spec or code |
 | `unparsed-route-call` | a route-looking call the scan could not read (`id` is `file:line`) | open the line; document the route by hand, or confirm it is not one; then add an `// api-scan-ignore` comment on that line (the scan then takes no route from it) |
 | `spec-missing` | code routes exist but no spec operations were found | export or point at the spec |

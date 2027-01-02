@@ -607,7 +607,9 @@ def test_two_routers_sharing_a_relative_path_are_both_inventoried_and_the_undocu
     with tempfile.TemporaryDirectory() as d:
         res = _mounted(Path(d), {"/v1/hello/a/items": {"get": {}}}, both)
         assert sorted(r["file"] for r in res["code_routes"]) == ["src/a.ts", "src/b.ts"], res["code_routes"]
-        assert [(f["kind"], f["id"], f["file"]) for f in res["findings"]] == [("undocumented-route", "GET /items", "src/b.ts")]
+        # one grouped finding naming every router that shares the path: the scan cannot tell which mount is undocumented
+        assert [(f["kind"], f["id"], f["files"]) for f in res["findings"]] == [("undocumented-route", "GET /items", ["src/a.ts", "src/b.ts"])]
+        assert "api-scan-ignore" in res["findings"][0]["detail"] and "--exclude" not in res["findings"][0]["detail"]
     with tempfile.TemporaryDirectory() as d:  # fully documented pair is clean, whichever order the spec lists it
         for paths in ({"/v1/hello/a/items": {"get": {}}, "/v1/hello/b/items": {"get": {}}},
                       {"/v1/hello/b/items": {"get": {}}, "/v1/hello/a/items": {"get": {}}}):
@@ -615,7 +617,48 @@ def test_two_routers_sharing_a_relative_path_are_both_inventoried_and_the_undocu
     with tempfile.TemporaryDirectory() as d:  # a third router with nothing documented is still drift
         res = _mounted(Path(d), {"/v1/hello/a/items": {"get": {}}, "/v1/hello/b/items": {"get": {}}},
                        {**both, "c.ts": "router.get('/items', h)\n"})
-        assert [(f["kind"], f["file"]) for f in res["findings"]] == [("undocumented-route", "src/c.ts")]
+        assert [(f["kind"], f["files"]) for f in res["findings"]] == [("undocumented-route", ["src/a.ts", "src/b.ts", "src/c.ts"])]
+    with tempfile.TemporaryDirectory() as d:  # file order must not decide which router is blamed: swapping the names gives the same finding
+        res = _mounted(Path(d), {"/v1/hello/a/items": {"get": {}}}, {"a.ts": "router.get('/items', h)\n", "0.ts": "router.get('/items', h)\n"})
+        assert [f["files"] for f in res["findings"]] == [["src/0.ts", "src/a.ts"]]
+
+
+def test_duplicate_spec_entries_do_not_fill_two_slots():
+    """The same endpoint in openapi.json and swagger.json is one operation, so it documents one router, not two."""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "swagger.json").write_text(json.dumps({"security": [{"k": []}], "paths": {"/v1/hello/a/items": {"get": {}}}}))
+        res = _mounted(root, {"/v1/hello/a/items": {"get": {}}}, {"a.ts": "router.get('/items', h)\n", "b.ts": "router.get('/items', h)\n"})
+        assert [f["kind"] for f in res["findings"]] == ["undocumented-route"], res["findings"]
+
+
+def test_exclude_does_not_flag_a_documented_pair_and_next_reexports_are_one_route():
+    both = {"a.ts": "router.get('/items', h)\n", "b.ts": "router.get('/items', h)\n"}
+    paths = {"/v1/hello/a/items": {"get": {}}, "/v1/hello/b/items": {"get": {}}}
+    with tempfile.TemporaryDirectory() as d:  # both mounts documented and one excluded: the excluded one's route leaves, the scan is clean
+        res = _mounted(Path(d), paths, both)
+        code, out = scan(Path(d), "--exclude", "/v1/hello/b")
+        assert code == 0 and out["findings"] == [] and len(out["code_routes"]) == 1, out
+    with tempfile.TemporaryDirectory() as d:  # the same Next path from two files (a re-export) is one route, so one operation covers it
+        root = Path(d)
+        (root / "openapi.json").write_text(json.dumps({"security": [{"k": []}], "paths": {"/api/items": {"get": {}}}}))
+        for rel in ("app/api/items/route.ts", "src/app/api/items/route.ts"):
+            (root / rel).parent.mkdir(parents=True)
+            (root / rel).write_text("export async function GET() {}\n")
+        out = scan(root)[1]
+        assert out["findings"] == [] and len(out["code_routes"]) == 1, out
+
+
+def test_match_routes_is_iterative_and_fast_at_scale():
+    import time
+    n = 2000
+    spec = [{"method": "GET", "path": f"/v1/m{i}/items"} for i in range(n)]
+    code = [{"method": "GET", "path": "/items", "file": f"f{i}.ts"} for i in range(n)]
+    start = time.monotonic()
+    documented, _, unresolved = sas.match_routes(spec, code)
+    assert len(documented) == n and unresolved == [] and time.monotonic() - start < 5
+    documented, _, unresolved = sas.match_routes(spec[:10], code)  # more routers than operations: one unresolved group
+    assert len(documented) == 10 and len(unresolved) == 1 and len(unresolved[0][0]) == n
 
 
 def test_two_routers_sibling_shapes_of_the_collapse():
@@ -628,9 +671,12 @@ def test_two_routers_sibling_shapes_of_the_collapse():
         routers = {"a.ts": "router.get('/v1/hello/a/items', h)\n", "b.ts": "router.get('/items', h)\n"}
         res = _mounted(Path(d), {"/v1/hello/a/items": {"get": {}}}, routers)
         assert [(f["kind"], f["file"]) for f in res["findings"]] == [("undocumented-route", "src/b.ts")]
-    with tempfile.TemporaryDirectory() as d:  # one matching chain: op1 fits a or b, op2 fits only a; neither route is lost
+    with tempfile.TemporaryDirectory() as d:  # /x/items and /items routers: each operation takes the longest tail it can, in either spec order
         routers = {"a.ts": "router.get('/x/items', h)\n", "b.ts": "router.get('/items', h)\n"}
-        assert _mounted(Path(d), {"/v1/x/items": {"get": {}}, "/v1/y/items": {"get": {}}}, routers)["findings"] == []
+        for paths in ({"/v1/x/items": {"get": {}}, "/v1/y/items": {"get": {}}}, {"/v1/y/items": {"get": {}}, "/v1/x/items": {"get": {}}}):
+            assert _mounted(Path(d), paths, routers)["findings"] == []
+        res = _mounted(Path(d), {"/v1/x/items": {"get": {}}}, routers)  # only one operation: the /items router is the undocumented one
+        assert [(f["id"], f["file"]) for f in res["findings"]] == [("GET /items", "src/b.ts")]
     with tempfile.TemporaryDirectory() as d:  # a repeat inside one file is one route, not two
         res = _mounted(Path(d), {"/v1/hello/a/items": {"get": {}}}, {"a.ts": "router.get('/items', h)\nrouter.get('/items', h2)\n"})
         assert res["findings"] == [] and len(res["code_routes"]) == 1
@@ -649,7 +695,7 @@ def test_one_router_mounted_twice_is_one_route_and_the_second_mount_is_a_known_b
 
 
 if __name__ == "__main__":
-    tests =[v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
         t()
     print(f"ok — {len(tests)} tests passed")
