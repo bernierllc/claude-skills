@@ -752,7 +752,13 @@ def main(argv: list[str] | None = None) -> int:
     owned_ops = [o for o in excluded_ops if (o["method"], canon(o["path"])) in own_excluded]
     covers = lambda e, p: canon(p) == canon(e.rstrip("/")) or canon(p).startswith(canon(e.rstrip("/")) + "/")
     owned_under = {e: [o for o in owned_ops if covers(e, o["path"])] for e in args.exclude}
-    tail_of = lambda e, r: canon(e.rstrip("/")).endswith(canon(r["path"].rstrip("/"))) and not reaches(owned_under[e], r)
+    owned_reach: dict[tuple[str, str, str], bool] = {}  # routers sharing a path share the answer, so it is not recomputed per router
+    def owned_reaches(e: str, r: dict) -> bool:
+        key = (e, r["method"], canon(r["path"]))
+        if key not in owned_reach:
+            owned_reach[key] = reaches(owned_under[e], r)
+        return owned_reach[key]
+    tail_of = lambda e, r: canon(e.rstrip("/")).endswith(canon(r["path"].rstrip("/"))) and not owned_reaches(e, r)
     mount_of = lambda r: literal(r["path"]) and any(tail_of(e, r) for e in args.exclude) and not reaches(pairing_ops, r)
     paired = lambda i, r: owner.get(i, -1) >= len(compared) and literal(r["path"])
     held = [r for i, r in enumerate(code_routes) if paired(i, r)]  # drift still lists them as members of a shared-path group

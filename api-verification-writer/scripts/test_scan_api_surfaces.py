@@ -782,9 +782,17 @@ def test_exclude_scales_linearly_with_the_number_of_excluded_operations():
     import time
     with tempfile.TemporaryDirectory() as d:  # 15000 excluded operations took 7 s when ownership was a list scan per operation
         _mounted(Path(d), {f"/private/r{i}": {"get": {}} for i in range(15000)}, {"h.ts": "app.get('/x', h)\n"})
-        start = time.monotonic()
+        start = time.process_time()
         scan(Path(d), "--exclude", "/private", "--no-code-scan")
-        assert time.monotonic() - start < 3, time.monotonic() - start
+        assert time.process_time() - start < 3, time.process_time() - start
+    n = 6000  # exact handlers owning every excluded operation, plus many routers sharing one path: no router x operation scan
+    with tempfile.TemporaryDirectory() as d:
+        files = {f"e{i}.ts": f"app.get('/private/items/r{i}', h)\n" for i in range(n)}
+        files.update({f"s{i}.ts": "router.get('/items', h)\n" for i in range(n)})
+        _mounted(Path(d), {f"/private/items/r{i}": {"get": {}} for i in range(n)}, files)
+        start = time.process_time()
+        scan(Path(d), "--exclude", "/private/items")
+        assert time.process_time() - start < 5, time.process_time() - start
 
 
 def test_two_routers_sibling_shapes_of_the_collapse():
