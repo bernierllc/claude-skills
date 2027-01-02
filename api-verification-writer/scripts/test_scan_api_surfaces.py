@@ -730,6 +730,15 @@ def test_one_router_mounted_twice_is_one_route_and_the_second_mount_is_a_known_b
         assert res["findings"] == [] and len(res["code_routes"]) == 1
 
 
+def test_exclude_does_not_hide_a_router_that_a_kept_operation_only_suffix_matches_when_another_route_holds_it_exactly():
+    # known limit (mounts are not resolved): `/mcp` is the router excluded at /internal/mcp, but the scan only sees it as the tail of the kept
+    # operation /public/mcp, which the exact app-level route holds. origin/main reports nothing here because one operation documents both routes.
+    with tempfile.TemporaryDirectory() as d:
+        res = _mounted(Path(d), {"/public/mcp": {"get": {}}}, {"pub.ts": "app.get('/public/mcp', h)\n", "internal.ts": "router.get('/mcp', h)\n"},
+                       "--exclude", "/internal/mcp")
+        assert [(f["kind"], f["id"]) for f in res["findings"]] == [("undocumented-route", "GET /mcp")], res["findings"]
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

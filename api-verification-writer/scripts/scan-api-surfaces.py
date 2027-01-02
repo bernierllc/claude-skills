@@ -608,20 +608,6 @@ def same_route(spec_path: str, code_path: str) -> bool:
     return _tails(canon(spec_path), canon(code_path))
 
 
-def reacher(ops: list[dict]):
-    """A `reaches(route)` for a fixed operation list: does any operation have the route's method and end with its
-    path. Routers sharing a path share one answer, so each distinct (method, path) scans the operations once."""
-    canon_ops = [(o["method"], canon(o["path"])) for o in ops]
-    memo: dict[tuple[str, str], bool] = {}
-
-    def reaches(r: dict) -> bool:
-        key = (r["method"], canon(r["path"]))
-        if key not in memo:
-            memo[key] = any(m == key[0] and _tails(p, key[1]) for m, p in canon_ops)
-        return memo[key]
-    return reaches
-
-
 def match_routes(spec_ops: list[dict], code_routes: list[dict]) -> tuple[set[int], dict[int, int], list[tuple[list[int], int]]]:
     """Pair spec operations with code routes. Returns (documented route indexes, route index -> the operation that
     documents it, unresolved groups). A route whose path equals an operation's is documented by it.
