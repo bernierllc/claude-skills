@@ -29,6 +29,20 @@ These pass, or can pass. They are classes, not a complete list; the open list, w
 - Organization and enterprise objects reached by other path roots: `teams/`, `scim/`, `admin/` and `enterprise/`.
 - Other clients and scripts.
 - Hook input that is valid JSON of an unexpected shape.
+- Substitutions inside an unquoted heredoc body. The two shapes below pass 1.1.0 and 1.2.0, and bash 3.2 and 5 both run the command:
+
+  ```bash
+  x=$(cat <<E
+  `gh repo edit --default-branch dev`
+  E
+  )
+  ```
+
+  ```bash
+  cat <<E
+  $(( '$(gh repo edit --default-branch dev)' ))
+  E
+  ```
 
 Known false positives: a line that mentions `eval`, `source`, `xargs`, `parallel` or `exec` and `api` can be refused, in prose (`echo "do not source the api docs"`) or as a real command (`source .env && curl https://api.example.com/x`).
 

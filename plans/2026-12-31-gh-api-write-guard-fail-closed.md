@@ -34,6 +34,25 @@ All need only one command line.
 - A `curl` or `wget` URL the hook cannot see: `curl -X DELETE "$BASE/r"`, a computed last segment on a host that does not name `github`, a host only in `Host:`, `--resolve` or `--connect-to`, an Enterprise host without `github` in its name, `--url @file`, `wget -i`, `curl -K`.
 - GraphQL mutations outside branch protection, rulesets and environments (finding 12), and other clients or scripts.
 
+## Also open in 1.2.0: unquoted heredoc bodies
+
+Both pass 1.1.0 and 1.2.0, and bash 3.2.57 and 5 both run the command (probed on 2027-01-01 with a stub `gh`).
+
+```bash
+x=$(cat <<E
+`gh repo edit --default-branch dev`
+E
+)
+```
+
+```bash
+cat <<E
+$(( '$(gh repo edit --default-branch dev)' ))
+E
+```
+
+Fix: read an unquoted heredoc body the way bash expands it, or refuse one that holds `$(` or a backtick on a line that could resolve to a protected `gh` command. Add both shapes as blocked rows.
+
 ## Known false positives
 
 - `echo "do not source the api docs"` is refused as `source` feeding `gh api`.
