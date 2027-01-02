@@ -726,7 +726,7 @@ def main(argv: list[str] | None = None) -> int:
     code_routes = [] if args.no_code_scan else scan_code(root, nested, findings)
     excluded = lambda path: any(path == e.rstrip("/") or path.startswith(e.rstrip("/") + "/") for e in args.exclude)
     if args.prefix:
-        under = lambda path: any(path == p.rstrip("/") or path.startswith(p.rstrip("/") + "/") for p in args.prefix)
+        under = lambda path: any(canon(path) == canon(p.rstrip("/")) or canon(path).startswith(canon(p.rstrip("/")) + "/") for p in args.prefix)  # parameter names never decide scope
         had_spec = bool(spec_ops)
         spec_ops = [o for o in spec_ops if under(o["path"])]
         code_routes = [r for r in code_routes if under(r["path"])]
@@ -747,8 +747,12 @@ def main(argv: list[str] | None = None) -> int:
     _, owner, _ = match_routes(compared + pairing_ops, code_routes)
     reaches = lambda ops, r: any(o["method"] == r["method"] and same_route(o["path"], r["path"]) for o in ops)
     # code mounts under a prefix the spec omits (/mcp for --exclude /api/v1/mcp); only when no excluded operation
-    # is left to reach the route, because an operation that does has its own pairing above
-    mount_of = lambda r: literal(r["path"]) and any(e.rstrip("/").endswith(r["path"].rstrip("/")) for e in args.exclude) and not reaches(pairing_ops, r)
+    # is left to reach the route, because an operation that does has its own pairing above. An --exclude value
+    # whose operations an exact handler already owns cannot also claim a router that merely ends the same way.
+    owned_ops = [o for o in excluded_ops if o not in pairing_ops]
+    covers = lambda e, p: p == e.rstrip("/") or p.startswith(e.rstrip("/") + "/")
+    tail_of = lambda e, r: e.rstrip("/").endswith(r["path"].rstrip("/")) and not reaches([o for o in owned_ops if covers(e, o["path"])], r)
+    mount_of = lambda r: literal(r["path"]) and any(tail_of(e, r) for e in args.exclude) and not reaches(pairing_ops, r)
     paired = lambda i, r: owner.get(i, -1) >= len(compared) and literal(r["path"])
     held = [r for i, r in enumerate(code_routes) if paired(i, r)]  # drift still lists them as members of a shared-path group
     code_routes = [r for i, r in enumerate(code_routes)

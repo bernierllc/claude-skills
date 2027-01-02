@@ -704,6 +704,11 @@ def test_excluded_handlers_reserve_only_their_own_operation_and_finding_order_is
                  {"a.ts": "app.get('/private-a/items', h)\n", "b.ts": "router.get('/items', h)\n", "h.ts": health})
         code, out = scan(Path(d), "--exclude", "/private-a", "--exclude", "/private-b/items", "--fail-on-findings")
         assert code == 0 and out["findings"] == [], out
+    with tempfile.TemporaryDirectory() as d:  # the same handler-owned operation, excluded by its full path, does not drop the other router either
+        _mounted(Path(d), {"/private-a/items": {"get": {}}, "/health": {"get": {}}},
+                 {"a.ts": "app.get('/private-a/items', h)\n", "b.ts": "router.get('/items', h)\n", "h.ts": health})
+        code, out = scan(Path(d), "--exclude", "/private-a/items", "--fail-on-findings")
+        assert code == 2 and [f["id"] for f in out["findings"]] == ["GET /items"], out
     src = {"a.ts": "router.get('/items', h)\n", "z.ts": "router.get('/items', h)\n", "b.ts": "router.get('/other', h)\n", "h.ts": health}
     spec = {"/private/items": {"get": {}}, "/health": {"get": {}}}
     with tempfile.TemporaryDirectory() as d:  # findings come out in one order however --exclude split the groups
@@ -711,6 +716,19 @@ def test_excluded_handlers_reserve_only_their_own_operation_and_finding_order_is
         plain = [f["id"] for f in scan(Path(d))[1]["findings"]]
         excluded_order = [f["id"] for f in scan(Path(d), "--exclude", "/private")[1]["findings"]]
         assert plain == excluded_order == ["GET /items", "GET /other"], (plain, excluded_order)
+
+
+def test_exact_handler_owning_a_full_path_exclusion_keeps_a_second_router_reported_and_prefix_ignores_parameter_names():
+    with tempfile.TemporaryDirectory() as d:  # the only spec operation is excluded by its full path and owned by its exact handler
+        _mounted(Path(d), {"/private/items": {"get": {}}},
+                 {"a.ts": "app.get('/private/items', h)\n", "b.ts": "router.get('/items', h)\n"})
+        code, out = scan(Path(d), "--exclude", "/private/items", "--fail-on-findings")
+        assert code == 2 and [f["id"] for f in out["findings"]] == ["GET /items"], out
+    with tempfile.TemporaryDirectory() as d:  # a repeat of one route under another parameter name must not change which name --prefix sees
+        _mounted(Path(d), {"/items/{slug}": {"get": {}}, "/health": {"get": {}}},
+                 {"a.ts": "app.get('/items/:id', h)\napp.get('/items/:slug', h)\napp.get('/health', h)\n"})
+        code, out = scan(Path(d), "--prefix", "/items/{slug}", "--prefix", "/health", "--fail-on-findings")
+        assert code == 0 and out["findings"] == [], out
 
 
 def test_shared_path_without_an_operation_is_one_finding_and_parameter_names_do_not_split_a_route():
