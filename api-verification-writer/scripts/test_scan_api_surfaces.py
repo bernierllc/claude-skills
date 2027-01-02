@@ -692,6 +692,27 @@ def test_exclude_pairs_one_router_per_excluded_operation_and_keeps_group_identit
     assert excluded_shape == plain_shape and len(plain_shape) == 1 and plain_shape[0][1] == ["src/a.ts", "src/b.ts"], (excluded_shape, plain_shape)
 
 
+def test_excluded_handlers_reserve_only_their_own_operation_and_finding_order_is_stable():
+    health = "app.get('/health', h)\n"
+    with tempfile.TemporaryDirectory() as d:  # an excluded-path handler must not take a kept operation's slot
+        _mounted(Path(d), {"/legacy/internal/items": {"get": {}}, "/public/internal/items": {"get": {}}, "/health": {"get": {}}},
+                 {"i.ts": "router.get('/internal/items', h)\n", "r.ts": "router.get('/items', h)\n", "h.ts": health})
+        code, out = scan(Path(d), "--exclude", "/internal", "--exclude", "/legacy", "--fail-on-findings")
+        assert code == 0 and out["findings"] == [], out
+    with tempfile.TemporaryDirectory() as d:  # an operation owned by its exact handler must not disable a separate exclusion of another router
+        _mounted(Path(d), {"/private-a/items": {"get": {}}, "/health": {"get": {}}},
+                 {"a.ts": "app.get('/private-a/items', h)\n", "b.ts": "router.get('/items', h)\n", "h.ts": health})
+        code, out = scan(Path(d), "--exclude", "/private-a", "--exclude", "/private-b/items", "--fail-on-findings")
+        assert code == 0 and out["findings"] == [], out
+    src = {"a.ts": "router.get('/items', h)\n", "z.ts": "router.get('/items', h)\n", "b.ts": "router.get('/other', h)\n", "h.ts": health}
+    spec = {"/private/items": {"get": {}}, "/health": {"get": {}}}
+    with tempfile.TemporaryDirectory() as d:  # findings come out in one order however --exclude split the groups
+        _mounted(Path(d), spec, src)
+        plain = [f["id"] for f in scan(Path(d))[1]["findings"]]
+        excluded_order = [f["id"] for f in scan(Path(d), "--exclude", "/private")[1]["findings"]]
+        assert plain == excluded_order == ["GET /items", "GET /other"], (plain, excluded_order)
+
+
 def test_shared_path_without_an_operation_is_one_finding_and_parameter_names_do_not_split_a_route():
     with tempfile.TemporaryDirectory() as d:  # two routers share /items, no operation ends with it: one finding, not two with one id
         res = _mounted(Path(d), {"/ok": {"get": {}}}, {"a.ts": "router.get('/items', h)\n", "b.ts": "router.get('/items', h)\n",

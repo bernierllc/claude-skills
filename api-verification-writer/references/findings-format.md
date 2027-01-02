@@ -8,7 +8,7 @@ Scanner kinds (from `scan-api-surfaces.py`):
 | `spec-without-route` | in spec, scan found no route (scan is heuristic) | verify, then fix spec or code |
 | `unparsed-route-call` | a route-looking call the scan could not read (`id` is `file:line`) | open the line; document the route by hand, or confirm it is not one; then add an `// api-scan-ignore` comment on that line (the scan then takes no route from it) |
 | `spec-missing` | code routes exist but no spec operations were found | export or point at the spec |
-| `spec-code-mismatch` | no code route matches any spec operation | fix the spec, the `--prefix`, or the code |
+| `spec-code-mismatch` | no code route matches any spec operation that `--exclude` keeps, or no spec operation lies under `--prefix` | fix the spec, the `--prefix`, or the code |
 | `no-security-declared` | no operation or global `security` | a human states public or protected |
 | `mcp-no-description` | tool has no description | add; agents choose tools by it |
 | `mcp-no-annotations` | no `readOnlyHint`/`destructiveHint` | add so clients can gate destructive calls |
