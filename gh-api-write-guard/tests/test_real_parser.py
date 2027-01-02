@@ -165,9 +165,27 @@ def test_version_agrees_with_skill_and_manifest():
 
 def test_copy_installed_as_documented_behaves_like_the_source(tmp_path):
     copy = shutil.copy(HOOK, tmp_path)
-    run = subprocess.run([sys.executable, copy], input=json.dumps({"tool_input": {"command": D}}),
-                         capture_output=True, text=True)
-    assert run.returncode == 2 and _version(copy) == _version(HOOK)
+    shutil.copy(os.path.join(os.path.dirname(HOOK), "parable.py"), tmp_path)
+    run = _hook(copy, D)
+    assert run.returncode == 2 and "ruleset" in run.stderr and _version(copy) == _version(HOOK)
+    assert _hook(copy, "ls").returncode == 0
+
+
+def _hook(path, cmd):
+    return subprocess.run([sys.executable, "-I", path], input=json.dumps({"tool_input": {"command": cmd}}),
+                          capture_output=True, text=True, timeout=10)
+
+
+def test_a_copy_without_the_parser_fails_closed(tmp_path):
+    copy = shutil.copy(HOOK, tmp_path)
+    run = _hook(copy, D)
+    assert run.returncode == 2 and "could not be inspected" in run.stderr
+
+
+@pytest.mark.parametrize("opening", ["$(", "<("])
+def test_a_line_the_parser_cannot_finish_in_time_is_refused(opening):
+    run = _hook(HOOK, f"{D}; echo " + opening * 24 + "1" + ")" * 24)
+    assert run.returncode == 2 and "seconds" in run.stderr, run.stderr
 
 
 def test_installed_copy_of_this_version_matches_source():
@@ -243,3 +261,28 @@ def test_an_unparsable_line_with_alias_or_repo_edit_is_refused(cmd):
 
 def test_an_unparsable_line_that_only_reads_stays_allowed():
     assert not check("echo ${X:-$(date)}; gh pr view 1")
+
+
+E = "gh repo edit --default-branch dev"
+
+
+@pytest.mark.parametrize("end", ["EOF)", "EOF )"])
+@pytest.mark.parametrize("wrap", ["echo $({})", 'echo "$({})"', "x=$({})", "a[$({})]=1", "[[ a == $({}) ]]",
+                                  "echo $(( $({}) + 1 ))"])
+@pytest.mark.parametrize("doc", [f"cat <<EOF\n$({E})\n", f"cat <<'EOF' | sh\n{E}\n"])
+def test_a_heredoc_not_closed_on_its_own_line_is_judged_as_commands(doc, wrap, end):
+    assert check(wrap.replace("{}", doc + end))
+
+
+def test_a_substitution_the_word_scan_cannot_follow_counts_as_unparsed():
+    # bash 3.2 runs the outer call even though the inner substitution is a syntax error
+    assert check('echo "$(gh api -X PATCH r$(foo;;b)=x)"')
+
+
+@pytest.mark.parametrize("cmd", [
+    f"git commit -m \"$(cat <<'EOF'\n{E}\nEOF\n)\"",
+    f"git commit -m \"$(cat <<-'EOF'\n\t{E}\n\tEOF\n)\"",
+    "x=$(cat <<EOF\nplain text\nEOF)",
+])
+def test_ordinary_heredocs_in_a_substitution_still_pass(cmd):
+    assert not check(cmd)

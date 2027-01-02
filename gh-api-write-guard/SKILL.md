@@ -1,12 +1,12 @@
 ---
 name: gh-api-write-guard
 description: Use when installing or changing the PreToolUse hook aimed at an agent's honest or accidental changes to GitHub objects an administrator owns (repository rulesets, branch protection, environments, the default branch, and anything under an orgs/, organizations/ or enterprises/ path) through gh api, gh repo edit, curl or wget (it refuses the forms it can read; some get past), when switching on its one allowed write (creating a branch ruleset under a verified ask), or when a command was just refused with a gh-api-write-guard message. Ships the hook, the installation-file writer and its tests.
-version: 1.1.0
+version: 1.2.0
 ---
 
 # gh-api-write-guard
 
-A Claude Code `PreToolUse` hook on `Bash`, in `scripts/gh-api-write-guard.py`. Exit 2 blocks the call and stderr says why. `scripts/gh-api-write-guard.py --version` prints the hook version.
+A Claude Code `PreToolUse` hook on `Bash`, in `scripts/gh-api-write-guard.py`. Exit 2 blocks the call and stderr says why. The line is parsed by `scripts/parable.py` (the MIT-licensed [Parable](https://github.com/ldayton/Parable) shell parser, v0.1.0, unmodified), which must sit beside the hook. A line the hook cannot finish judging within 7 seconds is refused, whatever it contains. `scripts/gh-api-write-guard.py --version` prints the hook version.
 
 ## What it refuses
 
@@ -65,7 +65,7 @@ doppler run --only-secrets GH_TOKEN -p <project> -c <config> -- gh api -X POST r
 
 ## Wiring it
 
-Copy `scripts/gh-api-write-guard.py` to an owner-only location such as `~/.claude/hooks/gh-api-write-guard.py` (mode 0755, no group or other write), then wire it by hand into the user settings, `~/.claude/settings.json`, as a user-scope hook:
+Copy both `scripts/gh-api-write-guard.py` and `scripts/parable.py` into the same owner-only directory, such as `~/.claude/hooks/` (no group or other write on either file; the hook mode 0755), then wire it by hand into the user settings, `~/.claude/settings.json`, as a user-scope hook:
 
 ```
 {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/gh-api-write-guard.py", "timeout": 10}]}]}}
@@ -86,5 +86,5 @@ A machine counts as rolled out only when all hold: the settings' own command ans
 - `test_create_allowed.py`: the one allowed shape and every way off it.
 - `test_trust_check.py`: ownership, mode bits, ACLs, symlinks, no fallback.
 - `test_envelope.py`: the real stdin envelope with stub `doppler` and `gh`: zero sends for refused forms, exactly one for the allowed create.
-- `test_real_parser.py`: quoting, chaining, heredocs, `gh alias`, computed program names and function definitions.
+- `test_real_parser.py`: quoting, chaining, heredocs, `gh alias`, computed program names, function definitions, the installed copy, a missing parser and the time limit.
 - `test_install_config.py`, `test_generic.py` (no maintainer vocabulary on any shipped file).
