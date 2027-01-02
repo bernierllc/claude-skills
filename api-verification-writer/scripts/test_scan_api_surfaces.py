@@ -734,8 +734,10 @@ def test_exclude_does_not_hide_a_router_that_a_kept_operation_only_suffix_matche
     # known limit (mounts are not resolved): `/mcp` is the router excluded at /internal/mcp, but the scan only sees it as the tail of the kept
     # operation /public/mcp, which the exact app-level route holds. origin/main reports nothing here because one operation documents both routes.
     with tempfile.TemporaryDirectory() as d:
-        res = _mounted(Path(d), {"/public/mcp": {"get": {}}}, {"pub.ts": "app.get('/public/mcp', h)\n", "internal.ts": "router.get('/mcp', h)\n"},
-                       "--exclude", "/internal/mcp")
+        root = Path(d)
+        _mounted(root, {"/public/mcp": {"get": {}}}, {"pub.ts": "app.get('/public/mcp', h)\n", "internal.ts": "router.get('/mcp', h)\n"})
+        code, res = scan(root, "--exclude", "/internal/mcp", "--fail-on-findings")
+        assert code == 2, code
         assert [(f["kind"], f["id"]) for f in res["findings"]] == [("undocumented-route", "GET /mcp")], res["findings"]
 
 
