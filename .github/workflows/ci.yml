@@ -100,6 +100,11 @@ jobs:
       - name: Repo script tests
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
+      # The scanner tests are plain test_ functions with a __main__ runner, so
+      # unittest discover would collect 0 tests; run the file directly.
+      - name: api-verification-writer scanner tests
+        run: python3 -I -B api-verification-writer/scripts/test_scan_api_surfaces.py
+
       - name: pr-merge-flow guard tests
         run: python3 pr-merge-flow/tests/test_pr_guard.py
 

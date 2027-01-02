@@ -18,7 +18,7 @@ UI/webhook routes live beside the public API. If no code route matches any spec
 operation, ONE `spec-code-mismatch` finding replaces the per-route noise.
 
 Where sources disagree the disagreement is a finding, not something to hide:
-  undocumented-route    route in code, absent from the spec
+  undocumented-route    route in code, absent from the spec; or several routers share one relative path and the spec documents fewer of them
   spec-without-route    spec operation with no matching route in code
   no-security-declared  spec operation with no security at all (confirm it is public)
   unparsed-route-call   JS/TS route-looking call the code scan could not read
@@ -584,11 +584,15 @@ def scan_code(root: Path, nested_repos: list[str], findings: list[dict] | None =
             for path, methods in FLASK_RE.findall(text):
                 for meth in re.findall(r"[A-Za-z]+", methods or "") or ["GET"]:
                     routes.append({"method": meth.upper(), "path": normalize(path), "file": rel, "framework": "flask"})
-    # one route, one entry: the same (method, path) can be registered from several files
-    seen: dict[tuple[str, str], dict] = {}
+    # one registration, one entry. Express/FastAPI/Flask paths are router-relative (mount prefixes are not
+    # resolved), so the same (method, path) in two files can be two different routes; only a repeat within one
+    # file is a duplicate. The key keeps the raw path, so `/x/:a` and `/x/:b` stay two routes as on main: --exclude and
+    # --prefix compare raw strings, and a merged entry would hide the spelling they are not given. normalize() drops a
+    # Flask converter, so `<int:a>` and `<uuid:a>` in one file are one route, a known limit. A Next path is the file's location, so the same path from two files (a re-export) is one route.
+    seen: dict[tuple[str, str, str], dict] = {}
     for r in routes:
         if r["method"] != "OPTIONS":  # CORS preflight, never documented
-            seen.setdefault((r["method"], r["path"]), r)
+            seen.setdefault((r["method"], r["path"], "" if r["framework"] == "next" else r["file"]), r)
     return list(seen.values())
 
 
@@ -596,10 +600,48 @@ def canon(path: str) -> str:
     return re.sub(r"\{[^}]*\}", "{}", path)  # {id} and {userId} are the same route
 
 
+def _tails(spec_canon: str, code_canon: str) -> bool:
+    return spec_canon == code_canon or (code_canon != "/" and spec_canon.endswith(code_canon))
+
+
 def same_route(spec_path: str, code_path: str) -> bool:
     """Code paths often omit a mount prefix, so accept a suffix match on segment boundaries."""
-    spec_path, code_path = canon(spec_path), canon(code_path)
-    return spec_path == code_path or (code_path != "/" and spec_path.endswith(code_path))
+    return _tails(canon(spec_path), canon(code_path))
+
+
+def match_routes(spec_ops: list[dict], code_routes: list[dict]) -> tuple[set[int], dict[int, int], list[tuple[list[int], int]]]:
+    """Pair spec operations with code routes. Returns (documented route indexes, route index -> the operation that
+    documents it, unresolved groups). A route whose path equals an operation's is documented by it.
+    A route that only suffix-matches (it omits a mount prefix) is documented only if it holds an operation of its
+    own: two routers that both say `/items` cannot both be the one documented `/v1/hello/a/items`, and the scan
+    cannot tell which mount is which. An unresolved group is the routes sharing one router-relative path that
+    more routes than operations reach, with how many operations reach it; it is reported as one finding.
+    Operations are deduped by (method, path), so the same endpoint in openapi.json and swagger.json is one."""
+    groups: dict[tuple[str, str], list[int]] = {}
+    for i, r in enumerate(code_routes):
+        groups.setdefault((r["method"], canon(r["path"])), []).append(i)
+    ops: dict[tuple[str, str], int] = {}
+    for k, o in enumerate(spec_ops):
+        ops.setdefault((o["method"], canon(o["path"])), k)
+    owner: dict[int, int] = {i: k for key, k in ops.items() if key in groups for i in groups[key]}
+    documented = set(owner)
+    free = {key: [i for i in reversed(idx) if i not in documented] for key, idx in groups.items()}  # popped from the end: lowest index first, no list shift
+    reach: dict[tuple[str, str], int] = {}
+    for (meth, path), k in ops.items():
+        if (meth, path) in groups:
+            continue
+        # the groups this operation's path ends with, longest first. Greedy is optimal: anything a shorter group
+        # gives this operation is also a tail of every other path that reaches that group, so taking the longest
+        # free group never costs a later operation a match (no augmenting path, no recursion)
+        ends = [(meth, path[i:]) for i in range(1, len(path) - 1) if path[i] == "/" and (meth, path[i:]) in groups]
+        for g in ends:
+            reach[g] = reach.get(g, 0) + 1
+        g = next((g for g in ends if free[g]), None)
+        if g:
+            owner[free[g].pop()] = k
+    documented |= set(owner)
+    unresolved = [(groups[g], n) for g, n in reach.items() if free[g]]
+    return documented, owner, unresolved
 
 
 def drift(spec_ops: list[dict], code_routes: list[dict], findings: list[dict]) -> None:
@@ -616,14 +658,39 @@ def drift(spec_ops: list[dict], code_routes: list[dict], findings: list[dict]) -
                                    "this is probably the wrong spec (a runtime-built spec? a legacy file?) or the wrong scope. "
                                    "Pass the real spec via --openapi <file|url> and/or scope with --prefix. Per-route drift suppressed."})
         return
-    for r in code_routes:
-        if not any(o["method"] == r["method"] and same_route(o["path"], r["path"]) for o in spec_ops):
-            findings.append({"kind": "undocumented-route", "id": f"{r['method']} {r['path']}", "file": r["file"],
-                             "detail": "route exists in code but not in the OpenAPI spec"})
+    documented, _, unresolved = match_routes(spec_ops, code_routes)
+    report_undocumented(code_routes, documented, {i for idx, _ in unresolved for i in idx}, findings)  # reached: routes whose path some operation ends with
     for o in spec_ops:
         if not any(o["method"] == r["method"] and same_route(o["path"], r["path"]) for r in code_routes):
             findings.append({"kind": "spec-without-route", "id": f"{o['method']} {o['path']}",
                              "detail": "in the spec but no matching route found by the code scan (the scan is heuristic; verify)"})
+
+
+def report_undocumented(code_routes: list[dict], documented: set[int], reached: set[int], findings: list[dict]) -> None:
+    by_path: dict[tuple[str, str], list[int]] = {}
+    for i, r in enumerate(code_routes):
+        by_path.setdefault((r["method"], canon(r["path"])), []).append(i)
+    found: list[tuple[tuple[str, str], dict]] = []  # (file, path) of the group's first member, finding
+    for key, idx in by_path.items():
+        if all(i in documented for i in idx):
+            continue
+        # routers sharing a path are one finding: the scan cannot say which of them lacks documentation
+        members = sorted((code_routes[i] for i in idx), key=lambda m: (m["file"], m["path"]))  # one stable order and id
+        covered = sum(1 for i in idx if i in documented)
+        files, first = [m["file"] for m in members], members[0]
+        if len(members) == 1 and idx[0] not in reached:
+            found.append(((first["file"], first["path"]), {"kind": "undocumented-route", "id": f"{first['method']} {first['path']}", "file": first["file"],
+                                                           "detail": "route exists in code but not in the OpenAPI spec"}))
+            continue
+        why = (f"{len(members)} routes share this router-relative path but the spec operations ending with it cover only {covered}"
+               if len(members) > 1 else "the spec operations ending with this path are already taken by other routes")
+        found.append(((first["file"], first["path"]), {"kind": "undocumented-route", "id": f"{first['method']} {first['path']}", "file": files[0],
+                       **({"files": files} if len(files) > 1 else {}),
+                       "detail": f"{why}; mount prefixes are not resolved, so the scan cannot tell which router is undocumented. "
+                                 "Document every mount path in the spec"
+                                 + (", or mark an internal router's route line with an `// api-scan-ignore` comment"
+                                    if any(m["framework"] == "express-style" for m in members) else "")}))
+    findings += [f for _, f in sorted(found, key=lambda t: t[0])]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -679,8 +746,7 @@ def main(argv: list[str] | None = None) -> int:
     code_routes = [r for r in code_routes if not (mount_of(r["path"]) or literal(r["path"]) and any(o["method"] == r["method"] and same_route(o["path"], r["path"]) for o in excluded_ops))
                    or any(o["method"] == r["method"] and same_route(o["path"], r["path"]) for o in compared)]  # a route a kept op documents stays, even under an excluded mount
     if spec_ops and not compared:  # every spec operation is excluded: remaining code routes are undocumented, not "no spec"
-        findings += [{"kind": "undocumented-route", "id": f"{r['method']} {r['path']}", "file": r["file"],
-                      "detail": "route exists in code but not in the OpenAPI spec"} for r in code_routes]
+        report_undocumented(code_routes, set(), set(), findings)
     else:
         drift(compared, code_routes, findings)
     findings = [f for f in findings if f["kind"] not in ("spec-without-route", "no-security-declared") or not excluded(f["id"].split(" ", 1)[1])]
