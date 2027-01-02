@@ -586,12 +586,13 @@ def scan_code(root: Path, nested_repos: list[str], findings: list[dict] | None =
                     routes.append({"method": meth.upper(), "path": normalize(path), "file": rel, "framework": "flask"})
     # one registration, one entry. Express/FastAPI/Flask paths are router-relative (mount prefixes are not
     # resolved), so the same (method, path) in two files can be two different routes; only a repeat within one
-    # file is a duplicate, whatever its parameters are called (matching ignores names too; normalize() also drops a
-    # Flask converter, so `<int:a>` and `<uuid:b>` in one file are one route here, a known limit). A Next path is the file's location, so the same path from two files (a re-export) is one route.
+    # file is a duplicate. The key keeps the raw path, so `/x/:a` and `/x/:b` stay two routes as on main: --exclude and
+    # --prefix compare raw strings, and a merged entry would hide the spelling they are not given. normalize() drops a
+    # Flask converter, so `<int:a>` and `<uuid:a>` in one file are one route, a known limit. A Next path is the file's location, so the same path from two files (a re-export) is one route.
     seen: dict[tuple[str, str, str], dict] = {}
     for r in routes:
         if r["method"] != "OPTIONS":  # CORS preflight, never documented
-            seen.setdefault((r["method"], canon(r["path"]), "" if r["framework"] == "next" else r["file"]), r)
+            seen.setdefault((r["method"], r["path"], "" if r["framework"] == "next" else r["file"]), r)
     return list(seen.values())
 
 

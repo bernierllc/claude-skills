@@ -642,13 +642,37 @@ def test_duplicate_spec_entries_do_not_fill_two_slots():
         assert [f["kind"] for f in res["findings"]] == ["undocumented-route"], res["findings"]
 
 
-def test_shared_path_without_an_operation_is_one_finding_and_parameter_names_do_not_split_a_route():
+def test_same_file_paths_that_differ_only_in_parameter_names_stay_two_routes_and_exclude_drops_only_its_spelling():
+    """The dedupe key keeps the raw path, as main did: --exclude compares raw strings, so `/x/:a` and `/x/:b` in one
+    file must not merge into the first spelling, or `--exclude /x/{a}` would hide `/x/{b}` (main reports it)."""
+    twin = "router.get('/x/:a', h)\nrouter.get('/x/:b', h)\n"
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        _mounted(root, {"/ok": {"get": {}}}, {"a.ts": twin, "c.ts": "router.get('/ok', h)\n"})
+        code, res = scan(root, "--exclude", "/x/{a}", "--fail-on-findings")
+        assert code == 2 and [(f["kind"], f["id"]) for f in res["findings"]] == [("undocumented-route", "GET /x/{b}")], (code, res["findings"])
+    with tempfile.TemporaryDirectory() as d:  # the same two spellings from two Next files (two app roots)
+        root = Path(d)
+        (root / "openapi.json").write_text(json.dumps({"security": [{"k": []}], "paths": {"/ok": {"get": {}}}}))
+        for rel in ("app/x/[a]/route.ts", "src/app/x/[b]/route.ts"):
+            (root / rel).parent.mkdir(parents=True)
+            (root / rel).write_text("export async function GET() {}\n")
+        (root / "src/ok.ts").write_text("router.get('/ok', h)\n")
+        code, res = scan(root, "--exclude", "/x/{a}", "--fail-on-findings")
+        assert code == 2 and [(f["kind"], f["id"]) for f in res["findings"]] == [("undocumented-route", "GET /x/{b}")], (code, res["findings"])
+    with tempfile.TemporaryDirectory() as d:  # with one mount-prefixed operation the pair is a group (main exits 0 there): one operation documents one route
+        res = _mounted(Path(d), {"/v1/items/{id}": {"get": {}}}, {"a.ts": "router.get('/items/:id', h)\nrouter.get('/items/:slug', h)\n"})
+        assert len(res["code_routes"]) == 2, res
+        assert [(f["kind"], f["id"]) for f in res["findings"]] == [("undocumented-route", "GET /items/{id}")], res["findings"]
+
+
+def test_shared_path_without_an_operation_is_one_finding():
     with tempfile.TemporaryDirectory() as d:  # two routers share /items, no operation ends with it: one finding, not two with one id
         res = _mounted(Path(d), {"/ok": {"get": {}}}, {"a.ts": "router.get('/items', h)\n", "b.ts": "router.get('/items', h)\n",
                                                         "c.ts": "router.get('/ok', h)\n"})
         assert [(f["id"], f["files"]) for f in res["findings"]] == [("GET /items", ["src/a.ts", "src/b.ts"])], res["findings"]
-    with tempfile.TemporaryDirectory() as d:  # /items/:id and /items/:slug are one route to the matcher, so one route in the inventory
-        res = _mounted(Path(d), {"/v1/items/{id}": {"get": {}}}, {"a.ts": "router.get('/items/:id', h)\nrouter.get('/items/:slug', h)\n"})
+    with tempfile.TemporaryDirectory() as d:  # a repeat of the same path in one file is one route
+        res = _mounted(Path(d), {"/v1/items/{id}": {"get": {}}}, {"a.ts": "router.get('/items/:id', h)\nrouter.get('/items/:id', h)\n"})
         assert res["findings"] == [] and len(res["code_routes"]) == 1, res
     with tempfile.TemporaryDirectory() as d:  # the same Next path from two files (a re-export) is one route, so one operation covers it
         root = Path(d)
