@@ -249,7 +249,7 @@ def _emit(node, out, subs):
         do_done(node.body)
     elif kind == "for-arith":
         for text in (node.init, node.cond, node.incr):
-            _word(text, subs)  # only for the substitutions inside
+            _arithmetic(text)
         kw("for")
         do_done(node.body)
     elif kind == "case":
@@ -298,7 +298,7 @@ def _emit(node, out, subs):
         walk(node.inner)
         ops(")")
     elif kind == "arith-cmd":
-        _word(node.raw_content, subs)  # only for the substitutions inside
+        _arithmetic(node.raw_content)
         ops("()")
     elif kind not in ("empty", "comment"):
         raise Unparsed(f"unhandled shell construct {kind}")
@@ -348,18 +348,29 @@ def _brace(cmd, j):
     raise ValueError("unbalanced ${")
 
 
-def _unclosed_heredocs(body, source, subs):
-    """Inside a substitution the parser also ends a heredoc at `EOF)` or `EOF )`, where bash versions differ about
-    what is data. Unless the delimiter stands alone on its line, judge the heredoc body as commands too."""
+def _unclosed_heredocs(body, source):
+    """A heredoc opened in a substitution whose delimiter does not stand alone on a line inside it (`$(cat <<E)`,
+    `EOF)`): bash versions run the following lines as commands and the parser drops or keeps them as data, so the
+    line cannot be followed."""
     for item in body:
         doc = getattr(item, "heredoc", None)
         if doc is None:
             continue
         text = re.sub(r"(?m)^\t+", "", source) if doc.strip_tabs else source
         if doc.content + str(item) + "\n" not in text:
-            items, nested = _tokens(doc.content)
-            subs.append(items)
-            subs.extend(nested)
+            raise Unparsed("a heredoc that does not end inside its substitution")
+
+
+def _arithmetic(text):
+    """Quotes do not stop a substitution inside arithmetic (`(( '$(x)' ))` runs x), so any substitution there is
+    refused. Unbalanced parentheses mean bash reads `((` as two subshells, which run commands."""
+    depth = 0
+    for c in text:
+        depth += (c == "(") - (c == ")")
+        if depth < 0:
+            break
+    if depth or "$(" in text or "`" in text:
+        raise Unparsed("a substitution or subshell inside arithmetic")
 
 
 def _word(raw, subs):
@@ -379,13 +390,15 @@ def _word(raw, subs):
         node, text = getattr(parser, method)()
         if node is None:
             return None
-        if node.kind == "arith":  # substitutions nested in the expression are found by scanning its text
-            _word(raw[i + 3:parser.pos - 2], subs)  # the source, not the parser's re-print
+        if method != "_parse_backtick_substitution" and raw.startswith("$((", i):
+            if raw[parser.pos - 2:parser.pos] != "))":
+                raise Unparsed("`$((` that does not end in `))`")
+            _arithmetic(raw[i + 3:parser.pos - 2])  # the source, not the parser's re-print
         else:
             body = []
             _emit(node.command, body, subs)
             subs.append(body)
-            _unclosed_heredocs(body, raw[i:parser.pos], subs)
+            _unclosed_heredocs(body, raw[i:parser.pos])
         add("`..`" if method == "_parse_backtick_substitution" else "$(..)", True, s)
         return parser.pos
 

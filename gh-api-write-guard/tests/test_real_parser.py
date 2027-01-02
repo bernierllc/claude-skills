@@ -1,5 +1,6 @@
 """Commands are judged as parsed: quoting, chaining, pipes, subshells, env prefixes, variables, heredocs.
 Message text naming a protected call is still refused, as in 1.0.1. Also: the version agrees everywhere and an installed copy of this version is byte-identical to the source."""
+import hashlib
 import json
 import os
 import shutil
@@ -53,6 +54,28 @@ BLOCKED = [
     f"gh a\\\npi -X DELETE {R}",
     f"gh api -X DEL\\\nETE {R}",
     f"true |\\\n| {D}",
+]
+
+# bash 3.2 and/or 5 runs E in each of these
+E = "gh repo edit --default-branch dev"
+BLOCKED += [t.replace("@", E) for t in (
+    # `$((` that is really a subshell in a substitution
+    "echo $((@) )", "echo $((@); true)", 'echo "$((@) )"', "x=$((@)\n)", "echo $((@); (true))", "((@) )", "((@); (true))",
+    # a heredoc that does not end inside its substitution
+    "x=`cat <<E`\n@\nE", "x=$(cat <<E)\n@\nE", 'x="`cat <<E`"\n@\nE', 'x="$(cat <<E)"\n@\nE',
+    "diff <(cat <<E) /dev/null\n@\nE", "x=`cat <<-E`\n\t@\n\tE", "x=`cat <<'E'`\n@\nE", "echo `cat <<E` y\n@\nE",
+    "x=$(cat <<E; true)\n@\nE", "x=$(true; cat <<E)\n@\nE",
+    # a quoted substitution inside arithmetic is still expanded
+    "echo $(( '$(@)' ))", 'echo "$(( \'$(@)\' ))"', "echo $(( '`@`' ))", "echo $(( a['$(@)'] ))", "(( '$(@)' ))", "(( '`@`' ))",
+    "(( x = '$(@)' ))", "! (( '$(@)' ))", "x=$( (( '$(@)' )) )", "if (( '$(@)' )); then :; fi",
+    "while (( '$(@)' )); do break; done", "for (( i='$(@)'; i<0; )); do :; done",
+    "for (( i=0; i<'$(@)'; )); do break; done",
+)]
+ALLOWED += [
+    f"echo $(( (1 + 2) * 3 )); gh api {R}",
+    f"(( n = (n + 1) % 5 )); for ((i=0; i<(n); i++)); do gh api {R}; done",
+    f"echo $((10#$n)); gh api {R}",
+    "x=$(cat <<'E'\nhi\nE\n); gh api user",
 ]
 
 
@@ -195,13 +218,21 @@ def test_a_line_the_parser_cannot_finish_in_time_is_refused(opening):
     assert run.returncode == 2 and "seconds" in run.stderr, run.stderr
 
 
+def test_the_vendored_parser_is_the_pinned_upstream_with_its_licence():
+    with open(os.path.join(os.path.dirname(HOOK), "parable.py"), "rb") as f:
+        header, _, upstream = f.read().partition(b"# --- upstream ---\n")
+    assert b"Copyright" in header and b"Permission is hereby granted" in header
+    assert hashlib.sha256(upstream).hexdigest() == "c5b1b1cc72910db56e2eaf2ccb49f97e48216a7f080e42be200bd390d36e7538"
+
+
 def test_installed_copy_of_this_version_matches_source():
     """Read only. An older installed copy is skipped: installing is a separate, approved step."""
     installed = os.path.join(HOME, ".claude", "hooks", "gh-api-write-guard.py")
     if not os.path.isfile(installed) or _version(installed) != _version(HOOK):
         pytest.skip("no installed copy of this version")
-    with open(installed, "rb") as a, open(HOOK, "rb") as b:
-        assert a.read() == b.read()
+    for source in (HOOK, os.path.join(os.path.dirname(HOOK), "parable.py")):
+        with open(os.path.join(os.path.dirname(installed), os.path.basename(source)), "rb") as a, open(source, "rb") as b:
+            assert a.read() == b.read()
 
 
 def test_a_value_that_doubles_itself_is_still_judged():

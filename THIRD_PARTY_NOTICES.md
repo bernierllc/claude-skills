@@ -496,7 +496,7 @@ THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR 
 
 ## **MIT License (Parable)**
 
-**Parable v0.1.0** (commit 5b23c838111f1c9c2cb3ef5f1e8170ebc2ce9abe), vendored unmodified as `gh-api-write-guard/scripts/parable.py`.
+**Parable v0.1.0** (commit 5b23c838111f1c9c2cb3ef5f1e8170ebc2ce9abe), vendored as `gh-api-write-guard/scripts/parable.py`, unmodified apart from a licence header.
 
 Source Code: https://github.com/ldayton/Parable
 

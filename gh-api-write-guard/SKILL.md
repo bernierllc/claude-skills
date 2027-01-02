@@ -6,7 +6,7 @@ version: 1.2.0
 
 # gh-api-write-guard
 
-A Claude Code `PreToolUse` hook on `Bash`, in `scripts/gh-api-write-guard.py`. Exit 2 blocks the call and stderr says why. The line is parsed by `scripts/parable.py` (the MIT-licensed [Parable](https://github.com/ldayton/Parable) shell parser, v0.1.0, unmodified), which must sit beside the hook. A line the hook cannot finish judging within 7 seconds is refused, whatever it contains. `scripts/gh-api-write-guard.py --version` prints the hook version.
+A Claude Code `PreToolUse` hook on `Bash`, in `scripts/gh-api-write-guard.py`. Exit 2 blocks the call and stderr says why. The line is parsed by `scripts/parable.py` (the MIT-licensed [Parable](https://github.com/ldayton/Parable) shell parser, v0.1.0, unmodified apart from a licence header), which must sit beside the hook. A line the hook cannot finish judging within 7 seconds is refused, whatever it contains. `scripts/gh-api-write-guard.py --version` prints the hook version.
 
 ## What it refuses
 
@@ -65,7 +65,7 @@ doppler run --only-secrets GH_TOKEN -p <project> -c <config> -- gh api -X POST r
 
 ## Wiring it
 
-Copy both `scripts/gh-api-write-guard.py` and `scripts/parable.py` into the same owner-only directory, such as `~/.claude/hooks/` (no group or other write on either file; the hook mode 0755), then wire it by hand into the user settings, `~/.claude/settings.json`, as a user-scope hook:
+Copy both `scripts/gh-api-write-guard.py` and `scripts/parable.py` into the same owner-only directory, such as `~/.claude/hooks/` (no group or other write on either file; the hook mode 0755), then wire it by hand into the user settings (upgrading from 1.1.0 or earlier: copy `parable.py` first and the hook second, because the new hook without the parser refuses every protected-looking command, including the `cp` that would add it), `~/.claude/settings.json`, as a user-scope hook:
 
 ```
 {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/gh-api-write-guard.py", "timeout": 10}]}]}}
