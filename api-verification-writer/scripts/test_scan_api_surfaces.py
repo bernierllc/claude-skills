@@ -778,6 +778,15 @@ def test_exclude_ignores_parameter_names():
         assert code == 0 and out["findings"] == [], out["findings"]
 
 
+def test_exclude_scales_linearly_with_the_number_of_excluded_operations():
+    import time
+    with tempfile.TemporaryDirectory() as d:  # 15000 excluded operations took 7 s when ownership was a list scan per operation
+        _mounted(Path(d), {f"/private/r{i}": {"get": {}} for i in range(15000)}, {"h.ts": "app.get('/x', h)\n"})
+        start = time.monotonic()
+        scan(Path(d), "--exclude", "/private", "--no-code-scan")
+        assert time.monotonic() - start < 3, time.monotonic() - start
+
+
 def test_two_routers_sibling_shapes_of_the_collapse():
     with tempfile.TemporaryDirectory() as d:  # same relative path, different methods: each needs its own operation
         routers = {"a.ts": "router.get('/items', h)\n", "b.ts": "router.post('/items', h)\n"}

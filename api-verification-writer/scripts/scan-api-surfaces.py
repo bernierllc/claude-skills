@@ -749,9 +749,10 @@ def main(argv: list[str] | None = None) -> int:
     # code mounts under a prefix the spec omits (/mcp for --exclude /api/v1/mcp); only when no excluded operation
     # is left to reach the route, because an operation that does has its own pairing above. An --exclude value
     # whose operations an exact handler already owns cannot also claim a router that merely ends the same way.
-    owned_ops = [o for o in excluded_ops if o not in pairing_ops]
+    owned_ops = [o for o in excluded_ops if (o["method"], canon(o["path"])) in own_excluded]
     covers = lambda e, p: canon(p) == canon(e.rstrip("/")) or canon(p).startswith(canon(e.rstrip("/")) + "/")
-    tail_of = lambda e, r: canon(e.rstrip("/")).endswith(canon(r["path"].rstrip("/"))) and not reaches([o for o in owned_ops if covers(e, o["path"])], r)
+    owned_under = {e: [o for o in owned_ops if covers(e, o["path"])] for e in args.exclude}
+    tail_of = lambda e, r: canon(e.rstrip("/")).endswith(canon(r["path"].rstrip("/"))) and not reaches(owned_under[e], r)
     mount_of = lambda r: literal(r["path"]) and any(tail_of(e, r) for e in args.exclude) and not reaches(pairing_ops, r)
     paired = lambda i, r: owner.get(i, -1) >= len(compared) and literal(r["path"])
     held = [r for i, r in enumerate(code_routes) if paired(i, r)]  # drift still lists them as members of a shared-path group
