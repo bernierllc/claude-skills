@@ -282,10 +282,65 @@ def _hook(path, cmd):
                           capture_output=True, text=True, timeout=10)
 
 
+# Review of b3484eb: with a file beside the hook broken, the old crash rule let these through
+REPRO_A = 'x=`cat <<E $(\n)\nE\ngh repo "edit" --default-branch dev`'
+REPRO_B = "x=$(cat <<E\nE\\\n\n)\ncat <<E\n$(gh repo e''dit --default-branch dev)\nE"
+
+
+def _install(tmp_path):
+    for name in ("parable.py", "gh_api_write_guard_v110.py"):
+        shutil.copy(os.path.join(os.path.dirname(HOOK), name), tmp_path)
+    return shutil.copy(HOOK, tmp_path)
+
+
+@pytest.mark.parametrize("cmd", [REPRO_A, REPRO_B])
+def test_the_review_repros_are_refused_by_a_full_install(tmp_path, cmd):
+    assert _hook(_install(tmp_path), cmd).returncode == 2
+
+
+@pytest.mark.parametrize("damage", ["missing", "empty", "truncated", "unreadable"])
+@pytest.mark.parametrize("name", ["parable.py", "gh_api_write_guard_v110.py"])
+def test_a_broken_file_beside_the_hook_refuses_every_command(tmp_path, name, damage):
+    copy, path = _install(tmp_path), tmp_path / name
+    if damage == "missing":
+        path.unlink()
+    elif damage == "unreadable":
+        path.chmod(0)
+        if os.access(path, os.R_OK):
+            pytest.skip("this user reads any file")
+    else:
+        data = path.read_bytes()
+        path.write_bytes(b"" if damage == "empty" else data[:data.rindex(b"\ndef ")])  # still valid Python
+    for cmd in (REPRO_A, REPRO_B, "g''h api -X DELETE repos/o/r/rulesets/1", "ls"):
+        run = _hook(copy, cmd)
+        assert run.returncode == 2 and "could not be loaded" in run.stderr, (cmd, run.stderr)
+
+
+@pytest.mark.parametrize("cmd", ["ls <#x", "echo a >#o", "[[ a <#b ]]"])
+def test_a_redirect_into_a_comment_is_refused_at_the_deadline(cmd):
+    run = _hook(HOOK, cmd)
+    assert run.returncode == 2 and "seconds" in run.stderr, run.stderr
+
+
+def test_an_alarm_that_fires_while_being_cancelled_refuses(tmp_path):
+    wrapper = tmp_path / "w.py"
+    wrapper.write_text(
+        "import runpy, signal, sys\n"
+        "real = signal.setitimer\n"
+        "def setitimer(which, seconds, *a):\n"
+        "    real(which, seconds, *a)\n"
+        "    if not seconds:\n"
+        "        signal.raise_signal(signal.SIGALRM)\n"
+        "signal.setitimer = setitimer\n"
+        f"sys.argv = [{HOOK!r}]\n"
+        f"runpy.run_path({HOOK!r}, run_name='__main__')\n")
+    assert _hook(str(wrapper), "ls").returncode == 2
+
+
 def test_a_copy_without_the_parser_fails_closed(tmp_path):
     copy = shutil.copy(HOOK, tmp_path)
     run = _hook(copy, D)
-    assert run.returncode == 2 and "could not be inspected" in run.stderr
+    assert run.returncode == 2 and "could not be loaded" in run.stderr
 
 
 @pytest.mark.parametrize("before", [f"{D}; ", ""])  # "": nothing protected on the line, so only the deadline refuses
@@ -307,7 +362,7 @@ def test_installed_copy_of_this_version_matches_source():
     installed = os.path.join(HOME, ".claude", "hooks", "gh-api-write-guard.py")
     if not os.path.isfile(installed) or _version(installed) != _version(HOOK):
         pytest.skip("no installed copy of this version")
-    for source in (HOOK, os.path.join(os.path.dirname(HOOK), "parable.py")):
+    for source in (HOOK, *(os.path.join(os.path.dirname(HOOK), n) for n in ("parable.py", "gh_api_write_guard_v110.py"))):
         with open(os.path.join(os.path.dirname(installed), os.path.basename(source)), "rb") as a, open(source, "rb") as b:
             assert a.read() == b.read()
 

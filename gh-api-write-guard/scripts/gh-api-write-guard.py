@@ -36,7 +36,8 @@ Threat model: the hook parses the line with the vendored shell parser beside it 
 removed, and every word records whether run-time expansion can change it (dynamic) or split it into more words
 (split). On a line it can parse, command decisions use those roles, so a quoted ';' or a body value reading '-X GET' is just
 data. Regexes over the text also decide: curl and wget hosts and protected paths, xargs/eval/exec/source near
-`api`, a line it cannot parse, a line it cannot judge in time, a heredoc near a protected api path, an expansion cap and a crash of the hook. When it
+`api`, a line it cannot parse, a line it cannot judge in time, a heredoc near a protected api path, an expansion cap and a crash of the hook. A parser or 1.1.0 file that does not
+load as shipped refuses every command. When it
 can read the call, it blocks a write whose endpoint is built at run time or is not canonical (%-encoded, dot
 segments, //), a split word near a protected path, a gh subcommand built at run time, and xargs/eval/exec/source
 near `api`.
@@ -48,6 +49,7 @@ input is not an access control; the hook is a guard rail for the agent's own she
 
 Input: Claude Code PreToolUse JSON on stdin (`tool_input.command`). `--version` prints HOOK_VERSION.
 """
+import hashlib
 import importlib.util
 import json
 import os
@@ -112,6 +114,13 @@ class Redir(str):
     """An unquoted redirection operator. The next word is its target (none after `>&-` / `<&-`)."""
 
 
+# The two files beside this hook. A missing, empty, truncated, unreadable or changed one refuses every command.
+OWN_FILES = {
+    "parable.py": "cf768550f4e60afe94a5dd19cb7f2005ed22bf7fa071c58f4cfe5bb1ab85051e",
+    "gh_api_write_guard_v110.py": "2abbdb0fd22d0d51e3c535cd963051e49e31f87ecd8e34d0a74e486854328fac",
+}
+
+
 class Mark(str):
     """The URL from a `# ask: <URL>` comment; it ends the command on that line."""
 
@@ -125,6 +134,9 @@ _parable = None
 
 def _load(name, filename):
     path = os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
+    with open(path, "rb") as f:
+        if hashlib.sha256(f.read()).hexdigest() != OWN_FILES[filename]:
+            raise ImportError(filename + " is not the file this hook shipped with")
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -132,7 +144,7 @@ def _load(name, filename):
 
 
 def _parser_module():
-    """The vendored parser beside this file. A missing copy raises out of main(), which refuses protected-looking lines."""
+    """The vendored parser beside this file."""
     global _parable
     if _parable is None:
         module = _load("gh_guard_parable", "parable.py")
@@ -1033,12 +1045,17 @@ def violations(cmd, depth=0, defined=False, env=None):
 _v110 = None
 
 
-def _floor(cmd):
-    """What 1.1.0 refuses stays refused. Its lexer and Parable misread different lines, and every attempt to
-    match one to the other left shapes that newly passed, so 1.1.0 (byte for byte, beside this file) also judges."""
+def _floor_module():
     global _v110
     if _v110 is None:
         _v110 = _load("gh_guard_v110", "gh_api_write_guard_v110.py")
+    return _v110
+
+
+def _floor(cmd):
+    """What 1.1.0 refuses stays refused. Its lexer and Parable misread different lines, and every attempt to
+    match one to the other left shapes that newly passed, so 1.1.0 (byte for byte, beside this file) also judges."""
+    _floor_module()
     _v110.CWD = CWD
     _v110.create_refusal = create_refusal
     _v110._used_markers, _v110._started = set(), _started  # one line, one time budget
@@ -1526,15 +1543,24 @@ def main():
     global CWD
     CWD = data.get("cwd") or CWD
     signal.signal(signal.SIGALRM, _too_slow)
-    signal.setitimer(signal.ITIMER_REAL, HARD_DEADLINE_S)
-    try:
-        found = violations(cmd)
-    except _TooSlow:  # the parser is exponential on deeply nested $( $( and <( <(
+    try:  # the alarm can fire while it is being cancelled; that raises out of the finally and still refuses
+        try:
+            signal.setitimer(signal.ITIMER_REAL, HARD_DEADLINE_S)
+            try:  # both files load before anything is judged
+                _parser_module()
+                _floor_module()
+            except Exception as e:
+                found = [f"every command, because the guard's own files could not be loaded ({e}); "
+                         "reinstall all three from outside this session"]
+            else:
+                found = violations(cmd)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+    except _TooSlow:  # the parser is exponential on deeply nested $( $( and <( <(, and never returns on <# or >#
         found = [f"the command could not be inspected in {HARD_DEADLINE_S:.0f} seconds; write it more simply"]
     except Exception as e:  # shortcut: a crash fails closed when the text names api, curl, wget, alias or repo edit (GAWG-03)
         found = [f"the command could not be inspected ({type(e).__name__})"] if re.search(
             r"\bapi\b|\b(curl|wget|alias)\b|\brepo\s+edit\b", cmd) else []
-    signal.setitimer(signal.ITIMER_REAL, 0)
     if not found:
         return 0
     sys.stderr.write(

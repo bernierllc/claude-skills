@@ -31,6 +31,8 @@ These pass, or can pass. They are classes, not a complete list; the open list, w
 - Organization and enterprise objects reached by other path roots: `teams/`, `scim/`, `admin/` and `enterprise/`.
 - Other clients and scripts.
 - Hook input that is valid JSON of an unexpected shape.
+- False refusal: a `<#` or `>#` (`ls <#x`) never finishes parsing, so the command is refused after 7 seconds, though 1.1.0 allowed it. Put a space and a file name after the redirect, or drop it.
+- The simplest heredoc shape passes 1.1.0 and 1.2.0: `cat <<E`, then `$(gh repo edit --default-branch dev)`, then `E`, each on its own line.
 - Substitutions inside an unquoted heredoc body. The two shapes below pass 1.1.0 and 1.2.0, and bash 3.2 and 5 both run the command:
 
   ```bash
@@ -81,7 +83,7 @@ doppler run --only-secrets GH_TOKEN -p <project> -c <config> -- gh api -X POST r
 
 ## Wiring it
 
-Copy all three of `scripts/gh-api-write-guard.py`, `scripts/parable.py` and `scripts/gh_api_write_guard_v110.py` into the same owner-only directory, such as `~/.claude/hooks/` (no group or other write on any of them; the hook mode 0755), then wire it by hand into the user settings (upgrading from 1.1.0 or earlier: copy `parable.py` and `gh_api_write_guard_v110.py` first and the hook last, because the new hook without them refuses every protected-looking command, including the `cp` that would add them), `~/.claude/settings.json`, as a user-scope hook:
+Copy all three of `scripts/gh-api-write-guard.py`, `scripts/parable.py` and `scripts/gh_api_write_guard_v110.py` into the same owner-only directory, such as `~/.claude/hooks/` (no group or other write on any of them; the hook mode 0755), then wire it by hand into the user settings (upgrading from 1.1.0 or earlier: copy `parable.py` and `gh_api_write_guard_v110.py` first and the hook last, because the new hook without them, or with either one changed, refuses every command it is asked about, including the `cp` that would add them), `~/.claude/settings.json`, as a user-scope hook:
 
 ```
 {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/gh-api-write-guard.py", "timeout": 10}]}]}}
