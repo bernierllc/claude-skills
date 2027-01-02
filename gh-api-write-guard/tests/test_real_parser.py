@@ -191,6 +191,11 @@ ALLOWED += [
 ]
 
 
+def test_the_skill_pins_the_vendored_parser_digest():
+    root = Path(__file__).resolve().parent.parent
+    assert hashlib.sha256((root / "scripts" / "parable.py").read_bytes()).hexdigest() in (root / "SKILL.md").read_text()
+
+
 def test_the_whole_vendored_parser_file_is_pinned():
     # the upstream digest covers only the code below the marker; this one also stops anything added above it
     data = (Path(__file__).resolve().parent.parent / "scripts" / "parable.py").read_bytes()
@@ -283,9 +288,10 @@ def test_a_copy_without_the_parser_fails_closed(tmp_path):
     assert run.returncode == 2 and "could not be inspected" in run.stderr
 
 
+@pytest.mark.parametrize("before", [f"{D}; ", ""])  # "": nothing protected on the line, so only the deadline refuses
 @pytest.mark.parametrize("opening", ["$(", "<("])
-def test_a_line_the_parser_cannot_finish_in_time_is_refused(opening):
-    run = _hook(HOOK, f"{D}; echo " + opening * 24 + "1" + ")" * 24)
+def test_a_line_the_parser_cannot_finish_in_time_is_refused(opening, before):
+    run = _hook(HOOK, before + "echo " + opening * 24 + "1" + ")" * 24)
     assert run.returncode == 2 and "seconds" in run.stderr, run.stderr
 
 

@@ -8,6 +8,8 @@ version: 1.2.0
 
 A Claude Code `PreToolUse` hook on `Bash`, in `scripts/gh-api-write-guard.py`. Exit 2 blocks the call and stderr says why. The line is parsed by `scripts/parable.py` (the MIT-licensed [Parable](https://github.com/ldayton/Parable) shell parser, v0.1.0, unmodified apart from a licence header), which must sit beside the hook. `scripts/gh_api_write_guard_v110.py`, the released 1.1.0 hook byte for byte, also sits beside it: a line the new checks allow is judged again by 1.1.0, so the hook refuses whatever either refuses. That keeps 1.1.0's false positives. A line the hook cannot finish judging within 7 seconds is refused, whatever it contains. `scripts/gh-api-write-guard.py --version` prints the hook version.
 
+Vendored parser: `src/parable.py` of https://github.com/ldayton/Parable at commit `5b23c838111f1c9c2cb3ef5f1e8170ebc2ce9abe` (the same bytes as tag `v0.1.0`), with the MIT license text in the file's header. SHA-256 of `scripts/parable.py`: `cf768550f4e60afe94a5dd19cb7f2005ed22bf7fa071c58f4cfe5bb1ab85051e`. The tests fail if the file and this line differ.
+
 ## What it refuses
 
 Known exceptions are in "Known limits".
