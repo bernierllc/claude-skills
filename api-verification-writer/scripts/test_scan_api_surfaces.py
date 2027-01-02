@@ -761,6 +761,23 @@ def test_match_routes_is_iterative_and_fast_at_scale():
     assert len(documented) == 10 and len(unresolved) == 1 and len(unresolved[0][0]) == n
 
 
+def test_a_thousand_routers_sharing_a_param_path_scan_without_recursion_error():
+    n = 1000  # one GET /:id router per resource, each documented as /resourceN/{id}: matching depth must not follow the router count
+    with tempfile.TemporaryDirectory() as d:
+        _mounted(Path(d), {f"/resource{i}/{{id}}": {"get": {}} for i in range(n)},
+                 {f"r{i}.ts": "router.get('/:id', h)\n" for i in range(n)})
+        code, out = scan(Path(d), "--fail-on-findings")
+        assert code == 0 and out["findings"] == [] and len(out["code_routes"]) == n, (code, out["findings"][:3])
+
+
+def test_exclude_ignores_parameter_names():
+    with tempfile.TemporaryDirectory() as d:  # /private/items/{id} excludes both spellings of the handler, exactly as it documents both
+        _mounted(Path(d), {"/private/items/{id}": {"get": {}}, "/health": {"get": {}}},
+                 {"a.ts": "app.get('/private/items/:id', h)\n", "b.ts": "app.get('/private/items/:slug', h)\n", "h.ts": "app.get('/health', h)\n"})
+        code, out = scan(Path(d), "--exclude", "/private/items/{id}", "--fail-on-findings")
+        assert code == 0 and out["findings"] == [], out["findings"]
+
+
 def test_two_routers_sibling_shapes_of_the_collapse():
     with tempfile.TemporaryDirectory() as d:  # same relative path, different methods: each needs its own operation
         routers = {"a.ts": "router.get('/items', h)\n", "b.ts": "router.post('/items', h)\n"}
