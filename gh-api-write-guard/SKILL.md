@@ -87,6 +87,8 @@ Copy both `scripts/gh-api-write-guard.py` and `scripts/parable.py` into the same
 
 AEC users: the hand-installed user hooks guide in the AEC documentation (file `hand-installed-user-hooks.md`) describes hand-installing a user-scope hook. Then run the installer above if you want the one allowed create. The running version is what the hand-wired command itself reports: run the exact command the user settings call, with `--version`. A manifest or a skill directory is not evidence.
 
+To uninstall the hook, delete its `PreToolUse` entry from the user settings first, then delete `gh-api-write-guard.py` and `parable.py` from the hooks directory. That order matters: a settings entry pointing at a missing script makes `python3` exit 2, which blocks every Bash call. `install_config.py --remove` only turns ruleset creation off and leaves the hook running.
+
 A machine counts as rolled out only when all hold: the settings' own command answers `--version` with the new hook version, the user settings call the installed copy, the installation file has all five values, and a create in the exact shape above, with a real open ask, is allowed.
 
 ## Tests

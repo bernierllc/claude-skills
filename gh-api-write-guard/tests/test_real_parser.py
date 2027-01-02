@@ -1,6 +1,7 @@
 """Commands are judged as parsed: quoting, chaining, pipes, subshells, env prefixes, variables, heredocs.
 Message text naming a protected call is still refused, as in 1.0.1. Also: the version agrees everywhere and an installed copy of this version is byte-identical to the source."""
 import hashlib
+from pathlib import Path
 import json
 import os
 import shutil
@@ -171,6 +172,30 @@ BLOCKED += [
     f"GIT_EDITOR=sh git commit -m 'gh api -X DELETE {R}'",
     f"GIT_CONFIG_GLOBAL=/tmp/c git commit -m 'gh api -X DELETE {R}'",
 ]
+
+# Review of a5693378: every heredoc in a substitution needs its own delimiter line after its own opener.
+BLOCKED += [t.replace("@", E) for t in (
+    "x=`: E\ncat <<E`\n@\nE", "echo `: E\ncat <<E`\n@\nE", "x=`true E\ncat <<E`\n@\nE",
+    "x=$(cat <<E\nE)\ncat <<E\n$(@)\nE", "x=`cat <<E\nE)`\ncat <<E\n$(@)\nE",
+    "x=$(cat <<-E\n\tE)\ncat <<E\n$(@)\nE", "x=`cat <<-E\n\tE)`\ncat <<E\n$(@)\nE",
+    "x=$(cat <<E <<F\nE\nF)\ncat <<F\n$(@)\nF", "diff <(: E\ncat <<E) /dev/null\n@\nE",
+    "cat <(: E\ncat <<E)\n@\nE", "x=$( (cat) <<E)\n@\nE", "x=$({ cat; } <<E)\n@\nE", "a=( $(cat <<E) )\n@\nE",
+    "x=$(cat <<E\nE)\n(cat <<E)\n@\nE",
+    "echo hi;\r@", "echo $((@))", "(( @ ))", "x=$((@))", "a[$((@))]=1", "[[ $((@)) ]]",
+    "x=`: #\\\n@`", "echo `: #\\\n@`", "x=`cat <<'E'\nhi\\\nE\n@\nE`",
+    "bash -c \"cat <<'E'\nhi\\\nE\n@\nE\"", "eval \"cat <<'E'\nhi\\\nE\n@\nE\"",
+)]
+ALLOWED += [
+    "x=$(cat <<-E\n\thi\n\tE\n); gh api user", "x=$(cat <<E <<F\n1\nE\n2\nF\n); gh api user",
+    "x=`cat <<E\nhi\nE\n`; gh api user", "echo $((a + b)) $((x ? y : z)); gh api user",
+]
+
+
+def test_the_whole_vendored_parser_file_is_pinned():
+    # the upstream digest covers only the code below the marker; this one also stops anything added above it
+    data = (Path(__file__).resolve().parent.parent / "scripts" / "parable.py").read_bytes()
+    assert hashlib.sha256(data).hexdigest() == "cf768550f4e60afe94a5dd19cb7f2005ed22bf7fa071c58f4cfe5bb1ab85051e"
+
 
 @pytest.mark.parametrize("cmd", ALLOWED)
 def test_allowed(cmd):

@@ -131,8 +131,30 @@ def _parser_module():
         spec = importlib.util.spec_from_file_location("gh_guard_parable", path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
+        _mark_closed_heredocs(module.Parser)
         _parable = module
     return _parable
+
+
+def _mark_closed_heredocs(parser_class):
+    """The parser does not say whether a heredoc met its delimiter, so mark each one that does: a line after its own
+    opener that is exactly the delimiter. `EOF)`, end of text, and a body the parser never read stay unmarked."""
+    gather = parser_class._gather_heredoc_bodies
+
+    def marked(self):
+        for doc in self._pending_heredocs:
+            start = self.pos
+            while self.pos < self.length:
+                line, end = self._read_heredoc_line(doc.quoted)
+                if self._line_matches_delimiter(line, doc.delimiter, doc.strip_tabs)[0]:
+                    doc.closed = True
+                    break
+                self.pos = end + 1
+            self.pos = start
+            self._pending_heredocs = [doc]  # one at a time, so the next one starts where this one ended
+            gather(self)
+
+    parser_class._gather_heredoc_bodies = marked
 
 
 def lex(cmd):
@@ -142,6 +164,13 @@ def lex(cmd):
     the line (the parser rejects it, NUL, ${..} holding quotes or substitutions)."""
     if "\x00" in cmd:
         raise ValueError("NUL in command")
+    # Neither of these is known to reach a write; they are refused because how bash reads them depends on context.
+    if "\r" in cmd:
+        raise Unparsed("carriage return in command")
+    if "\\\n" in cmd and re.search(r"<<-?[ \t]*(?:\\|['\"])", cmd):
+        raise Unparsed("a backslash-newline beside a quoted-delimiter heredoc")
+    if "`" in cmd and re.search(r"#[^\n]*\\\n", cmd):  # the parser joins it before the substitution is seen
+        raise Unparsed("a continued comment beside backticks")
     items, subs = _tokens(cmd)
     # The parser drops comments, so the `# ask:` marker is recovered here: it counts only when the parser itself
     # treats that `#` as a comment (a word at that spot would add a token; inside a comment it adds none).
@@ -348,22 +377,21 @@ def _brace(cmd, j):
     raise ValueError("unbalanced ${")
 
 
-def _unclosed_heredocs(body, source):
-    """A heredoc opened in a substitution whose delimiter does not stand alone on a line inside it (`$(cat <<E)`,
-    `EOF)`): bash versions run the following lines as commands and the parser drops or keeps them as data, so the
-    line cannot be followed."""
+def _unclosed_heredocs(body):
+    """A heredoc opened in a substitution must end inside it on its own delimiter line (not `$(cat <<E)` or
+    `EOF)`): otherwise bash versions run the following lines as commands and the parser drops or keeps them as data."""
     for item in body:
         doc = getattr(item, "heredoc", None)
-        if doc is None:
-            continue
-        text = re.sub(r"(?m)^\t+", "", source) if doc.strip_tabs else source
-        if doc.content + str(item) + "\n" not in text:
+        if doc is not None and not getattr(doc, "closed", False):
             raise Unparsed("a heredoc that does not end inside its substitution")
 
 
 def _arithmetic(text):
     """Quotes do not stop a substitution inside arithmetic (`(( '$(x)' ))` runs x), so any substitution there is
-    refused. Unbalanced parentheses mean bash reads `((` as two subshells, which run commands."""
+    refused. Unbalanced parentheses mean bash reads `((` as two subshells, which run commands. Two words side by
+    side (`gh repo`, `x --flag`) are not arithmetic."""
+    if re.search(r"[A-Za-z_]\w*\s+(?:[A-Za-z_]|--?[A-Za-z])", text):
+        raise Unparsed("a command inside arithmetic")
     depth = 0
     for c in text:
         depth += (c == "(") - (c == ")")
@@ -398,7 +426,7 @@ def _word(raw, subs):
             body = []
             _emit(node.command, body, subs)
             subs.append(body)
-            _unclosed_heredocs(body, raw[i:parser.pos])
+            _unclosed_heredocs(body)
         add("`..`" if method == "_parse_backtick_substitution" else "$(..)", True, s)
         return parser.pos
 
