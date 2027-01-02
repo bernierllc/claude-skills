@@ -914,6 +914,29 @@ def test_one_router_mounted_twice_is_one_route_and_the_second_mount_is_a_known_b
         assert res["findings"] == [] and len(res["code_routes"]) == 1
 
 
+def test_an_excluded_handler_is_the_last_resort_when_a_documented_router_is_also_reached_by_another_operation():
+    spec = {"/private/x/y/items": {"get": {}}, "/public/x/y/items": {"get": {}}}
+    routers = {"a.ts": "router.get('/x/y/items', h)\n", "b.ts": "router.get('/items', h)\n"}
+    flags = ("--exclude", "/private", "--exclude", "/y")
+    with tempfile.TemporaryDirectory() as d:
+        assert _mounted(Path(d), spec, routers, *flags)["findings"] == []
+    with tempfile.TemporaryDirectory() as d:  # an independently excluded handler at /y/items must not change the verdict
+        res = _mounted(Path(d), spec, {**routers, "h.ts": "app.get('/y/items', h)\n"}, *flags)
+        assert res["findings"] == [], res["findings"]
+
+
+def test_exact_exclude_flags_cost_is_linear_without_a_broad_flag_in_front():
+    import time
+    n = 3000
+    with tempfile.TemporaryDirectory() as d:  # every flag is exact and no broad one short-circuits; kept routers also meet every flag
+        files = {f"s{i}.ts": f"app.get('/public/s{i}', h)\n" for i in range(n)}
+        flags = [a for i in range(n) for a in ("--exclude", f"/private/r{i}")]
+        start = time.process_time()
+        res = _mounted(Path(d), {f"/private/r{i}": {"get": {}} for i in range(n)}, files, *flags)
+        assert time.process_time() - start < 5, time.process_time() - start
+        assert len(res["findings"]) == n, len(res["findings"])
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

@@ -586,7 +586,8 @@ def scan_code(root: Path, nested_repos: list[str], findings: list[dict] | None =
                     routes.append({"method": meth.upper(), "path": normalize(path), "file": rel, "framework": "flask"})
     # one registration, one entry. Express/FastAPI/Flask paths are router-relative (mount prefixes are not
     # resolved), so the same (method, path) in two files can be two different routes; only a repeat within one
-    # file is a duplicate, whatever its parameters are called (matching ignores names too). A Next path is the file's location, so the same path from two files (a re-export) is one route.
+    # file is a duplicate, whatever its parameters are called (matching ignores names too; normalize() also drops a
+    # Flask converter, so `<int:a>` and `<uuid:b>` in one file are one route here, a known limit). A Next path is the file's location, so the same path from two files (a re-export) is one route.
     seen: dict[tuple[str, str, str], dict] = {}
     for r in routes:
         if r["method"] != "OPTIONS":  # CORS preflight, never documented
@@ -644,14 +645,18 @@ def match_routes(spec_ops: list[dict], code_routes: list[dict], private: set[int
     for (meth, path), k in ops.items():
         if (meth, path) in groups:
             continue
-        # the groups this operation's path ends with, longest first. Greedy is optimal here: anything a shorter
-        # group gives this operation is also a tail of every other path that reaches that group, so taking the
-        # longest free group never costs a later operation a match (no augmenting path, no recursion).
+        # the groups this operation's path ends with, longest first. Greedy is optimal without `private`: anything a
+        # shorter group gives this operation is also a tail of every other path that reaches that group, so taking the
+        # longest free group never costs a later operation a match (no augmenting path, no recursion). A private
+        # group only some operations may take breaks that argument; the last-resort rule below covers the common case
+        # and the rest is a heuristic limit until mounts are resolved.
         ends = [(meth, path[i:]) for i in range(1, len(path) - 1) if path[i] == "/" and (meth, path[i:]) in groups
                 and (k >= first_private_op or (meth, path[i:]) not in private_groups)]
         for g in ends:
             reach[g] = reach.get(g, 0) + 1
         g = next((g for g in ends if free[g]), None)
+        if g in private_groups:  # a handler excluded by its own path is the last resort when a free router is also reached by another operation: that operation documents it
+            g = next((h for h in ends if free[h] and h not in private_groups and reach[h] > 1), g)
         if g:
             owner[free[g].pop()] = k
     documented |= set(owner)
@@ -748,9 +753,19 @@ def main(argv: list[str] | None = None) -> int:
 
     nested: list[str] = []
     code_routes = [] if args.no_code_scan else scan_code(root, nested, findings)
-    excluded = lambda path: any(canon(path) == canon(e.rstrip("/")) or canon(path).startswith(canon(e.rstrip("/")) + "/") for e in args.exclude)  # parameter names never decide exclusion
+    def covered_by(values: list[str]):
+        """A test for 'path equals or sits under one of these prefixes': the canonical prefixes go in a set once, and a
+        path is checked at each of its own segment cuts, so the cost does not grow with the number of flags.
+        Parameter names never decide a match."""
+        prefixes = {canon(v.rstrip("/")) for v in values}
+
+        def test(path: str) -> bool:
+            c = canon(path)
+            return c in prefixes or any(c[:i] in prefixes for i, ch in enumerate(c) if ch == "/")
+        return test
+    excluded = covered_by(args.exclude)
     if args.prefix:
-        under = lambda path: any(canon(path) == canon(p.rstrip("/")) or canon(path).startswith(canon(p.rstrip("/")) + "/") for p in args.prefix)  # parameter names never decide scope
+        under = covered_by(args.prefix)
         had_spec = bool(spec_ops)
         spec_ops = [o for o in spec_ops if under(o["path"])]
         code_routes = [r for r in code_routes if under(r["path"])]
@@ -780,12 +795,17 @@ def main(argv: list[str] | None = None) -> int:
                 excluded_under[p[:cut]].append(o)
     reaches_under = {ce: reacher(ops) for ce, ops in excluded_under.items()}
     reaches_compared = reacher(compared)
+    tail_values: dict[str, list[str]] = {}  # each tail of an --exclude value (cut at every '/') -> the values ending with it
+    for ce in excluded_under:
+        for i, ch in enumerate(ce):
+            if ch == "/":
+                tail_values.setdefault(ce[i:], []).append(ce)
     mount_memo: dict[tuple[str, str], bool] = {}  # routers sharing a path share the verdict, so it is not recomputed per router
 
     def mount_of(r: dict) -> bool:
         key = (r["method"], canon(r["path"]))
         if key not in mount_memo:
-            mount_memo[key] = literal(r["path"]) and any(ce.endswith(canon(r["path"].rstrip("/"))) and not reaches_under[ce](r) for ce in excluded_under)
+            mount_memo[key] = literal(r["path"]) and any(not reaches_under[ce](r) for ce in tail_values.get(canon(r["path"].rstrip("/")), ()))
         return mount_memo[key]
     code_routes = [r for i, r in enumerate(code_routes)
                    if not (excluded(r["path"]) or paired(i, r) or mount_of(r) and not reaches_compared(r))]  # a route a kept op documents stays, even under an excluded mount
