@@ -639,6 +639,27 @@ def test_exclude_does_not_flag_a_documented_pair_and_next_reexports_are_one_rout
         res = _mounted(Path(d), paths, both)
         code, out = scan(Path(d), "--exclude", "/v1/hello/b")
         assert code == 0 and out["findings"] == [] and len(out["code_routes"]) == 1, out
+    with tempfile.TemporaryDirectory() as d:  # one excluded operation covers one router: a second router ending the same way is still reported
+        _mounted(Path(d), {"/v1/hello/b/items": {"get": {}}, "/health": {"get": {}}},
+                 {"a.ts": "router.get('/items', h)\n", "z.ts": "router.get('/items', h)\n"})
+        code, out = scan(Path(d), "--exclude", "/v1/hello/b", "--fail-on-findings")
+        assert code == 2 and len(out["code_routes"]) == 1 and out["findings"], out
+    with tempfile.TemporaryDirectory() as d:  # the same with a kept operation that matches: the finding still names every router of the group
+        _mounted(Path(d), {"/v1/hello/a/items": {"get": {}}, "/v1/hello/b/items": {"get": {}}},
+                 {"a.ts": "router.get('/items', h)\n", "b.ts": "router.get('/items', h)\n", "c.ts": "router.get('/items', h)\n"})
+        code, out = scan(Path(d), "--exclude", "/v1/hello/b", "--fail-on-findings")
+        # which of the three is the excluded mount is unknowable, so none may be dropped from the report
+        assert code == 2 and [sorted(f["files"]) for f in out["findings"]] == [["src/a.ts", "src/b.ts", "src/c.ts"]], out
+
+
+def test_shared_path_without_an_operation_is_one_finding_and_parameter_names_do_not_split_a_route():
+    with tempfile.TemporaryDirectory() as d:  # two routers share /items, no operation ends with it: one finding, not two with one id
+        res = _mounted(Path(d), {"/ok": {"get": {}}}, {"a.ts": "router.get('/items', h)\n", "b.ts": "router.get('/items', h)\n",
+                                                        "c.ts": "router.get('/ok', h)\n"})
+        assert [(f["id"], f["files"]) for f in res["findings"]] == [("GET /items", ["src/a.ts", "src/b.ts"])], res["findings"]
+    with tempfile.TemporaryDirectory() as d:  # /items/:id and /items/:slug are one route to the matcher, so one route in the inventory
+        res = _mounted(Path(d), {"/v1/items/{id}": {"get": {}}}, {"a.ts": "router.get('/items/:id', h)\nrouter.get('/items/:slug', h)\n"})
+        assert res["findings"] == [] and len(res["code_routes"]) == 1, res
     with tempfile.TemporaryDirectory() as d:  # the same Next path from two files (a re-export) is one route, so one operation covers it
         root = Path(d)
         (root / "openapi.json").write_text(json.dumps({"security": [{"k": []}], "paths": {"/api/items": {"get": {}}}}))
