@@ -1,12 +1,14 @@
 ---
 name: gh-api-write-guard
 description: Use when installing or changing the PreToolUse hook aimed at an agent's honest or accidental changes to GitHub objects an administrator owns (repository rulesets, branch protection, environments, the default branch, and anything under an orgs/, organizations/ or enterprises/ path) through gh api, gh repo edit, curl or wget (it refuses the forms it can read; some get past), when switching on its one allowed write (creating a branch ruleset under a verified ask), or when a command was just refused with a gh-api-write-guard message. Ships the hook, the installation-file writer and its tests.
-version: 1.1.0
+version: 1.2.0
 ---
 
 # gh-api-write-guard
 
-A Claude Code `PreToolUse` hook on `Bash`, in `scripts/gh-api-write-guard.py`. Exit 2 blocks the call and stderr says why. `scripts/gh-api-write-guard.py --version` prints the hook version.
+A Claude Code `PreToolUse` hook on `Bash`, in `scripts/gh-api-write-guard.py`. Exit 2 blocks the call and stderr says why. The line is parsed by `scripts/parable.py` (the MIT-licensed [Parable](https://github.com/ldayton/Parable) shell parser, v0.1.0, unmodified apart from a licence header), which must sit beside the hook. `scripts/gh_api_write_guard_v110.py`, the released 1.1.0 hook byte for byte, also sits beside it: a line the new checks allow is judged again by 1.1.0, so the hook refuses whatever either refuses. That keeps 1.1.0's false positives. A line the hook cannot finish judging within 7 seconds is refused, whatever it contains. `scripts/gh-api-write-guard.py --version` prints the hook version.
+
+Vendored parser: `src/parable.py` of https://github.com/ldayton/Parable at commit `5b23c838111f1c9c2cb3ef5f1e8170ebc2ce9abe` (the same bytes as tag `v0.1.0`), with the MIT license text in the file's header. SHA-256 of `scripts/parable.py`: `cf768550f4e60afe94a5dd19cb7f2005ed22bf7fa071c58f4cfe5bb1ab85051e`. The tests fail if the file and this line differ.
 
 ## What it refuses
 
@@ -29,6 +31,22 @@ These pass, or can pass. They are classes, not a complete list; the open list, w
 - Organization and enterprise objects reached by other path roots: `teams/`, `scim/`, `admin/` and `enterprise/`.
 - Other clients and scripts.
 - Hook input that is valid JSON of an unexpected shape.
+- False refusal: a `<#` or `>#` (`ls <#x`) never finishes parsing, so the command is refused after 7 seconds, though 1.1.0 allowed it. Put a space and a file name after the redirect, or drop it.
+- The simplest heredoc shape passes 1.1.0 and 1.2.0: `cat <<E`, then `$(gh repo edit --default-branch dev)`, then `E`, each on its own line.
+- Substitutions inside an unquoted heredoc body. The two shapes below pass 1.1.0 and 1.2.0, and bash 3.2 and 5 both run the command:
+
+  ```bash
+  x=$(cat <<E
+  `gh repo edit --default-branch dev`
+  E
+  )
+  ```
+
+  ```bash
+  cat <<E
+  $(( '$(gh repo edit --default-branch dev)' ))
+  E
+  ```
 
 Known false positives: a line that mentions `eval`, `source`, `xargs`, `parallel` or `exec` and `api` can be refused, in prose (`echo "do not source the api docs"`) or as a real command (`source .env && curl https://api.example.com/x`).
 
@@ -65,13 +83,15 @@ doppler run --only-secrets GH_TOKEN -p <project> -c <config> -- gh api -X POST r
 
 ## Wiring it
 
-Copy `scripts/gh-api-write-guard.py` to an owner-only location such as `~/.claude/hooks/gh-api-write-guard.py` (mode 0755, no group or other write), then wire it by hand into the user settings, `~/.claude/settings.json`, as a user-scope hook:
+Copy all three of `scripts/gh-api-write-guard.py`, `scripts/parable.py` and `scripts/gh_api_write_guard_v110.py` into the same owner-only directory, such as `~/.claude/hooks/` (no group or other write on any of them; the hook mode 0755), then wire it by hand into the user settings (upgrading from 1.1.0 or earlier: copy `parable.py` and `gh_api_write_guard_v110.py` first and the hook last, because the new hook without them, or with either one changed, refuses every command it is asked about, including the `cp` that would add them), `~/.claude/settings.json`, as a user-scope hook:
 
 ```
 {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/gh-api-write-guard.py", "timeout": 10}]}]}}
 ```
 
 AEC users: the hand-installed user hooks guide in the AEC documentation (file `hand-installed-user-hooks.md`) describes hand-installing a user-scope hook. Then run the installer above if you want the one allowed create. The running version is what the hand-wired command itself reports: run the exact command the user settings call, with `--version`. A manifest or a skill directory is not evidence.
+
+To uninstall the hook, delete its `PreToolUse` entry from the user settings first, then delete `gh-api-write-guard.py`, `parable.py` and `gh_api_write_guard_v110.py` from the hooks directory. That order matters: a settings entry pointing at a missing script makes `python3` exit 2, which blocks every Bash call. `install_config.py --remove` only turns ruleset creation off and leaves the hook running.
 
 A machine counts as rolled out only when all hold: the settings' own command answers `--version` with the new hook version, the user settings call the installed copy, the installation file has all five values, and a create in the exact shape above, with a real open ask, is allowed.
 
@@ -86,5 +106,5 @@ A machine counts as rolled out only when all hold: the settings' own command ans
 - `test_create_allowed.py`: the one allowed shape and every way off it.
 - `test_trust_check.py`: ownership, mode bits, ACLs, symlinks, no fallback.
 - `test_envelope.py`: the real stdin envelope with stub `doppler` and `gh`: zero sends for refused forms, exactly one for the allowed create.
-- `test_real_parser.py`: quoting, chaining, heredocs, `gh alias`, computed program names and function definitions.
+- `test_real_parser.py`: quoting, chaining, heredocs, `gh alias`, computed program names, function definitions, the installed copy, a missing parser and the time limit.
 - `test_install_config.py`, `test_generic.py` (no maintainer vocabulary on any shipped file).

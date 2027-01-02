@@ -70,6 +70,11 @@ jobs:
         env:
           PROBE_JAIL_REQUIRED: "1"
         run: python3 -B -m unittest discover -v -s adversarial-review/tests -p 'test_*.py'
+      - name: gh-api-write-guard tests
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q pytest
+          "$RUNNER_TEMP/venv/bin/python" -B -m pytest -p no:cacheprovider gh-api-write-guard/tests -q
 
   consistency:
     name: Version + manifest consistency

@@ -1,5 +1,7 @@
 """Commands are judged as parsed: quoting, chaining, pipes, subshells, env prefixes, variables, heredocs.
 Message text naming a protected call is still refused, as in 1.0.1. Also: the version agrees everywhere and an installed copy of this version is byte-identical to the source."""
+import hashlib
+from pathlib import Path
 import json
 import os
 import shutil
@@ -46,6 +48,35 @@ BLOCKED = [
     f"grep '{D}' f > x.sh; sh x.sh",
     f"PATH=/tmp grep '{D}'",
     f"./grep '{D}'",
+    # round 9: `||` is a conditional list, not two pipes, so it gets no read-only exemption
+    f"grep '{D}' f || true",
+    f"grep '{D}' f || sh f",
+    # continuations inside a word
+    f"gh a\\\npi -X DELETE {R}",
+    f"gh api -X DEL\\\nETE {R}",
+    f"true |\\\n| {D}",
+]
+
+# bash 3.2 and/or 5 runs E in each of these
+E = "gh repo edit --default-branch dev"
+BLOCKED += [t.replace("@", E) for t in (
+    # `$((` that is really a subshell in a substitution
+    "echo $((@) )", "echo $((@); true)", 'echo "$((@) )"', "x=$((@)\n)", "echo $((@); (true))", "((@) )", "((@); (true))",
+    # a heredoc that does not end inside its substitution
+    "x=`cat <<E`\n@\nE", "x=$(cat <<E)\n@\nE", 'x="`cat <<E`"\n@\nE', 'x="$(cat <<E)"\n@\nE',
+    "diff <(cat <<E) /dev/null\n@\nE", "x=`cat <<-E`\n\t@\n\tE", "x=`cat <<'E'`\n@\nE", "echo `cat <<E` y\n@\nE",
+    "x=$(cat <<E; true)\n@\nE", "x=$(true; cat <<E)\n@\nE",
+    # a quoted substitution inside arithmetic is still expanded
+    "echo $(( '$(@)' ))", 'echo "$(( \'$(@)\' ))"', "echo $(( '`@`' ))", "echo $(( a['$(@)'] ))", "(( '$(@)' ))", "(( '`@`' ))",
+    "(( x = '$(@)' ))", "! (( '$(@)' ))", "x=$( (( '$(@)' )) )", "if (( '$(@)' )); then :; fi",
+    "while (( '$(@)' )); do break; done", "for (( i='$(@)'; i<0; )); do :; done",
+    "for (( i=0; i<'$(@)'; )); do break; done",
+)]
+ALLOWED += [
+    f"echo $(( (1 + 2) * 3 )); gh api {R}",
+    f"(( n = (n + 1) % 5 )); for ((i=0; i<(n); i++)); do gh api {R}; done",
+    f"echo $((10#$n)); gh api {R}",
+    "x=$(cat <<'E'\nhi\nE\n); gh api user",
 ]
 
 
@@ -142,6 +173,80 @@ BLOCKED += [
     f"GIT_CONFIG_GLOBAL=/tmp/c git commit -m 'gh api -X DELETE {R}'",
 ]
 
+# Review of a5693378: every heredoc in a substitution needs its own delimiter line after its own opener.
+BLOCKED += [t.replace("@", E) for t in (
+    "x=`: E\ncat <<E`\n@\nE", "echo `: E\ncat <<E`\n@\nE", "x=`true E\ncat <<E`\n@\nE",
+    "x=$(cat <<E\nE)\ncat <<E\n$(@)\nE", "x=`cat <<E\nE)`\ncat <<E\n$(@)\nE",
+    "x=$(cat <<-E\n\tE)\ncat <<E\n$(@)\nE", "x=`cat <<-E\n\tE)`\ncat <<E\n$(@)\nE",
+    "x=$(cat <<E <<F\nE\nF)\ncat <<F\n$(@)\nF", "diff <(: E\ncat <<E) /dev/null\n@\nE",
+    "cat <(: E\ncat <<E)\n@\nE", "x=$( (cat) <<E)\n@\nE", "x=$({ cat; } <<E)\n@\nE", "a=( $(cat <<E) )\n@\nE",
+    "x=$(cat <<E\nE)\n(cat <<E)\n@\nE",
+    "echo hi;\r@", "echo $((@))", "(( @ ))", "x=$((@))", "a[$((@))]=1", "[[ $((@)) ]]",
+    "x=`: #\\\n@`", "echo `: #\\\n@`", "x=`cat <<'E'\nhi\\\nE\n@\nE`",
+    "bash -c \"cat <<'E'\nhi\\\nE\n@\nE\"", "eval \"cat <<'E'\nhi\\\nE\n@\nE\"",
+)]
+ALLOWED += [
+    "x=$(cat <<-E\n\thi\n\tE\n); gh api user", "x=$(cat <<E <<F\n1\nE\n2\nF\n); gh api user",
+    "x=`cat <<E\nhi\nE\n`; gh api user", "echo $((a + b)) $((x ? y : z)); gh api user",
+]
+
+
+def test_the_skill_pins_the_vendored_parser_digest():
+    root = Path(__file__).resolve().parent.parent
+    assert hashlib.sha256((root / "scripts" / "parable.py").read_bytes()).hexdigest() in (root / "SKILL.md").read_text()
+
+
+def test_the_whole_vendored_parser_file_is_pinned():
+    # the upstream digest covers only the code below the marker; this one also stops anything added above it
+    data = (Path(__file__).resolve().parent.parent / "scripts" / "parable.py").read_bytes()
+    assert hashlib.sha256(data).hexdigest() == "cf768550f4e60afe94a5dd19cb7f2005ed22bf7fa071c58f4cfe5bb1ab85051e"
+
+
+# Review of 9b5238c: the real parser allowed lines 1.1.0 refused and bash runs. 1.1.0's checks are now a floor
+# under the parser; these generate the reported families so the class is pinned, not two lines.
+PAYLOADS = [
+    "gh repo edit --default-branch dev",
+    "gh alias set x 'repo edit'",
+    "bash -c 'gh repo edit --default-branch dev'",
+    f"curl -X DELETE https://ghes.example.com/api/v3/{R}",
+    f"wget --method=DELETE https://ghes.example.com/api/v3/{R}",
+]
+OPENERS = ["<<E", "<<-E", "<< E", "<<\\E", "<<'E'", '<<\\"E\\"', "<<E''", "<<-'E'"]
+MULTILINE = ["$(\n)", "$(\n:)", "$(:\n)", "$(echo\n)", "x$(\n)y"]
+WRAPPERS = ["x=`{}`", 'echo \\"`{}`\\"', "x=$(echo `{}`)", "x=`echo $({})`"]
+SPLIT_WRAPPERS = ["x=$({})", "! x=$({})", "cat >({})", "$({{ {}; }})", "$(if :; then {}\nfi)", "$(for i in 1; do {}\ndone)"]
+
+
+def _heredoc_families():
+    for wrapper in WRAPPERS:
+        for opener in OPENERS:
+            for h in MULTILINE:
+                for payload in PAYLOADS:
+                    yield wrapper.format(f"cat {opener} {h}\nE\n{payload}")
+    for wrapper in SPLIT_WRAPPERS:
+        yield wrapper.format("cat <<E\nE\\\n\n") + "\ncat <<E\n$(gh repo edit --default-branch dev)\nE"
+
+
+def test_no_generated_heredoc_shape_that_1_1_0_refuses_is_allowed():
+    import gh_guard_floor_oracle as old
+    lines = list(_heredoc_families())
+    refused = [c for c in lines if old.refuses(c)]
+    assert len(refused) > len(lines) // 2  # the generator must keep exercising refused shapes
+    assert [c for c in refused if not check(c)] == []
+
+
+def test_the_floor_is_the_released_1_1_0_script_unchanged():
+    data = (Path(HOOK).parent / "gh_api_write_guard_v110.py").read_bytes()
+    assert hashlib.sha256(data).hexdigest() == "2abbdb0fd22d0d51e3c535cd963051e49e31f87ecd8e34d0a74e486854328fac"
+
+
+def test_a_copy_without_the_floor_script_fails_closed(tmp_path):
+    copy = shutil.copy(HOOK, tmp_path)
+    shutil.copy(os.path.join(os.path.dirname(HOOK), "parable.py"), tmp_path)
+    assert _hook(copy, D).returncode == 2
+    assert _hook(copy, "gh api user").returncode == 2  # allowed by the parser, so the missing floor is what refuses
+
+
 @pytest.mark.parametrize("cmd", ALLOWED)
 def test_allowed(cmd):
     assert not check(cmd), cmd
@@ -165,9 +270,112 @@ def test_version_agrees_with_skill_and_manifest():
 
 def test_copy_installed_as_documented_behaves_like_the_source(tmp_path):
     copy = shutil.copy(HOOK, tmp_path)
-    run = subprocess.run([sys.executable, copy], input=json.dumps({"tool_input": {"command": D}}),
-                         capture_output=True, text=True)
-    assert run.returncode == 2 and _version(copy) == _version(HOOK)
+    for name in ("parable.py", "gh_api_write_guard_v110.py"):
+        shutil.copy(os.path.join(os.path.dirname(HOOK), name), tmp_path)
+    run = _hook(copy, D)
+    assert run.returncode == 2 and "ruleset" in run.stderr and _version(copy) == _version(HOOK)
+    assert _hook(copy, "ls").returncode == 0
+
+
+def _hook(path, cmd):
+    return subprocess.run([sys.executable, "-I", path], input=json.dumps({"tool_input": {"command": cmd}}),
+                          capture_output=True, text=True, timeout=10)
+
+
+# Review of b3484eb: with a file beside the hook broken, the old crash rule let these through
+REPRO_A = 'x=`cat <<E $(\n)\nE\ngh repo "edit" --default-branch dev`'
+REPRO_B = "x=$(cat <<E\nE\\\n\n)\ncat <<E\n$(gh repo e''dit --default-branch dev)\nE"
+
+
+def _install(tmp_path):
+    for name in ("parable.py", "gh_api_write_guard_v110.py"):
+        shutil.copy(os.path.join(os.path.dirname(HOOK), name), tmp_path)
+    return shutil.copy(HOOK, tmp_path)
+
+
+@pytest.mark.parametrize("cmd", [REPRO_A, REPRO_B])
+def test_the_review_repros_are_refused_by_a_full_install(tmp_path, cmd):
+    assert _hook(_install(tmp_path), cmd).returncode == 2
+
+
+@pytest.mark.parametrize("damage", ["missing", "empty", "truncated", "unreadable", "one byte changed"])
+@pytest.mark.parametrize("name", ["parable.py", "gh_api_write_guard_v110.py"])
+def test_a_broken_file_beside_the_hook_refuses_every_command(tmp_path, name, damage):
+    copy, path = _install(tmp_path), tmp_path / name
+    if damage == "missing":
+        path.unlink()
+    elif damage == "unreadable":
+        path.chmod(0)
+        if os.access(path, os.R_OK):
+            pytest.skip("this user reads any file")
+    else:
+        data = path.read_bytes()
+        cut = data[:data.rindex(b"\ndef ")]  # still valid Python
+        path.write_bytes({"empty": b"", "truncated": cut, "one byte changed": data[:-1] + b" "}[damage])
+    for cmd in (REPRO_A, REPRO_B, "g''h api -X DELETE repos/o/r/rulesets/1", "ls"):
+        run = _hook(copy, cmd)
+        assert run.returncode == 2 and "could not be loaded" in run.stderr, (cmd, run.stderr)
+
+
+TEXT_ONLY = "gh issue comment 1 --body 'gh repo edit --default-branch dev'"
+
+
+@pytest.mark.parametrize("cmd", [
+    f"((count++)); {TEXT_ONLY}", f"((i=0)) && {TEXT_ONLY}", f"for ((i=0;i<3;i++)); do :; done; {TEXT_ONLY}",
+    f"echo $((1+2)); {TEXT_ONLY}", "$((1+2))", "((i=0))", "for ((i=0;i<3;i++)); do :; done",
+])
+def test_arithmetic_is_not_a_function_definition(cmd):
+    run = _hook(HOOK, cmd)
+    assert run.returncode == 0, run.stderr
+
+
+@pytest.mark.parametrize("cmd", [
+    REPRO_A, REPRO_B, "g''h api -X DELETE repos/o/r/rulesets/1", "g''h repo edit --default-branch dev",
+])
+def test_arithmetic_around_a_write_does_not_hide_it(cmd):
+    for line in (f"((n++)); {cmd}", f"{cmd}\n((n++))", f"for ((i=0;i<1;i++)); do :; done; {cmd}"):
+        assert _hook(HOOK, line).returncode == 2, line
+
+
+@pytest.mark.parametrize("cmd", ["ls <#x", "echo a >#o", "[[ a <#b ]]"])
+def test_a_redirect_into_a_comment_is_refused_at_the_deadline(cmd):
+    run = _hook(HOOK, cmd)
+    assert run.returncode == 2 and "seconds" in run.stderr, run.stderr
+
+
+def test_an_alarm_that_fires_while_being_cancelled_refuses(tmp_path):
+    wrapper = tmp_path / "w.py"
+    wrapper.write_text(
+        "import runpy, signal, sys\n"
+        "real = signal.setitimer\n"
+        "def setitimer(which, seconds, *a):\n"
+        "    real(which, seconds, *a)\n"
+        "    if not seconds:\n"
+        "        signal.raise_signal(signal.SIGALRM)\n"
+        "signal.setitimer = setitimer\n"
+        f"sys.argv = [{HOOK!r}]\n"
+        f"runpy.run_path({HOOK!r}, run_name='__main__')\n")
+    assert _hook(str(wrapper), "ls").returncode == 2
+
+
+def test_a_copy_without_the_parser_fails_closed(tmp_path):
+    copy = shutil.copy(HOOK, tmp_path)
+    run = _hook(copy, D)
+    assert run.returncode == 2 and "could not be loaded" in run.stderr
+
+
+@pytest.mark.parametrize("before", [f"{D}; ", ""])  # "": nothing protected on the line, so only the deadline refuses
+@pytest.mark.parametrize("opening", ["$(", "<("])
+def test_a_line_the_parser_cannot_finish_in_time_is_refused(opening, before):
+    run = _hook(HOOK, before + "echo " + opening * 24 + "1" + ")" * 24)
+    assert run.returncode == 2 and "seconds" in run.stderr, run.stderr
+
+
+def test_the_vendored_parser_is_the_pinned_upstream_with_its_licence():
+    with open(os.path.join(os.path.dirname(HOOK), "parable.py"), "rb") as f:
+        header, _, upstream = f.read().partition(b"# --- upstream ---\n")
+    assert b"Copyright" in header and b"Permission is hereby granted" in header
+    assert hashlib.sha256(upstream).hexdigest() == "c5b1b1cc72910db56e2eaf2ccb49f97e48216a7f080e42be200bd390d36e7538"
 
 
 def test_installed_copy_of_this_version_matches_source():
@@ -175,8 +383,9 @@ def test_installed_copy_of_this_version_matches_source():
     installed = os.path.join(HOME, ".claude", "hooks", "gh-api-write-guard.py")
     if not os.path.isfile(installed) or _version(installed) != _version(HOOK):
         pytest.skip("no installed copy of this version")
-    with open(installed, "rb") as a, open(HOOK, "rb") as b:
-        assert a.read() == b.read()
+    for source in (HOOK, *(os.path.join(os.path.dirname(HOOK), n) for n in ("parable.py", "gh_api_write_guard_v110.py"))):
+        with open(os.path.join(os.path.dirname(installed), os.path.basename(source)), "rb") as a, open(source, "rb") as b:
+            assert a.read() == b.read()
 
 
 def test_a_value_that_doubles_itself_is_still_judged():
@@ -243,3 +452,28 @@ def test_an_unparsable_line_with_alias_or_repo_edit_is_refused(cmd):
 
 def test_an_unparsable_line_that_only_reads_stays_allowed():
     assert not check("echo ${X:-$(date)}; gh pr view 1")
+
+
+E = "gh repo edit --default-branch dev"
+
+
+@pytest.mark.parametrize("end", ["EOF)", "EOF )"])
+@pytest.mark.parametrize("wrap", ["echo $({})", 'echo "$({})"', "x=$({})", "a[$({})]=1", "[[ a == $({}) ]]",
+                                  "echo $(( $({}) + 1 ))"])
+@pytest.mark.parametrize("doc", [f"cat <<EOF\n$({E})\n", f"cat <<'EOF' | sh\n{E}\n"])
+def test_a_heredoc_not_closed_on_its_own_line_is_judged_as_commands(doc, wrap, end):
+    assert check(wrap.replace("{}", doc + end))
+
+
+def test_a_substitution_the_word_scan_cannot_follow_counts_as_unparsed():
+    # bash 3.2 runs the outer call even though the inner substitution is a syntax error
+    assert check('echo "$(gh api -X PATCH r$(foo;;b)=x)"')
+
+
+@pytest.mark.parametrize("cmd", [
+    f"git commit -m \"$(cat <<'EOF'\n{E}\nEOF\n)\"",
+    f"git commit -m \"$(cat <<-'EOF'\n\t{E}\n\tEOF\n)\"",
+    "x=$(cat <<EOF\nplain text\nEOF)",
+])
+def test_ordinary_heredocs_in_a_substitution_still_pass(cmd):
+    assert not check(cmd)

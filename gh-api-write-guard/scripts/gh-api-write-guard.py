@@ -32,11 +32,12 @@ one. The hook checks names, not payload bytes. `gh` and `aec` run only from abso
 (owned by root or the current user, no group/other write bit and no write-granting ACL on the file or any directory
 above it), never from PATH.
 
-Threat model: the hook lexes the line the way bash does (see lex): operators count only when unquoted, redirections are
+Threat model: the hook parses the line with the vendored shell parser beside it (parable.py; see lex): operators count only when unquoted, redirections are
 removed, and every word records whether run-time expansion can change it (dynamic) or split it into more words
-(split). On a line it can lex, command decisions use those roles, so a quoted ';' or a body value reading '-X GET' is just
+(split). On a line it can parse, command decisions use those roles, so a quoted ';' or a body value reading '-X GET' is just
 data. Regexes over the text also decide: curl and wget hosts and protected paths, xargs/eval/exec/source near
-`api`, a line it cannot lex, a heredoc near a protected api path, an expansion cap and a crash of the hook. When it
+`api`, a line it cannot parse, a line it cannot judge in time, a heredoc near a protected api path, an expansion cap and a crash of the hook. A parser or 1.1.0 file that does not
+load as shipped refuses every command. When it
 can read the call, it blocks a write whose endpoint is built at run time or is not canonical (%-encoded, dot
 segments, //), a split word near a protected path, a gh subcommand built at run time, and xargs/eval/exec/source
 near `api`.
@@ -48,6 +49,8 @@ input is not an access control; the hook is a guard rail for the agent's own she
 
 Input: Claude Code PreToolUse JSON on stdin (`tool_input.command`). `--version` prints HOOK_VERSION.
 """
+import hashlib
+import importlib.util
 import json
 import os
 import pwd
@@ -59,7 +62,7 @@ import sys
 import time
 from urllib.parse import unquote
 
-HOOK_VERSION = "1.1.0"
+HOOK_VERSION = "1.2.0"
 
 VALUE_FLAGS = {"-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "--input",
                "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"}
@@ -94,7 +97,6 @@ REPO_BY_ID = re.compile(r"^repositories(/|$)", re.I)  # the repository-ID alias 
 MAX_PAYLOAD = 1 << 20  # a ruleset payload is small; the hook reads at most this many bytes
 CWD = os.getcwd()  # main() replaces it with the hook input's cwd, so a relative --input resolves as the shell will
 GRAPHQL_PROTECTED = re.compile(r"(?is)\bmutation\b.*(BranchProtectionRule|Ruleset|Environment)")
-REDIR_OP = re.compile(r"&>>?|<<<|<<-?|<>|[<>]&-?|>>|>\||[<>]")
 EXPANSION_START = re.compile(r"[A-Za-z0-9_{(@*#?!$-]")
 
 
@@ -112,18 +114,267 @@ class Redir(str):
     """An unquoted redirection operator. The next word is its target (none after `>&-` / `<&-`)."""
 
 
+# The two files beside this hook. A missing, empty, truncated, unreadable or changed one refuses every command.
+OWN_FILES = {
+    "parable.py": "cf768550f4e60afe94a5dd19cb7f2005ed22bf7fa071c58f4cfe5bb1ab85051e",
+    "gh_api_write_guard_v110.py": "2abbdb0fd22d0d51e3c535cd963051e49e31f87ecd8e34d0a74e486854328fac",
+}
+
+
 class Mark(str):
     """The URL from a `# ask: <URL>` comment; it ends the command on that line."""
 
 
+class Unparsed(ValueError):
+    """The parser rejected the line (or crashed on it)."""
+
+
+_parable = None
+
+
+def _load(name, filename):
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
+    with open(path, "rb") as f:
+        if hashlib.sha256(f.read()).hexdigest() != OWN_FILES[filename]:
+            raise ImportError(filename + " is not the file this hook shipped with")
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _parser_module():
+    """The vendored parser beside this file."""
+    global _parable
+    if _parable is None:
+        module = _load("gh_guard_parable", "parable.py")
+        _mark_closed_heredocs(module.Parser)
+        _parable = module
+    return _parable
+
+
+def _mark_closed_heredocs(parser_class):
+    """The parser does not say whether a heredoc met its delimiter, so mark each one that does: a line after its own
+    opener that is exactly the delimiter. `EOF)`, end of text, and a body the parser never read stay unmarked."""
+    gather = parser_class._gather_heredoc_bodies
+
+    def marked(self):
+        for doc in self._pending_heredocs:
+            start = self.pos
+            while self.pos < self.length:
+                line, end = self._read_heredoc_line(doc.quoted)
+                if self._line_matches_delimiter(line, doc.delimiter, doc.strip_tabs)[0]:
+                    doc.closed = True
+                    break
+                self.pos = end + 1
+            self.pos = start
+            self._pending_heredocs = [doc]  # one at a time, so the next one starts where this one ended
+            gather(self)
+
+    parser_class._gather_heredoc_bodies = marked
+
+
 def lex(cmd):
     """-> (items, subs): the line as Words/Ops/Redirs/Marks, and the item list of every command substitution
-    ($(..), `..`, <(..), >(..)), which runs too and is checked like the line. Raises ValueError when it cannot
-    follow the line (unbalanced quotes, NUL, ${..} holding quotes or substitutions)."""
+    ($(..), `..`, <(..), >(..)), which runs too and is checked like the line. Structure comes from the Parable
+    parser; this turns its tree back into the flat stream the rules read. Raises ValueError when it cannot follow
+    the line (the parser rejects it, NUL, ${..} holding quotes or substitutions)."""
     if "\x00" in cmd:
         raise ValueError("NUL in command")
-    subs = []
-    return _lex(cmd, 0, False, subs)[0], subs
+    # Neither of these is known to reach a write; they are refused because how bash reads them depends on context.
+    if "\r" in cmd:
+        raise Unparsed("carriage return in command")
+    if "\\\n" in cmd and re.search(r"<<-?[ \t]*(?:\\|['\"])", cmd):
+        raise Unparsed("a backslash-newline beside a quoted-delimiter heredoc")
+    if "`" in cmd and re.search(r"#[^\n]*\\\n", cmd):  # the parser joins it before the substitution is seen
+        raise Unparsed("a continued comment beside backticks")
+    items, subs = _tokens(cmd)
+    # The parser drops comments, so the `# ask:` marker is recovered here: it counts only when the parser itself
+    # treats that `#` as a comment (a word at that spot would add a token; inside a comment it adds none).
+    m = re.search(r"(?:^|(?<=[ \t\n;&|()]))#[ \t]*ask:[ \t]+(\S+)[ \t\r\n]*\Z", cmd)
+    if m:
+        head = cmd[:m.start()]
+        try:
+            if _shape(_tokens(head)) == _shape((items, subs)) != _shape(_tokens(head + "x")):
+                items.append(Mark(m.group(1)))
+        except ValueError:
+            pass  # the line before the `#` does not parse on its own, so there is no marker
+    return items, subs
+
+
+def _shape(lexed):
+    return [[(type(x).__name__, str(x)) for x in part] for part in (lexed[0], *lexed[1])]
+
+
+def _tokens(cmd):
+    parable = _parser_module()
+    items, subs = [], []
+    try:
+        for k, node in enumerate(parable.Parser(cmd, False, False).parse()):
+            if k:
+                items.append(Op("\n"))
+            _emit(node, items, subs)
+    except ValueError:
+        raise
+    except Exception as e:  # ParseError, RecursionError or a parser bug: all mean "cannot follow this line"
+        raise Unparsed(f"{type(e).__name__}: {e}") from e
+    return items, subs
+
+
+def _emit(node, out, subs):
+    """Append one parser node to `out`, keeping shell keywords as words, as they appear on the line."""
+    def kw(*words):
+        out.extend(_word(w, subs) for w in words)
+
+    def ops(text):
+        out.extend(Op(c) for c in text)
+
+    def walk(child):
+        _emit(child, out, subs)
+
+    def do_done(body):
+        ops(";")
+        kw("do")
+        walk(body)
+        ops(";")
+        kw("done")
+
+    kind = node.kind
+    if kind == "command":
+        for w in node.words:
+            _emit_word(w, out, subs)
+    elif kind == "list":
+        for part in node.parts:
+            walk(part)
+    elif kind == "operator":
+        ops(node.op)
+    elif kind == "pipeline":
+        for k, part in enumerate(node.commands):
+            if k and "pipe-both" not in (part.kind, node.commands[k - 1].kind):
+                ops("|")
+            walk(part)
+    elif kind == "pipe-both":
+        ops("|&")
+    elif kind == "redirect":
+        _emit_redirect(node, out, subs)
+    elif kind == "heredoc":  # the body is data for the program; violations() refuses heredocs near protected paths
+        delim = _word(node.delimiter, subs)
+        delim.heredoc = node
+        out.extend((Redir("<<-" if node.strip_tabs else "<<"), delim))
+    elif kind == "subshell":
+        ops("(")
+        walk(node.body)
+        ops(")")
+    elif kind == "brace-group":
+        kw("{")
+        walk(node.body)
+        ops(";")
+        kw("}")
+    elif kind == "if":
+        kw("if")
+        walk(node.condition)
+        ops(";")
+        kw("then")
+        walk(node.then_body)
+        if node.else_body:
+            ops(";")
+            kw("else")
+            walk(node.else_body)
+        ops(";")
+        kw("fi")
+    elif kind in ("while", "until"):
+        kw(kind)
+        walk(node.condition)
+        do_done(node.body)
+    elif kind in ("for", "select"):
+        kw(kind, node.var)
+        if node.words is not None:
+            kw("in")
+            for w in node.words:
+                _emit_word(w, out, subs)
+        do_done(node.body)
+    elif kind == "for-arith":
+        for text in (node.init, node.cond, node.incr):
+            _arithmetic(text)
+        kw("for")
+        do_done(node.body)
+    elif kind == "case":
+        kw("case")
+        _emit_word(node.word, out, subs)
+        kw("in")
+        for arm in node.patterns:
+            ops("\n")
+            kw(arm.pattern)
+            ops(")")
+            if arm.body:
+                walk(arm.body)
+            ops(";;")
+        kw("esac")
+    elif kind == "function":
+        kw(node.name)
+        ops("()")
+        walk(node.body)
+    elif kind == "coproc":
+        kw("coproc", *([node.name] if node.name else []))
+        walk(node.command)
+    elif kind in ("negation", "time"):
+        kw("!" if kind == "negation" else "time", *(["-p"] if getattr(node, "posix", False) else []))
+        if node.pipeline:
+            walk(node.pipeline)
+    elif kind == "cond-expr":
+        kw("[[")
+        walk(node.body)
+        kw("]]")
+    elif kind == "unary-test":
+        kw(node.op)
+        _emit_word(node.operand, out, subs)
+    elif kind == "binary-test":
+        _emit_word(node.left, out, subs)
+        kw(node.op)
+        _emit_word(node.right, out, subs)
+    elif kind in ("cond-and", "cond-or"):
+        walk(node.left)
+        ops("&&" if kind == "cond-and" else "||")
+        walk(node.right)
+    elif kind == "cond-not":
+        kw("!")
+        walk(node.operand)
+    elif kind == "cond-paren":
+        ops("(")
+        walk(node.inner)
+        ops(")")
+    elif kind == "arith-cmd":
+        _arithmetic(node.raw_content)
+        ops(";")  # only a command boundary: `(` `)` side by side reads as a function definition
+    elif kind not in ("empty", "comment"):
+        raise Unparsed(f"unhandled shell construct {kind}")
+    for r in getattr(node, "redirects", None) or []:
+        walk(r)
+
+
+def _emit_word(w, out, subs):
+    array = next((p for p in w.parts if p.kind == "array"), None)
+    if array is None:
+        out.append(_word(w.value, subs))
+        return
+    # `x=(..)`: the elements are listed as their own words, so an argv kept in an array is read like a command
+    out.extend((_word(w.value[:w.value.index("(")], subs), Op("(")))
+    for element in array.elements:
+        _emit_word(element, out, subs)
+    out.append(Op(")"))
+
+
+def _emit_redirect(node, out, subs):
+    fd, op = re.match(r"(\d*|\{\w+\})(.*)", node.op, re.S).groups()
+    if fd.startswith("{"):
+        out.append(_word(fd, subs))
+    target = node.target.value
+    if target.startswith("&"):  # the parser puts the `&` of >&2, <&- on the target
+        op, target = op + "&", target[1:]
+        if target == "-":
+            out.append(Redir(op + "-"))
+            return
+    out.extend((Redir(op), _word(target, subs)))
 
 
 def _brace(cmd, j):
@@ -143,93 +394,110 @@ def _brace(cmd, j):
     raise ValueError("unbalanced ${")
 
 
-def _lex(cmd, i, in_sub, subs):
-    """Lex from i. in_sub: inside $(..) / <(..), so an unmatched ')' ends it -> (items, index after it)."""
-    items, buf, n, depth = [], [], len(cmd), 0
-    st = {"word": False, "dyn": False, "split": False}
-    heredocs, want_delim = [], [False]
+def _unclosed_heredocs(body):
+    """A heredoc opened in a substitution must end inside it on its own delimiter line (not `$(cat <<E)` or
+    `EOF)`): otherwise bash versions run the following lines as commands and the parser drops or keeps them as data."""
+    for item in body:
+        doc = getattr(item, "heredoc", None)
+        if doc is not None and not getattr(doc, "closed", False):
+            raise Unparsed("a heredoc that does not end inside its substitution")
 
-    def add(text, dyn=False, split=False):
+
+def _arithmetic(text):
+    """Quotes do not stop a substitution inside arithmetic (`(( '$(x)' ))` runs x), so any substitution there is
+    refused. Unbalanced parentheses mean bash reads `((` as two subshells, which run commands. Two words side by
+    side (`gh repo`, `x --flag`) are not arithmetic."""
+    if re.search(r"[A-Za-z_]\w*\s+(?:[A-Za-z_]|--?[A-Za-z])", text):
+        raise Unparsed("a command inside arithmetic")
+    depth = 0
+    for c in text:
+        depth += (c == "(") - (c == ")")
+        if depth < 0:
+            break
+    if depth or "$(" in text or "`" in text:
+        raise Unparsed("a substitution or subshell inside arithmetic")
+
+
+def _word(raw, subs):
+    """Quote removal on one word the parser delimited. Substitutions inside it are parsed by the parser too."""
+    parable = _parser_module()
+    buf, n, dyn, split = [], len(raw), False, False
+
+    def add(text, d=False, s=False):
+        nonlocal dyn, split
         buf.append(text)
-        st["word"] = True
-        st["dyn"] = st["dyn"] or dyn
-        st["split"] = st["split"] or split
+        dyn, split = dyn or d, split or s
 
-    def end_word():
-        if st["word"]:
-            w = Word("".join(buf))
-            w.dynamic, w.split = st["dyn"], st["split"]
-            if want_delim[0]:
-                heredocs.append(w)
-                want_delim[0] = False
-            items.append(w)
-        buf.clear()
-        st.update(word=False, dyn=False, split=False, q=False)
+    def expansion(i, method, s):
+        """Hand the substitution at raw[i] to the parser -> index after it, or None if it is not one."""
+        parser = parable.Parser(raw, False, False)
+        parser.pos = i
+        node, text = getattr(parser, method)()
+        if node is None:
+            return None
+        if method != "_parse_backtick_substitution" and raw.startswith("$((", i):
+            if raw[parser.pos - 2:parser.pos] != "))":
+                raise Unparsed("`$((` that does not end in `))`")
+            _arithmetic(raw[i + 3:parser.pos - 2])  # the source, not the parser's re-print
+        else:
+            body = []
+            _emit(node.command, body, subs)
+            subs.append(body)
+            _unclosed_heredocs(body)
+        add("`..`" if method == "_parse_backtick_substitution" else "$(..)", True, s)
+        return parser.pos
 
-    def subst(j, split):  # j just after "$(" / "<(" / ">(": its body is its own command list
-        body, j = _lex(cmd, j, True, subs)
-        subs.append(body)
-        add("$(..)", dyn=True, split=split)
-        return j
-
-    def backtick(j, split):  # j just after the opening backtick
-        k = j
-        while k < n and cmd[k] != "`":
-            k += 2 if cmd[k] == "\\" else 1
-        if k >= n:
-            raise ValueError("unbalanced `")
-        subs.append(_lex(re.sub(r"\\([`$\\])", r"\1", cmd[j:k]), 0, False, subs)[0])
-        add("`..`", dyn=True, split=split)
-        return k + 1
-
-    def dollar(j, quoted):  # cmd[j] == "$" and an expansion follows -> index after what was consumed
-        e = cmd[j + 1]
+    def dollar(i, quoted):
+        e = raw[i + 1]
         if e == "(":
-            return subst(j + 2, not quoted)
+            end = expansion(i, "_parse_arithmetic_expansion", not quoted) if raw.startswith("((", i + 1) else None
+            end = end or expansion(i, "_parse_command_substitution", not quoted)
+            if end is None:
+                raise Unparsed("unbalanced $(")  # the parser took the line, this scan cannot
+            return end
         if e == "{":
-            body, k = _brace(cmd, j + 2)
-            add("${" + body + "}", dyn=True, split=not quoted or "@" in body)
+            body, k = _brace(raw, i + 2)
+            add("${" + body + "}", True, not quoted or "@" in body)
             return k
-        add("$", dyn=True, split=not quoted or e == "@")  # the name that follows stays in the text as literal chars
-        return j + 1
+        add("$", True, not quoted or e == "@")  # the name that follows stays in the text as literal chars
+        return i + 1
 
+    def required(i, method, s, what):
+        end = expansion(i, method, s)
+        if end is None:
+            raise Unparsed(f"unbalanced {what}")
+        return end
+
+    i = 0
     while i < n:
-        c = cmd[i]
-        nxt = cmd[i + 1] if i + 1 < n else ""
+        c = raw[i]
+        nxt = raw[i + 1] if i + 1 < n else ""
         if c == "\\":
-            if nxt == "\n":  # continuation: removed
-                i += 2
-            elif nxt:
-                add(nxt)
-                i += 2
-            else:
-                add(c)
-                i += 1
-            continue
-        if c == "'":
-            j = cmd.find("'", i + 1)
+            if nxt != "\n":  # a continuation is removed
+                add(nxt or c)
+            i += 2
+        elif c == "'":
+            j = raw.find("'", i + 1)
             if j < 0:
-                raise ValueError("unbalanced '")
-            add(cmd[i + 1:j])
+                raise Unparsed("unbalanced '")
+            add(raw[i + 1:j])
             i = j + 1
-            continue
-        if c == "$" and nxt == "'":  # ANSI-C quoting: escapes make the value unknowable here
+        elif c == "$" and nxt == "'":  # ANSI-C quoting: escapes make the value unknowable here
             j = i + 2
-            while j < n and cmd[j] != "'":
-                j += 2 if cmd[j] == "\\" else 1
+            while j < n and raw[j] != "'":
+                j += 2 if raw[j] == "\\" else 1
             if j >= n:
-                raise ValueError("unbalanced $'")
-            add(cmd[i + 2:j], dyn=True)
+                raise Unparsed("unbalanced $'")
+            add(raw[i + 2:j], True)
             i = j + 1
-            continue
-        if c == '"' or (c == "$" and nxt == '"'):
+        elif c == '"' or (c == "$" and nxt == '"'):
             j = i + (2 if c == "$" else 1)
-            add("", dyn=c == "$")  # $"..": locale translation, so run-time
+            add("", c == "$")  # $"..": locale translation, so run-time
             while True:
                 if j >= n:
-                    raise ValueError('unbalanced "')
-                d = cmd[j]
-                e = cmd[j + 1] if j + 1 < n else ""
+                    raise Unparsed('unbalanced "')
+                d = raw[j]
+                e = raw[j + 1] if j + 1 < n else ""
                 if d == '"':
                     break
                 if d == "\\" and e in '$`"\\\n':
@@ -237,71 +505,27 @@ def _lex(cmd, i, in_sub, subs):
                         add(e)
                     j += 2
                 elif d == "`":
-                    j = backtick(j + 1, False)
+                    j = required(j, "_parse_backtick_substitution", False, "`")
                 elif d == "$" and EXPANSION_START.match(e):
                     j = dollar(j, True)
                 else:
                     add(d)
                     j += 1
             i = j + 1
-            continue
-        if c == "`":
-            i = backtick(i + 1, True)
-            continue
-        if c == "$" and EXPANSION_START.match(nxt):
+        elif c == "`":
+            i = required(i, "_parse_backtick_substitution", True, "`")
+        elif c == "$" and EXPANSION_START.match(nxt):
             i = dollar(i, False)
-            continue
-        if c == "#" and not st["word"]:  # a comment runs to the end of the line
-            end = cmd.find("\n", i)
-            end = n if end < 0 else end
-            m = re.fullmatch(r"[ \t]*ask:[ \t]+(\S+)[ \t]*", cmd[i + 1:end])
-            if m:
-                items.append(Mark(m.group(1)))
-            i = end
-            continue
-        if c in " \t\r":
-            end_word()
+        elif c in "<>" and nxt == "(":  # process substitution: a word (/dev/fd/N)
+            i = required(i, "_parse_process_substitution", False, "<(")
+        else:
+            # brace expansion {a,b} makes several words; an unquoted glob character may match files, so the word the
+            # program sees is unknowable here (GAWG-02). A glob is dynamic but not split, so .[].name still reads.
+            add(c, c in "*?[", c == "{")
             i += 1
-            continue
-        r = REDIR_OP.match(cmd, i) if c in "<>&" else None
-        if r:
-            op = r.group(0)
-            if op in ("<", ">") and cmd[r.end():r.end() + 1] == "(":  # process substitution: a word (/dev/fd/N)
-                i = subst(r.end() + 1, False)
-                continue
-            if st["word"] and not st["dyn"] and "".join(buf).isdigit():  # `2>`: the digits name a descriptor
-                buf.clear()
-                st.update(word=False, dyn=False, split=False, q=False)
-            end_word()
-            items.append(Redir(op))
-            want_delim[0] = op in ("<<", "<<-")
-            i = r.end()
-            continue
-        if c in ";&|()\n":
-            end_word()
-            if in_sub and c == ")" and depth == 0:
-                return items, i + 1
-            depth += (c == "(") - (c == ")")
-            items.append(Op(c))
-            i += 1
-            if c == "\n" and heredocs:  # skip heredoc bodies; only reached when no protected write is near (violations)
-                for delim in heredocs:
-                    while i < n:
-                        end = cmd.find("\n", i)
-                        end = n if end < 0 else end
-                        line, i = cmd[i:end], end + 1
-                        if line.lstrip("\t") == delim:
-                            break
-                heredocs.clear()
-            continue
-        # brace expansion {a,b} makes several words (round-6 redesign); an unquoted glob character may match files,
-        # so the word the program sees is unknowable here (GAWG-02)
-        add(c, dyn=c in "*?[", split=c == "{")  # glob: dynamic but not split, so a jq filter like .[].name still reads
-        i += 1
-    if in_sub:
-        raise ValueError("unbalanced $(")
-    end_word()
-    return items, i
+    w = Word("".join(buf))
+    w.dynamic, w.split = dyn, split
+    return w
 
 
 def commands(items):
@@ -414,6 +638,7 @@ SYSTEM_GH = ("/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh")
 SYSTEM_AEC = ("/opt/homebrew/bin/aec", "/usr/local/bin/aec", "/usr/bin/aec", os.path.join(HOME, ".local", "bin", "aec"))
 DEADLINE_S = 5.0  # whole-hook budget for the lookups and the authority check together
 GATES = ("ask_complete", "poa_rules_hold")
+HARD_DEADLINE_S = 7.0  # under the 10 s hook timeout: a timed-out hook allows the call, so refuse first
 _started = time.monotonic()
 _used_markers = set()
 
@@ -704,7 +929,7 @@ def _only_create_args(args):
     return len(args) == 5 and args[0] == "-X" and args[1] == "POST" and not args[2].startswith("-") and args[3] == "--input"
 
 
-def create_refusal(words, i, method, path, body, uncertain, args, marker, depth, single):
+def _create_refusal(words, i, method, path, body, uncertain, args, marker, depth, single):
     """None when this is the one allowed create, else the reason it is refused."""
     if method != "POST":
         return "an existing ruleset cannot be changed or removed by an agent"
@@ -761,6 +986,22 @@ def create_refusal(words, i, method, path, body, uncertain, args, marker, depth,
     return None if ok else why
 
 
+_asked = {}
+
+
+def create_refusal(words, i, method, path, body, uncertain, args, marker, depth, single):
+    """_create_refusal, once per call: the 1.1.0 floor reads the same create, and the ask and authority checks
+    must run once. Its authority code is the same as 1.1.0's."""
+    def seen(ws):
+        return [(str(w), getattr(w, "dynamic", False), getattr(w, "split", False)) for w in ws]
+
+    key = repr((seen(words), i, method, path, [(f, str(v)) for f, v in body], uncertain, seen(args), str(marker),
+                depth, single))
+    if key not in _asked:
+        _asked[key] = _create_refusal(words, i, method, path, body, uncertain, args, marker, depth, single)
+    return _asked[key]
+
+
 # ---- the guard -----------------------------------------------------------------------------------------------------
 
 def _flat(s):
@@ -787,10 +1028,38 @@ def _only_readers(cmds, subs, cmd):
 def violations(cmd, depth=0, defined=False, env=None):
     if depth == 0:
         _capped.clear()
-    found = _violations(cmd, depth, defined, env)
+        _asked.clear()
+    try:
+        found = _violations(cmd, depth, defined, env)
+    except Exception:  # 1.1.0 may still refuse a line this version crashes on
+        found = _floor(cmd) if depth == 0 else []
+        if not found:
+            raise
     if depth == 0 and _capped and GH_HINT.search(cmd):
         found.append("this line's variables are too many or too long to expand in full; write the literal command")
+    if depth == 0 and not found:
+        found = _floor(cmd)
     return found
+
+
+_v110 = None
+
+
+def _floor_module():
+    global _v110
+    if _v110 is None:
+        _v110 = _load("gh_guard_v110", "gh_api_write_guard_v110.py")
+    return _v110
+
+
+def _floor(cmd):
+    """What 1.1.0 refuses stays refused. Its lexer and Parable misread different lines, and every attempt to
+    match one to the other left shapes that newly passed, so 1.1.0 (byte for byte, beside this file) also judges."""
+    _floor_module()
+    _v110.CWD = CWD
+    _v110.create_refusal = create_refusal
+    _v110._used_markers, _v110._started = set(), _started  # one line, one time budget
+    return _v110.violations(cmd)
 
 
 def _violations(cmd, depth, defined, env):
@@ -808,7 +1077,8 @@ def _violations(cmd, depth, defined, env):
     except ValueError as e:  # bash can run some of these (`D=${1:-$(pwd)}`), so refuse the protected shapes
         # a curl/wget aimed at a repository or GraphQL URL is protected too (GAWG-07)
         client = re.search(r"\b(curl|wget)\b", flat) and re.search(r"repos/|graphql|rulesets", flat)
-        if near or client:
+        # a line the parser rejects is never judged, so any `gh api` on it counts as near
+        if near or client or (isinstance(e, Unparsed) and re.search(r"\bapi\b", flat)):
             return [f"a gh api or curl/wget call near a protected path cannot be parsed ({e}); run the literal command alone"]
         # an alias definition or repo edit on an unparsable line would otherwise run unjudged
         # No `gh` requirement: the program name can be computed (`$g alias set`).
@@ -1250,6 +1520,14 @@ def check_command(command, depth, single, readers_only=False, defines=False, env
     return found
 
 
+class _TooSlow(BaseException):
+    """Not an Exception, so nothing in the parser or the hook can swallow it."""
+
+
+def _too_slow(*_):
+    raise _TooSlow
+
+
 def main():
     if "--version" in sys.argv[1:]:
         print(HOOK_VERSION)
@@ -1264,8 +1542,22 @@ def main():
         return 0
     global CWD
     CWD = data.get("cwd") or CWD
-    try:
-        found = violations(cmd)
+    signal.signal(signal.SIGALRM, _too_slow)
+    try:  # the alarm can fire while it is being cancelled; that raises out of the finally and still refuses
+        try:
+            signal.setitimer(signal.ITIMER_REAL, HARD_DEADLINE_S)
+            try:  # both files load before anything is judged
+                _parser_module()
+                _floor_module()
+            except Exception as e:
+                found = [f"every command, because the guard's own files could not be loaded ({e}); "
+                         "reinstall all three from outside this session"]
+            else:
+                found = violations(cmd)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+    except _TooSlow:  # the parser is exponential on deeply nested $( $( and <( <(, and never returns on <# or >#
+        found = [f"the command could not be inspected in {HARD_DEADLINE_S:.0f} seconds; write it more simply"]
     except Exception as e:  # shortcut: a crash fails closed when the text names api, curl, wget, alias or repo edit (GAWG-03)
         found = [f"the command could not be inspected ({type(e).__name__})"] if re.search(
             r"\bapi\b|\b(curl|wget|alias)\b|\brepo\s+edit\b", cmd) else []
