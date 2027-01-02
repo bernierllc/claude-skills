@@ -815,6 +815,37 @@ def test_overlapping_exclusions_keep_the_handler_owning_an_operation_by_its_tail
             assert [(f["kind"], f["id"]) for f in res["findings"]] == [("undocumented-route", "GET /items")], res["findings"]
 
 
+def test_a_short_excluded_handler_cannot_take_an_operation_a_longer_router_should_get():
+    with tempfile.TemporaryDirectory() as d:  # /private/sub/items ends with the router's /sub/items, not the handler's /items
+        res = _mounted(Path(d), {"/private/sub/items": {"get": {}}}, {"r.ts": "router.get('/sub/items', h)\n", "h.ts": "app.get('/items', h)\n"},
+                       "--exclude", "/private", "--exclude", "/items")
+        assert res["findings"] == [], res["findings"]
+    with tempfile.TemporaryDirectory() as d:  # a directly excluded parameter-only handler is no better a match than the router
+        res = _mounted(Path(d), {"/private/items/{id}": {"get": {}}}, {"r.ts": "router.get('/items/:id', h)\n", "h.ts": "app.get('/:slug', h)\n"},
+                       "--exclude", "/private", "--exclude", "/{slug}")
+        assert res["findings"] == [], res["findings"]
+
+
+def test_one_excluded_operation_does_not_disable_a_separate_mount_exclusion():
+    with tempfile.TemporaryDirectory() as d:  # /private-a/items is a spec operation; /private-b/items is excluded by --exclude alone
+        res = _mounted(Path(d), {"/private-a/items": {"get": {}}, "/health": {"get": {}}},
+                       {"a.ts": "router.get('/items', h)\n", "b.ts": "router.get('/items', h)\n", "h.ts": "app.get('/health', h)\n"},
+                       "--exclude", "/private-a", "--exclude", "/private-b/items")
+        assert res["findings"] == [], res["findings"]
+
+
+def test_exclusion_setup_scales_with_many_exclude_flags():
+    import time
+    n = 4000
+    with tempfile.TemporaryDirectory() as d:  # one broad flag, then an exact flag per owned operation
+        files = {f"e{i}.ts": f"app.get('/private/items/r{i}', h)\n" for i in range(n)}
+        flags = ["--exclude", "/private"] + [a for i in range(n) for a in ("--exclude", f"/private/items/r{i}")]
+        start = time.process_time()
+        res = _mounted(Path(d), {f"/private/items/r{i}": {"get": {}} for i in range(n)}, files, *flags)
+        assert time.process_time() - start < 5, time.process_time() - start
+        assert res["findings"] == [], res["findings"]
+
+
 def test_mixed_exclusion_ownership_and_many_groups_scale_linearly():
     import time
     n = 5000
@@ -842,6 +873,12 @@ def test_grouped_finding_names_the_ignore_comment_only_where_the_scanner_reads_i
     with tempfile.TemporaryDirectory() as d:
         py = _mounted(Path(d), spec, {"a.py": "@router.get('/items')\ndef a(): ...\n", "b.py": "@router.get('/items')\ndef b(): ...\n"})["findings"]
         assert py[0]["kind"] == "undocumented-route" and "api-scan-ignore" not in py[0]["detail"], py
+    with tempfile.TemporaryDirectory() as d:  # a Next handler never reads the comment, so it is not named for a Next + Python group
+        root = Path(d)
+        (root / "app/api/items").mkdir(parents=True)
+        (root / "app/api/items/route.ts").write_text("export async function GET() {}\n")
+        nx = _mounted(root, {"/v9/x/api/items": {"get": {}}}, {"b.py": "@router.get('/api/items')\ndef b(): ...\n"})["findings"]
+        assert len(nx) == 1 and nx[0]["kind"] == "undocumented-route" and "api-scan-ignore" not in nx[0]["detail"], nx
 
 
 def test_two_routers_sibling_shapes_of_the_collapse():
