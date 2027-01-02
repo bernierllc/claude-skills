@@ -1,14 +1,15 @@
 ---
 name: post-merge-todo
-description: Use to install or understand the PostToolUse hook that, after `gh pr merge` really merges a pull request from a Bash command in the agent's session, hands the agent a short post-merge todo list (services page, tracker and activity log, post-deploy tester, cleanup) and logs one line per merge. Never blocks or fails a merge. The list is specific to the Nevar process.
-version: 1.0.0
+description: Use to install or understand the PostToolUse hook that, after `gh pr merge` really merges a pull request from a Bash command in the agent's session, hands the agent a short post-merge todo list (verify deployment, update the tracker, cleanup) and logs one line per merge. Never blocks or fails a merge. The list is configurable.
+version: 1.1.0
 author: Bernier LLC
 ---
 
 # Post-merge todo
 
-An experiment: does a todo list at the moment of the merge get the follow-up work done? The list is
-hard-coded in `TODOS` in `scripts/post-merge-todo.py` and is specific to the Nevar process.
+An experiment: does a todo list at the moment of the merge get the follow-up work done? The default
+list is neutral (verify deployment, update the linked issue or tracker, clean up the branch/worktree).
+Set `POST_MERGE_TODOS` to a JSON array of strings or `{"id", "text"}` objects to use your own list.
 
 ## What it installs
 
@@ -34,8 +35,9 @@ list only if PR 7 really merged in the last 10 minutes.
 
 Needs `aec` on `PATH` and an authenticated `gh`.
 
-Set `POST_MERGE_TODO_SERVICES_URL` to your services page (for example in the `env` block of
-`~/.claude/settings.json`). Without it that todo is left out.
+Optionally set `POST_MERGE_TODO_SERVICES_URL` to your services page (for example in the `env` block of
+`~/.claude/settings.json`) to prepend a services-page todo to the default list, or set
+`POST_MERGE_TODOS='["Check the dashboard", "Tell the team"]'` for a fully custom list.
 
 ```
 aec install skill post-merge-todo

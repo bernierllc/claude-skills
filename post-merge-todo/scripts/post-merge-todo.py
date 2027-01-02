@@ -14,16 +14,39 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-# The one list. Later it can come from an API with the same [{"id", "text"}] shape.
-# {services_url} is filled from the environment; a todo whose value is unset is left out.
+# Neutral default list; override with POST_MERGE_TODOS as a JSON array of strings
+# or {"id", "text"} objects. {services_url} is filled from the environment;
+# a todo whose value is unset is left out.
 SERVICES_URL_ENV = "POST_MERGE_TODO_SERVICES_URL"
+TODOS_ENV = "POST_MERGE_TODOS"
 TODOS = [
-    {"id": "services-page", "text": "Update the service's row on the services page: {services_url}"},
-    {"id": "tracker-activity-log", "text": "Set the Tracker row to Done and add an Activity Log row."},
-    {"id": "post-deploy-tester", "text": "Tell the post-deploy tester about the merge."},
-    {"id": "settle-cleanup", "text": "Settle the thread and clean up the merged worktree and branch with the "
+    {"id": "verify-deployment", "text": "Verify the merged change is deployed or released as intended."},
+    {"id": "update-tracker", "text": "Update the linked issue or tracker to reflect the merge."},
+    {"id": "settle-cleanup", "text": "Clean up the merged worktree and branch with the "
                                      "repo's normal cleanup tooling (no hand-run force deletes)."},
 ]
+
+
+def configured_todos():
+    raw = os.environ.get(TODOS_ENV, "").strip()
+    if not raw:
+        todos = list(TODOS)
+        if os.environ.get(SERVICES_URL_ENV):
+            todos.insert(0, {"id": "services-page",
+                             "text": "Update the service's row on the services page: {services_url}"})
+        return todos
+    try:
+        items = json.loads(raw)
+    except ValueError:
+        warn(f"{TODOS_ENV} is not valid JSON; using the default todo list")
+        return list(TODOS)
+    todos = []
+    for i, item in enumerate(items if isinstance(items, list) else [], 1):
+        if isinstance(item, str) and item.strip():
+            todos.append({"id": f"custom-{i}", "text": item.strip()})
+        elif isinstance(item, dict) and str(item.get("text", "")).strip():
+            todos.append({"id": str(item.get("id") or f"custom-{i}"), "text": str(item["text"]).strip()})
+    return todos or list(TODOS)
 LOG = Path(".otto") / "post-merge-todo.jsonl"
 RECENT_SECONDS = 600  # older than this, the merge was not made by the command that just ran
 VALUE_FLAGS = {"--body", "--body-file", "--subject", "--author-email", "--match-head-commit"}
@@ -160,7 +183,7 @@ def run(event):
     if not merged:
         return
     url = os.environ.get(SERVICES_URL_ENV, "")
-    todos = [t for t in TODOS if url or "{services_url}" not in t["text"]]
+    todos = [t for t in configured_todos() if url or "{services_url}" not in t["text"]]
     listed = "\n".join(f"{i}. {t['text'].replace('{services_url}', url)}" for i, t in enumerate(todos, 1))
     names = ", ".join(f"{repo}#{number}" for repo, number in merged)
     context = f"{names} merged. Post-merge todos still open for this merge:\n{listed}"

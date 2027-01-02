@@ -66,7 +66,7 @@ class Hook(unittest.TestCase):
         (line,) = self.log()
         self.assertEqual((line["repo"], line["pr"]), ("acme/app", 7))
         self.assertEqual(line["todos"],
-                         ["services-page", "tracker-activity-log", "post-deploy-tester", "settle-cleanup"])
+                         ["services-page", "verify-deployment", "update-tracker", "settle-cleanup"])
         self.assertEqual(set(line), {"ts", "repo", "pr", "todos"})
         status = subprocess.run(["git", "-C", str(self.repo), "status", "--porcelain"], capture_output=True,
                                 text=True, check=True).stdout
@@ -128,7 +128,13 @@ class Hook(unittest.TestCase):
     def test_unset_services_url_leaves_that_todo_out(self):
         out = self.run_hook("gh pr merge 7", extra={"POST_MERGE_TODO_SERVICES_URL": ""})
         self.assertNotIn("services page", out)
-        self.assertEqual(self.log()[0]["todos"], ["tracker-activity-log", "post-deploy-tester", "settle-cleanup"])
+        self.assertEqual(self.log()[0]["todos"], ["verify-deployment", "update-tracker", "settle-cleanup"])
+
+    def test_custom_todos_from_env(self):
+        out = self.run_hook("gh pr merge 7", extra={"POST_MERGE_TODOS": '["Check the dashboard", {"id": "tell-team", "text": "Tell the team"}]'})
+        self.assertIn("Check the dashboard", out)
+        self.assertIn("Tell the team", out)
+        self.assertEqual(self.log()[0]["todos"], ["custom-1", "tell-team"])
 
     def test_broken_log_or_missing_git_still_gives_the_list(self):
         (self.repo / ".otto").mkdir()
