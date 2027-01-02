@@ -622,15 +622,14 @@ def reacher(ops: list[dict]):
     return reaches
 
 
-def match_routes(spec_ops: list[dict], code_routes: list[dict], private: set[int] = frozenset(), first_private_op: int = 0) -> tuple[set[int], dict[int, int], list[tuple[list[int], int]]]:
+def match_routes(spec_ops: list[dict], code_routes: list[dict]) -> tuple[set[int], dict[int, int], list[tuple[list[int], int]]]:
     """Pair spec operations with code routes. Returns (documented route indexes, route index -> the operation that
     documents it, unresolved groups). A route whose path equals an operation's is documented by it.
     A route that only suffix-matches (it omits a mount prefix) is documented only if it holds an operation of its
     own: two routers that both say `/items` cannot both be the one documented `/v1/hello/a/items`, and the scan
     cannot tell which mount is which. An unresolved group is the routes sharing one router-relative path that
     more routes than operations reach, with how many operations reach it; it is reported as one finding.
-    Operations are deduped by (method, path), so the same endpoint in openapi.json and swagger.json is one.
-    Routes in `private` (their own path is excluded) can be taken only by operations from index `first_private_op` on."""
+    Operations are deduped by (method, path), so the same endpoint in openapi.json and swagger.json is one."""
     groups: dict[tuple[str, str], list[int]] = {}
     for i, r in enumerate(code_routes):
         groups.setdefault((r["method"], canon(r["path"])), []).append(i)
@@ -641,22 +640,16 @@ def match_routes(spec_ops: list[dict], code_routes: list[dict], private: set[int
     documented = set(owner)
     free = {key: [i for i in reversed(idx) if i not in documented] for key, idx in groups.items()}  # popped from the end: lowest index first, no list shift
     reach: dict[tuple[str, str], int] = {}
-    private_groups = {key for key, idx in groups.items() if idx[0] in private}  # a path is excluded or not, so a group is private whole
     for (meth, path), k in ops.items():
         if (meth, path) in groups:
             continue
-        # the groups this operation's path ends with, longest first. Greedy is optimal without `private`: anything a
-        # shorter group gives this operation is also a tail of every other path that reaches that group, so taking the
-        # longest free group never costs a later operation a match (no augmenting path, no recursion). A private
-        # group only some operations may take breaks that argument; the last-resort rule below covers the common case
-        # and the rest is a heuristic limit until mounts are resolved.
-        ends = [(meth, path[i:]) for i in range(1, len(path) - 1) if path[i] == "/" and (meth, path[i:]) in groups
-                and (k >= first_private_op or (meth, path[i:]) not in private_groups)]
+        # the groups this operation's path ends with, longest first. Greedy is optimal: anything a shorter group
+        # gives this operation is also a tail of every other path that reaches that group, so taking the longest
+        # free group never costs a later operation a match (no augmenting path, no recursion)
+        ends = [(meth, path[i:]) for i in range(1, len(path) - 1) if path[i] == "/" and (meth, path[i:]) in groups]
         for g in ends:
             reach[g] = reach.get(g, 0) + 1
         g = next((g for g in ends if free[g]), None)
-        if g in private_groups:  # a handler excluded by its own path is the last resort when a free router is also reached by another operation: that operation documents it
-            g = next((h for h in ends if free[h] and h not in private_groups and reach[h] > 1), g)
         if g:
             owner[free[g].pop()] = k
     documented |= set(owner)
@@ -664,7 +657,7 @@ def match_routes(spec_ops: list[dict], code_routes: list[dict], private: set[int
     return documented, owner, unresolved
 
 
-def drift(spec_ops: list[dict], code_routes: list[dict], findings: list[dict], held: list[dict] = ()) -> None:
+def drift(spec_ops: list[dict], code_routes: list[dict], findings: list[dict]) -> None:
     if code_routes and not spec_ops:
         findings.append({"kind": "spec-missing", "id": "*",
                          "detail": f"{len(code_routes)} code routes found but no OpenAPI operations were discovered; "
@@ -679,29 +672,24 @@ def drift(spec_ops: list[dict], code_routes: list[dict], findings: list[dict], h
                                    "Pass the real spec via --openapi <file|url> and/or scope with --prefix. Per-route drift suppressed."})
         return
     documented, _, unresolved = match_routes(spec_ops, code_routes)
-    report_undocumented(code_routes, documented, {i for idx, _ in unresolved for i in idx}, held, findings)  # reached: routes whose path some operation ends with
+    report_undocumented(code_routes, documented, {i for idx, _ in unresolved for i in idx}, findings)  # reached: routes whose path some operation ends with
     for o in spec_ops:
         if not any(o["method"] == r["method"] and same_route(o["path"], r["path"]) for r in code_routes):
             findings.append({"kind": "spec-without-route", "id": f"{o['method']} {o['path']}",
                              "detail": "in the spec but no matching route found by the code scan (the scan is heuristic; verify)"})
 
 
-def report_undocumented(code_routes: list[dict], documented: set[int], reached: set[int], held: list[dict], findings: list[dict]) -> None:
+def report_undocumented(code_routes: list[dict], documented: set[int], reached: set[int], findings: list[dict]) -> None:
     by_path: dict[tuple[str, str], list[int]] = {}
     for i, r in enumerate(code_routes):
         by_path.setdefault((r["method"], canon(r["path"])), []).append(i)
-    held_by_path: dict[tuple[str, str], list[dict]] = {}
-    for r in held:
-        held_by_path.setdefault((r["method"], canon(r["path"])), []).append(r)
     found: list[tuple[tuple[str, str], dict]] = []  # (file, path) of the group's first member, finding
     for key, idx in by_path.items():
         if all(i in documented for i in idx):
             continue
-        # routers sharing a path are one finding: the scan cannot say which of them lacks documentation. `held`
-        # routes were paired with an excluded operation, so they are members of the group and count as covered.
-        members = [code_routes[i] for i in idx] + held_by_path.get(key, [])
-        covered = len(members) - sum(1 for i in idx if i not in documented)
-        members.sort(key=lambda m: (m["file"], m["path"]))  # one order and one id however --exclude split the group
+        # routers sharing a path are one finding: the scan cannot say which of them lacks documentation
+        members = sorted((code_routes[i] for i in idx), key=lambda m: (m["file"], m["path"]))  # one stable order and id
+        covered = sum(1 for i in idx if i in documented)
         files, first = [m["file"] for m in members], members[0]
         if len(members) == 1 and idx[0] not in reached:
             found.append(((first["file"], first["path"]), {"kind": "undocumented-route", "id": f"{first['method']} {first['path']}", "file": first["file"],
@@ -715,7 +703,7 @@ def report_undocumented(code_routes: list[dict], documented: set[int], reached: 
                                  "Document every mount path in the spec"
                                  + (", or mark an internal router's route line with an `// api-scan-ignore` comment"
                                     if any(m["framework"] == "express-style" for m in members) else "")}))
-    findings += [f for _, f in sorted(found, key=lambda t: t[0])]  # group order must not depend on which routes --exclude removed
+    findings += [f for _, f in sorted(found, key=lambda t: t[0])]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -753,19 +741,10 @@ def main(argv: list[str] | None = None) -> int:
 
     nested: list[str] = []
     code_routes = [] if args.no_code_scan else scan_code(root, nested, findings)
-    def covered_by(values: list[str]):
-        """A test for 'path equals or sits under one of these prefixes': the canonical prefixes go in a set once, and a
-        path is checked at each of its own segment cuts, so the cost does not grow with the number of flags.
-        Parameter names never decide a match."""
-        prefixes = {canon(v.rstrip("/")) for v in values}
-
-        def test(path: str) -> bool:
-            c = canon(path)
-            return c in prefixes or any(c[:i] in prefixes for i, ch in enumerate(c) if ch == "/")
-        return test
-    excluded = covered_by(args.exclude)
+    excluded = lambda path: any(path == e.rstrip("/") or path.startswith(e.rstrip("/") + "/") for e in args.exclude)
+    code_routes = [r for r in code_routes if not excluded(r["path"])]
     if args.prefix:
-        under = covered_by(args.prefix)
+        under = lambda path: any(path == p.rstrip("/") or path.startswith(p.rstrip("/") + "/") for p in args.prefix)
         had_spec = bool(spec_ops)
         spec_ops = [o for o in spec_ops if under(o["path"])]
         code_routes = [r for r in code_routes if under(r["path"])]
@@ -775,44 +754,14 @@ def main(argv: list[str] | None = None) -> int:
                              "detail": f"no spec operation under {args.prefix}; the spec found does not cover the scoped surface"})
     compared = [o for o in spec_ops if not excluded(o["path"])]  # excluded operations stay in the inventory but never drive drift
     excluded_ops = [o for o in spec_ops if excluded(o["path"])]  # code often omits the mount prefix, so match excluded ops by suffix too
-    # a route paired with an excluded operation belongs to that operation: one route per excluded operation, so an
-    # extra router that merely ends the same way stays and is reported. Drift and the exclusion read the same pairing.
     literal = lambda path: any(seg and not seg.startswith("{") for seg in path.split("/"))  # a bare /{id} suffix-matches nearly anything
-    # one pairing over every route, the ones whose own path is excluded included (an excluded operation may take them,
-    # a kept one may not): each operation takes the longest tail it can, so a short excluded handler (`/items`) cannot take an operation a longer router (`/sub/items`)
-    # should get, and a handler that is the longest tail owns the operation and leaves a shorter router reported
-    _, owner, _ = match_routes(compared + excluded_ops, code_routes, {i for i, r in enumerate(code_routes) if excluded(r["path"])}, len(compared))
-    paired = lambda i, r: owner.get(i, -1) >= len(compared) and literal(r["path"]) and not excluded(r["path"])
-    held = [r for i, r in enumerate(code_routes) if paired(i, r)]  # drift still lists them as members of a shared-path group
-    # code mounts under a prefix the spec omits (/mcp for --exclude /api/v1/mcp): a router that is a tail of an
-    # --exclude value is dropped unless an excluded operation under that value reaches it, because that operation
-    # has its own pairing above and a second router that merely ends the same way is reported
-    excluded_under: dict[str, list[dict]] = {canon(e.rstrip("/")): [] for e in args.exclude}  # each excluded operation goes to every --exclude value that covers it
-    for o in excluded_ops:
-        p = canon(o["path"])
-        for cut in [i for i, c in enumerate(p) if c == "/" and i > 0] + [len(p)]:
-            if p[:cut] in excluded_under:
-                excluded_under[p[:cut]].append(o)
-    reaches_under = {ce: reacher(ops) for ce, ops in excluded_under.items()}
-    reaches_compared = reacher(compared)
-    tail_values: dict[str, list[str]] = {}  # each tail of an --exclude value (cut at every '/') -> the values ending with it
-    for ce in excluded_under:
-        for i, ch in enumerate(ce):
-            if ch == "/":
-                tail_values.setdefault(ce[i:], []).append(ce)
-    mount_memo: dict[tuple[str, str], bool] = {}  # routers sharing a path share the verdict, so it is not recomputed per router
-
-    def mount_of(r: dict) -> bool:
-        key = (r["method"], canon(r["path"]))
-        if key not in mount_memo:
-            mount_memo[key] = literal(r["path"]) and any(not reaches_under[ce](r) for ce in tail_values.get(canon(r["path"].rstrip("/")), ()))
-        return mount_memo[key]
-    code_routes = [r for i, r in enumerate(code_routes)
-                   if not (excluded(r["path"]) or paired(i, r) or mount_of(r) and not reaches_compared(r))]  # a route a kept op documents stays, even under an excluded mount
+    mount_of = lambda path: literal(path) and any(e.rstrip("/").endswith(path.rstrip("/")) for e in args.exclude)  # code mounts under a prefix the spec omits: /mcp for --exclude /api/v1/mcp
+    code_routes = [r for r in code_routes if not (mount_of(r["path"]) or literal(r["path"]) and any(o["method"] == r["method"] and same_route(o["path"], r["path"]) for o in excluded_ops))
+                   or any(o["method"] == r["method"] and same_route(o["path"], r["path"]) for o in compared)]  # a route a kept op documents stays, even under an excluded mount
     if spec_ops and not compared:  # every spec operation is excluded: remaining code routes are undocumented, not "no spec"
-        report_undocumented(code_routes, set(), set(), held, findings)
+        report_undocumented(code_routes, set(), set(), findings)
     else:
-        drift(compared, code_routes, findings, held)
+        drift(compared, code_routes, findings)
     findings = [f for f in findings if f["kind"] not in ("spec-without-route", "no-security-declared") or not excluded(f["id"].split(" ", 1)[1])]
     print(json.dumps({"scanned_root": str(root), "skipped_nested_repos": nested, "operations": spec_ops, "code_routes": code_routes, "mcp_tools": mcp_tools,
                       "findings": findings}, indent=2))
