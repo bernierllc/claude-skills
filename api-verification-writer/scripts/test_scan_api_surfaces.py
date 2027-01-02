@@ -88,6 +88,16 @@ def test_wrong_spec_gives_one_finding_not_noise():
         assert [f["kind"] for f in res["findings"]] == ["spec-code-mismatch"], res["findings"]
 
 
+def test_prefix_covering_no_spec_operation_gives_a_spec_code_mismatch_not_per_route_noise():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "openapi.json").write_text(json.dumps({"security": [], "paths": {"/legacy/a": {"get": {}}}}))
+        (root / "src").mkdir()
+        (root / "src/r.ts").write_text("".join(f"app.get('/api/v1/r{i}', h)\n" for i in range(3)))
+        _, res = scan(root, "--prefix", "/api/v1")  # same two findings as origin/main: no per-route undocumented-route noise
+        assert [f["kind"] for f in res["findings"]] == ["spec-code-mismatch", "spec-missing"], res["findings"]
+
+
 def test_routes_without_any_spec_are_flagged():
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
@@ -592,14 +602,14 @@ def test_same_file_const_path_is_resolved_and_unsafe_ones_are_reported():
     assert run("const P = `/a`;\napp.get(P, h)\n") == ([("get", "/a")], [])
 
 
-def _mounted(root: Path, spec_paths: dict, routers: dict[str, str]) -> dict:
+def _mounted(root: Path, spec_paths: dict, routers: dict[str, str], *extra: str) -> dict:
     """A repo with one file per router (each `router.<verb>('/items')`) plus a spec; returns the scan result."""
     (root / "openapi.json").write_text(json.dumps({"security": [{"k": []}], "paths": spec_paths}))
     (root / "src").mkdir(exist_ok=True)
     for name, body in routers.items():
         (root / "src" / name).write_text(body)
     (root / "src/app.ts").write_text("app.use('/v1/hello/a', a)\napp.use('/v1/hello/b', b)\n")
-    return scan(root)[1]
+    return scan(root, *extra)[1]
 
 
 def test_two_routers_sharing_a_relative_path_are_both_inventoried_and_the_undocumented_mount_is_drift():
@@ -793,6 +803,45 @@ def test_exclude_scales_linearly_with_the_number_of_excluded_operations():
         start = time.process_time()
         scan(Path(d), "--exclude", "/private/items")
         assert time.process_time() - start < 5, time.process_time() - start
+
+
+def test_overlapping_exclusions_keep_the_handler_owning_an_operation_by_its_tail():
+    with tempfile.TemporaryDirectory() as d:  # /internal/items is excluded by its own path and ends the excluded operation: it owns it
+        routers = {"a.ts": "router.get('/internal/items', h)\n", "b.ts": "router.get('/items', h)\n"}
+        spec = {"/v1/private/internal/items": {"get": {}}}
+        one = _mounted(Path(d), spec, routers, "--exclude", "/v1/private")
+        both = _mounted(Path(d), spec, routers, "--exclude", "/v1/private", "--exclude", "/internal")
+        for res in (one, both):
+            assert [(f["kind"], f["id"]) for f in res["findings"]] == [("undocumented-route", "GET /items")], res["findings"]
+
+
+def test_mixed_exclusion_ownership_and_many_groups_scale_linearly():
+    import time
+    n = 5000
+    with tempfile.TemporaryDirectory() as d:  # half the excluded operations have an exact handler, half do not; many routers share /items
+        files = {f"e{i}.ts": f"app.get('/private/items/r{i}', h)\n" for i in range(n)}
+        files.update({f"s{i}.ts": "router.get('/items', h)\n" for i in range(n)})
+        paths = {f"/private/items/r{i}": {"get": {}} for i in range(n)} | {f"/private/items/u{i}": {"get": {}} for i in range(n)}
+        start = time.process_time()
+        _mounted(Path(d), paths, files, "--exclude", "/private/items")
+        assert time.process_time() - start < 8, time.process_time() - start
+    with tempfile.TemporaryDirectory() as d:  # n shared-path groups, each with one router paired to an excluded operation and one left
+        files = {f"a{i}.ts": f"router.get('/g{i}/items', h)\n" for i in range(n)}
+        files.update({f"b{i}.ts": f"router.get('/g{i}/items', h)\n" for i in range(n)})
+        start = time.process_time()
+        res = _mounted(Path(d), {f"/private/g{i}/items": {"get": {}} for i in range(n)}, files, "--exclude", "/private")
+        assert time.process_time() - start < 8, time.process_time() - start
+        assert len(res["findings"]) == n
+
+
+def test_grouped_finding_names_the_ignore_comment_only_where_the_scanner_reads_it():
+    with tempfile.TemporaryDirectory() as d:
+        spec = {"/v1/hello/a/items": {"get": {}}}
+        js = _mounted(Path(d), spec, {"a.ts": "router.get('/items', h)\n", "b.ts": "router.get('/items', h)\n"})["findings"]
+        assert "api-scan-ignore" in js[0]["detail"]
+    with tempfile.TemporaryDirectory() as d:
+        py = _mounted(Path(d), spec, {"a.py": "@router.get('/items')\ndef a(): ...\n", "b.py": "@router.get('/items')\ndef b(): ...\n"})["findings"]
+        assert py[0]["kind"] == "undocumented-route" and "api-scan-ignore" not in py[0]["detail"], py
 
 
 def test_two_routers_sibling_shapes_of_the_collapse():
